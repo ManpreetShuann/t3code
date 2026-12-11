@@ -62,6 +62,31 @@ pub(crate) fn pull_requests_request(state: &str, involvement: &str) -> (&'static
     ("pullRequests.list", listing(state, involvement))
 }
 
+/// The cursors a listing answered with, where more rows wait; None once every scope is done.
+pub(crate) fn next_cursors(reply: &Value) -> Option<Value> {
+    reply.get("nextCursors").filter(|cursors| cursors.as_object().is_some_and(|map| !map.is_empty())).cloned()
+}
+
+/// The same request continued from `cursors`.
+pub(crate) fn continued(request: (&'static str, Value), cursors: &Value) -> (&'static str, Value) {
+    let (tag, mut payload) = request;
+    payload["cursors"] = cursors.clone();
+    (tag, payload)
+}
+
+/// Appends a later slice and re-sorts newest first by `updatedAt`, as the
+/// original does because one scope's older slice can outrank another's rows.
+/// A row seen twice keeps its newer copy.
+pub(crate) fn append_page(rows: &mut Vec<Row>, page: Vec<Row>) {
+    for row in page {
+        match rows.iter_mut().find(|existing| existing.id == row.id) {
+            Some(existing) => *existing = row,
+            None => rows.push(row),
+        }
+    }
+    rows.sort_by(|left, right| text(&right.raw, "updatedAt").unwrap_or("").cmp(text(&left.raw, "updatedAt").unwrap_or("")));
+}
+
 pub(crate) fn workflows_request() -> (&'static str, Value) {
     ("workflows.subscribe", json!({}))
 }
@@ -350,6 +375,19 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_768_046_400_000;
+
+    #[test]
+    fn paging_continues_from_the_cursors_and_resorts() {
+        let first = json!({"entries": [], "nextCursors": {"github.com org/a": "c1"}});
+        let cursors = next_cursors(&first).unwrap();
+        assert_eq!(continued(issues_request("open", "all"), &cursors).1, json!({"state": "open", "limit": 50, "cursors": {"github.com org/a": "c1"}}));
+        assert_eq!(next_cursors(&json!({"nextCursors": {}})), None);
+        assert_eq!(next_cursors(&json!({})), None);
+        let row = |id: &str, updated: &str, title: &str| Row { id: id.into(), title: title.into(), meta: String::new(), badge: None, url: None, raw: json!({"updatedAt": updated}) };
+        let mut rows = vec![row("a", "2026-01-03T00:00:00Z", "a"), row("b", "2026-01-01T00:00:00Z", "b")];
+        append_page(&mut rows, vec![row("c", "2026-01-02T00:00:00Z", "c"), row("b", "2026-01-01T00:00:00Z", "b2")]);
+        assert_eq!(rows.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["a", "c", "b2"]);
+    }
 
     #[test]
     fn requests_match_the_contracts() {

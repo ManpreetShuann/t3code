@@ -6,10 +6,14 @@
 //! `pullRequests.list`, `workflows.subscribe`, `server.getUsageSummary`) and
 //! shows the rows the originals' lists lead with. Issues and pull requests
 //! open a detail view (`work/detail.rs`) with comments, issue state changes,
-//! pull request actions and reviews. Filters are state and involvement. Gaps: no
-//! create actions, no charts or limits tab on Usage, and listings stop at one
-//! page of 50.
+//! pull request actions and reviews. Issues can be created from the New issue
+//! form (`work/new_issue.rs`) and both lists page with Load more. Filters are
+//! state and involvement. Gaps: no pull request creation form, no charts or
+//! limits tab on Usage.
 
+mod new_issue;
+
+use serde_json::Value;
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div, prelude::*, px, rgba,
 };
@@ -45,6 +49,12 @@ pub(crate) struct View {
     involvement: &'static str,
     days: u32,
     rows: Load<Vec<Row>>,
+    cursors: Option<Value>,
+    paging: bool,
+    scopes: Vec<crate::app::logic::issue_create::Scope>,
+    new_issue: Option<new_issue::Form>,
+    created: Option<(String, String)>,
+    fetch_create: Option<Task<()>>,
     usage: Load<UsageTotals>,
     fetch: Option<Task<()>>,
     open: Option<(Entity<ItemDetail>, Subscription)>,
@@ -62,6 +72,12 @@ impl Screen for View {
             involvement: "all",
             days: 30,
             rows: Load::Idle,
+            cursors: None,
+            paging: false,
+            scopes: Vec::new(),
+            new_issue: None,
+            created: None,
+            fetch_create: None,
             usage: Load::Idle,
             fetch: None,
             open: None,
@@ -91,6 +107,8 @@ impl View {
         self.state = "open";
         self.involvement = "all";
         self.open = None;
+        self.new_issue = None;
+        self.created = None;
         self.refresh(cx);
     }
 
@@ -156,6 +174,8 @@ impl View {
             }
             _ => {
                 self.rows = Load::Loading;
+                self.cursors = None;
+                self.paging = false;
                 let (tag, payload) = if route == "issues" {
                     work_lists::issues_request(self.state, self.involvement)
                 } else {
@@ -167,6 +187,12 @@ impl View {
                     let _ = view.update(cx, |view, cx| {
                         if view.route != route {
                             return;
+                        }
+                        view.cursors = answer.as_ref().ok().and_then(work_lists::next_cursors);
+                        if route == "issues" {
+                            if let Ok(reply) = &answer {
+                                view.scopes = crate::app::logic::issue_create::scopes(reply);
+                            }
                         }
                         view.rows = match answer {
                             Ok(reply) => Load::Ready(if route == "issues" {
@@ -181,6 +207,43 @@ impl View {
                 }));
             }
         }
+        cx.notify();
+    }
+
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        let (Some(client), Some(cursors)) = (self.client.clone(), self.cursors.clone()) else { return };
+        if self.paging {
+            return;
+        }
+        let route = self.route;
+        let request = if route == "issues" {
+            work_lists::issues_request(self.state, self.involvement)
+        } else {
+            work_lists::pull_requests_request(self.state, self.involvement)
+        };
+        let (tag, payload) = work_lists::continued(request, &cursors);
+        let call = client.request(tag, payload);
+        self.paging = true;
+        self.fetch = Some(cx.spawn(async move |view, cx| {
+            let answer = call.recv().await;
+            let _ = view.update(cx, |view, cx| {
+                if view.route != route {
+                    return;
+                }
+                view.paging = false;
+                match answer {
+                    Ok(reply) => {
+                        view.cursors = work_lists::next_cursors(&reply);
+                        let page = if route == "issues" { work_lists::parse_issues(&reply, time::now_ms()) } else { work_lists::parse_pull_requests(&reply, time::now_ms()) };
+                        if let Load::Ready(rows) = &mut view.rows {
+                            work_lists::append_page(rows, page);
+                        }
+                    }
+                    Err(error) => view.rows = Load::Failed(error.message()),
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -226,6 +289,10 @@ impl View {
             _ => {}
         }
         chips.push(chip("work-refresh".into(), "Refresh", false, cx, Box::new(|view, cx| view.refresh(cx))));
+        let can_create = self.client.as_ref().is_some_and(|client| client.scopes().holds(new_issue::WRITE_SCOPE));
+        if self.route == "issues" && can_create {
+            chips.push(chip("work-new-issue".into(), "New issue", true, cx, Box::new(|view, cx| view.open_issue_form(cx))));
+        }
         div().flex().flex_wrap().gap_2().children(chips).into_any_element()
     }
 
@@ -268,7 +335,22 @@ impl View {
                         .child(widgets::settings_row(theme, &row.title, &row.meta, control))
                         .into_any_element()
                 });
-                widgets::settings_section(theme, "", items.collect()).into_any_element()
+                let more = self.cursors.is_some().then(|| {
+                    div()
+                        .id("work-load-more")
+                        .flex()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, _, cx| view.load_more(cx)))
+                        .child(widgets::button(theme, if self.paging { "Loading\u{2026}" } else { "Load more" }, false))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(widgets::settings_section(theme, "", items.collect()))
+                    .children(more)
+                    .into_any_element()
             }
         }
     }
@@ -386,6 +468,16 @@ impl Render for View {
                     .overflow_y_scroll()
                     .child(div().text_size(px(METRICS.text_base)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
                     .child(chips)
+                    .children(self.created.clone().filter(|_| self.route == "issues").map(|(title, url)| {
+                        div()
+                            .id("work-created")
+                            .cursor_pointer()
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.success))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                            .child(format!("{title}. Open it."))
+                    }))
+                    .children(self.issue_form(theme, cx))
                     .child(body),
             )
     }

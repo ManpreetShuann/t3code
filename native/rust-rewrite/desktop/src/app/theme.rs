@@ -243,19 +243,37 @@ impl Theme {
     }
 }
 
+/// `base` is the palette for the appearance; `shown` is `base` at the saved contrast.
 #[derive(Clone, Copy)]
-struct ActiveTheme(Theme);
+struct ActiveTheme {
+    base: Theme,
+    shown: Theme,
+}
 
 impl Global for ActiveTheme {}
 
-/// Install the theme every screen in this window reads.
+fn saved_contrast(cx: &mut App) -> i64 {
+    let settings = crate::app::client_settings::current(cx);
+    crate::app::logic::appearance_interface::Row::Contrast.value(settings.values()).as_i64().unwrap_or(100)
+}
+
+/// Install the theme every screen in this window reads, at the saved contrast.
 pub(crate) fn install(cx: &mut App, theme: Theme) {
-    cx.set_global(ActiveTheme(theme));
+    let shown = theme.with_contrast(saved_contrast(cx));
+    cx.set_global(ActiveTheme { base: theme, shown });
+}
+
+/// Re-apply the saved contrast after the setting changed.
+pub(crate) fn refresh_contrast(cx: &mut App) {
+    if let Some(base) = cx.try_global::<ActiveTheme>().map(|active| active.base) {
+        install(cx, base);
+        cx.refresh_windows();
+    }
 }
 
 /// The tokens for this window. Call it once per render and keep the value.
 pub(crate) fn current(cx: &App) -> Theme {
-    cx.try_global::<ActiveTheme>().map_or(DARK, |active| active.0)
+    cx.try_global::<ActiveTheme>().map_or(DARK, |active| active.shown)
 }
 
 #[cfg(test)]

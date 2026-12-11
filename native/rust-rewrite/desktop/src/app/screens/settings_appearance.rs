@@ -51,6 +51,7 @@ impl View {
 
     fn change(&mut self, patch: serde_json::Value, cx: &mut Context<Self>) {
         self.problem = crate::app::client_settings::update(cx, &patch).err();
+        theme::refresh_contrast(cx);
         cx.notify();
     }
 
@@ -67,7 +68,7 @@ impl View {
                 .child(glyph)
                 .on_click(cx.listener(move |view, _, _, cx| view.change(row.step(&saved, forward), cx)))
         };
-        let numeric = matches!(row, Row::Contrast | Row::GlassOpacity | Row::PanelAnimation);
+        let numeric = row.is_numeric();
         let control = div()
             .flex()
             .items_center()
@@ -319,7 +320,13 @@ impl Render for View {
                     .child("Applies to this window. The theme library is not available in this build."),
             )
             .into_any_element();
-        let mut sections = vec![group, interface];
+        let typography = widgets::settings_section(
+            active,
+            "Typography",
+            Row::TYPOGRAPHY.iter().map(|row| self.interface_row(*row, &saved, active, cx)).collect(),
+        )
+        .into_any_element();
+        let mut sections = vec![group, interface, typography];
         if let Some(problem) = &self.problem {
             sections.push(
                 div()

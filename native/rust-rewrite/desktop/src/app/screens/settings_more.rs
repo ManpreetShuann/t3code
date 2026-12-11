@@ -1,7 +1,8 @@
 //! The settings pages that read and save through the server's settings and
 //! scheduling methods, and the device-local Chat and Diffs pages: Chat, Diffs,
 //! Threads, Archived threads, Scheduled tasks, Browser, Maintenance (with
-//! storage cleanup), Diagnostics, Secrets, Tools, Projects, Labs and About.
+//! storage cleanup), Diagnostics, Secrets, Tools, Projects, Licenses, Labs and
+//! About.
 //!
 //! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
 //! here one screen carries its own page list so the shell needs one entry.
@@ -10,10 +11,12 @@
 //! patches and are gated on the scope the server checks for that patch.
 //!
 //! Gaps: select rows show every option as a button instead of opening a menu;
-//! the Voice page has no microphone list, destination, language list, model
-//! browser or cloud key entry (audio capture is not available); the open source
-//! licenses page is not ported because its manifest is a web build artifact.
+//! the Voice page has cloud key entry and the OpenRouter model list but no
+//! microphone list, destination choice, language list or local model browser
+//! (audio capture is not available and the server's local speech routes
+//! answer `speech_unavailable`).
 
+mod licenses;
 mod projects;
 mod secrets;
 mod system;
@@ -44,7 +47,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 14] = [
+const NAV: [(&str, &str); 15] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -58,6 +61,7 @@ const NAV: [(&str, &str); 14] = [
     ("maintenance", "Maintenance"),
     ("diagnostics", "Diagnostics"),
     ("labs", "Labs"),
+    ("licenses", "Licenses"),
     ("about", "About"),
 ];
 
@@ -86,6 +90,7 @@ pub(crate) struct View {
     tools: tools::Tools,
     secrets: secrets::Secrets,
     traces: traces::Traces,
+    licenses: licenses::Licenses,
     form: Option<task_form::TaskForm>,
     rename_inputs: std::collections::HashMap<String, Entity<crate::composer::Composer>>,
     rename_subscriptions: Vec<gpui::Subscription>,
@@ -113,6 +118,7 @@ impl Screen for View {
             tools: tools::Tools::default(),
             secrets: secrets::Secrets::default(),
             traces: traces::Traces::default(),
+            licenses: licenses::Licenses::default(),
             form: None,
             rename_inputs: std::collections::HashMap::new(),
             rename_subscriptions: Vec::new(),
@@ -351,7 +357,7 @@ impl View {
                     );
                 }
             }
-            Kind::Choice { options, .. } => {
+            Kind::Choice { options, .. } | Kind::NumberChoice { options, .. } => {
                 let current = field.text(settings);
                 for (value, label, _) in options {
                     let active = *value == current;
@@ -359,7 +365,7 @@ impl View {
                         div()
                             .id(SharedString::from(format!("choice-{id}-{value}")))
                             .when(writable, |element| {
-                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(value)), cx)))
+                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(field.choice_value(value)), cx)))
                             })
                             .when(!writable, |element| element.opacity(0.5))
                             .child(widgets::button(theme, label, active))
@@ -368,7 +374,7 @@ impl View {
                 }
             }
         }
-        div().flex().items_center().gap_2().children(controls).into_any_element()
+        div().flex().flex_wrap().justify_end().items_center().gap_2().children(controls).into_any_element()
     }
 
     fn server_page(&self, page: &'static Page, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -577,6 +583,7 @@ impl Render for View {
             "projects" => self.projects_page(theme, cx),
             "tools" => self.tools_page(theme, cx),
             "secrets" => self.secrets_page(theme, cx),
+            "licenses" => self.licenses_page(theme, cx),
             route => match server_settings::page(route) {
                 Some(page) => {
                     let mut sections = self.server_page(page, theme, cx);
@@ -584,7 +591,7 @@ impl Render for View {
                         sections.extend(self.storage_sections(theme, cx));
                     }
                     if route == "voice" && matches!(self.load, Load::Ready) {
-                        sections.push(self.cloud_speech_section(theme));
+                        sections.extend(self.cloud_speech_section(theme, cx));
                     }
                     sections
                 }
@@ -640,7 +647,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets" | "licenses") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }

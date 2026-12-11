@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    chat::transcript::Transcript,
+    chat::{git_actions::GitActions, transcript::Transcript},
     command_palette::{CommandPalette, Run},
     composer_bar::{ComposerBar, ProjectChosen, SendClicked},
     key_event,
@@ -65,6 +65,7 @@ pub(crate) struct LiveMain {
     /// Where a first message goes while no thread is open.
     compose_project: Option<String>,
     transcript: Entity<Transcript>,
+    git: Entity<GitActions>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +86,7 @@ impl LiveMain {
             cx.new(|cx| Composer::with_placeholder(pairing_copy::PLACEHOLDER, false, cx));
         let rename = cx.new(|cx| Composer::with_placeholder("Thread title", false, cx));
         let transcript = cx.new(|cx| Transcript::new(store.clone(), cx));
+        let git = cx.new(|cx| GitActions::new(store.clone(), cx));
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send_from_enter(cx)),
@@ -107,6 +109,7 @@ impl LiveMain {
             renaming: false,
             compose_project: None,
             transcript,
+            git,
             _subscriptions: subscriptions,
         }
     }
@@ -516,6 +519,7 @@ impl LiveMain {
                     cx,
                 )
             }))
+            .child(self.git.clone())
             .child(self.action_button(
                 "thread-rename",
                 "Rename",

@@ -36,6 +36,8 @@ pub(crate) enum Kind {
     Flag { yes: &'static str, no: &'static str, default: bool },
     /// `(value, label, description)` options and the default value.
     Choice { options: &'static [(&'static str, &'static str, &'static str)], default: &'static str },
+    /// A [`Kind::Choice`] whose values are saved as JSON numbers.
+    NumberChoice { options: &'static [(&'static str, &'static str, &'static str)], default: &'static str },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,8 +60,24 @@ impl Field {
         row(self.id).map_or_else(|| self.id.to_owned(), |row| row.title.clone())
     }
 
+    fn choice(&self) -> Option<(&'static [(&'static str, &'static str, &'static str)], &'static str, bool)> {
+        match self.kind {
+            Kind::Choice { options, default } => Some((options, default, false)),
+            Kind::NumberChoice { options, default } => Some((options, default, true)),
+            _ => None,
+        }
+    }
+
+    /// The saved value for choosing `value`: a number for [`Kind::NumberChoice`].
+    pub(crate) fn choice_value(&self, value: &str) -> Value {
+        match (self.choice(), value.parse::<f64>()) {
+            (Some((_, _, true)), Ok(number)) => json!(number),
+            _ => json!(value),
+        }
+    }
+
     pub(crate) fn description(&self, settings: &Value) -> String {
-        if let Kind::Choice { options, .. } = self.kind {
+        if let Some((options, ..)) = self.choice() {
             let current = self.text(settings);
             if let Some((_, _, text)) = options.iter().find(|(value, ..)| *value == current)
                 && !text.is_empty()
@@ -96,18 +114,18 @@ impl Field {
     }
 
     pub(crate) fn text(&self, settings: &Value) -> String {
-        let default = match self.kind {
-            Kind::Choice { default, .. } => default,
-            _ => "",
-        };
-        self.lookup(settings).and_then(Value::as_str).unwrap_or(default).to_owned()
+        let default = self.choice().map_or("", |(_, default, _)| default);
+        match self.kind {
+            Kind::NumberChoice { .. } => self.lookup(settings).and_then(Value::as_f64).map_or_else(|| default.to_owned(), |number| number.to_string()),
+            _ => self.lookup(settings).and_then(Value::as_str).unwrap_or(default).to_owned(),
+        }
     }
 
     pub(crate) fn label(&self, settings: &Value) -> String {
         if let Kind::Flag { yes, no, .. } = self.kind {
             return (if self.on(settings) { yes } else { no }).to_owned();
         }
-        if let Kind::Choice { options, .. } = self.kind {
+        if let Some((options, ..)) = self.choice() {
             let current = self.text(settings);
             return options.iter().find(|(value, ..)| *value == current).map_or(current, |(_, label, _)| (*label).to_owned());
         }
@@ -118,7 +136,7 @@ impl Field {
         match self.kind {
             Kind::Switch(default) | Kind::Flag { default, .. } => self.on(settings) == default,
             Kind::Number { default, .. } => self.number(settings) == default,
-            Kind::Choice { default, .. } => self.text(settings) == default,
+            Kind::Choice { default, .. } | Kind::NumberChoice { default, .. } => self.text(settings) == default,
         }
     }
 
@@ -127,6 +145,7 @@ impl Field {
             Kind::Switch(default) | Kind::Flag { default, .. } => self.patch(json!(default)),
             Kind::Number { default, .. } => self.patch(json!(default)),
             Kind::Choice { default, .. } => self.patch(json!(default)),
+            Kind::NumberChoice { default, .. } => self.patch(self.choice_value(default)),
         }
     }
 
@@ -143,7 +162,7 @@ impl Field {
 
     /// The next option after the current one, wrapping.
     pub(crate) fn next_choice(&self, settings: &Value) -> Option<&'static str> {
-        let Kind::Choice { options, .. } = self.kind else { return None };
+        let (options, ..) = self.choice()?;
         let current = self.text(settings);
         let index = options.iter().position(|(value, ..)| *value == current).map_or(0, |index| index + 1);
         options.get(index % options.len()).map(|(value, ..)| *value)
@@ -197,6 +216,50 @@ const fn local_choice(
 ) -> Field {
     Field { id, path: key, kind: Kind::Choice { options, default }, description: None, local: true }
 }
+
+const fn local_number_choice(
+    id: &'static str,
+    key: &'static [&'static str],
+    options: &'static [(&'static str, &'static str, &'static str)],
+    default: &'static str,
+) -> Field {
+    Field { id, path: key, kind: Kind::NumberChoice { options, default }, description: None, local: true }
+}
+
+const LINK_TARGETS: &[(&str, &str, &str)] = &[("system", "Your default browser", ""), ("app", "T3 Code", "")];
+
+const SEARCH_ENGINES: &[(&str, &str, &str)] = &[
+    ("duckduckgo", "DuckDuckGo", ""),
+    ("google", "Google", ""),
+    ("bing", "Bing", ""),
+    ("brave", "Brave Search", ""),
+    ("kagi", "Kagi", ""),
+    ("ecosia", "Ecosia", ""),
+];
+
+const ZOOM_LEVELS: &[(&str, &str, &str)] = &[
+    ("0.25", "25%", ""),
+    ("0.33", "33%", ""),
+    ("0.5", "50%", ""),
+    ("0.67", "67%", ""),
+    ("0.75", "75%", ""),
+    ("0.8", "80%", ""),
+    ("0.9", "90%", ""),
+    ("1", "100%", ""),
+    ("1.1", "110%", ""),
+    ("1.25", "125%", ""),
+    ("1.5", "150%", ""),
+    ("1.75", "175%", ""),
+    ("2", "200%", ""),
+    ("2.5", "250%", ""),
+    ("3", "300%", ""),
+    ("4", "400%", ""),
+    ("5", "500%", ""),
+];
+
+const BROWSER_APPEARANCES: &[(&str, &str, &str)] = &[("system", "System", ""), ("light", "Light", ""), ("dark", "Dark", "")];
+
+const RECORDING_FRAME_RATES: &[(&str, &str, &str)] = &[("30", "30 fps", ""), ("60", "60 fps", "")];
 
 #[cfg(target_os = "macos")]
 const SEND_SHORTCUTS: &[(&str, &str, &str)] = &[
@@ -374,13 +437,33 @@ pub(crate) const PAGES: &[Page] = &[
     Page {
         route: "browser",
         title: "Browser",
-        sections: &[Section {
-            title: "Agent access",
-            fields: &[Field {
-                description: Some("Allow agents to use the shared browser. Projects can override it."),
-                ..switch("agent-browser-access", &["enableAgentBrowserAccess"], true)
-            }],
-        }],
+        sections: &[
+            Section {
+                title: "Agent access",
+                fields: &[Field {
+                    description: Some("Allow agents to use the shared browser. Projects can override it."),
+                    ..switch("agent-browser-access", &["enableAgentBrowserAccess"], true)
+                }],
+            },
+            Section {
+                title: "Browsing",
+                fields: &[
+                    local_choice("browser-link-target", &["browserLinkTarget"], LINK_TARGETS, "system"),
+                    local_switch("browser-auto-show-floating-preview", &["browserAutoShowFloatingPreview"], true),
+                    local_choice("browser-search-engine", &["browserSearchEngine"], SEARCH_ENGINES, "duckduckgo"),
+                    local_number_choice("browser-default-zoom", &["browserDefaultZoomFactor"], ZOOM_LEVELS, "1"),
+                    local_choice("browser-default-appearance", &["browserDefaultAppearance"], BROWSER_APPEARANCES, "system"),
+                ],
+            },
+            Section {
+                title: "Recordings",
+                fields: &[
+                    local_number_choice("browser-recording-frame-rate", &["browserRecordingFrameRate"], RECORDING_FRAME_RATES, "30"),
+                    local_switch("browser-recording-key-presses", &["browserRecordingShowKeyPresses"], false),
+                    local_switch("browser-recording-mouse-presses", &["browserRecordingShowMousePresses"], false),
+                ],
+            },
+        ],
     },
     Page {
         route: "maintenance",
@@ -519,5 +602,32 @@ mod tests {
         assert_eq!(payload, json!({"patch": {"fastWorktreeCheckout": true}}));
         assert_eq!(required_scope(&payload["patch"]), "settings:write");
         assert_eq!(required_scope(&json!({"enablePreviewTunnel": false})), "access:write");
+    }
+
+    #[test]
+    fn number_choices_read_and_save_json_numbers() {
+        let zoom = page("browser").unwrap().sections[1].fields.iter().find(|field| field.id == "browser-default-zoom").unwrap();
+        assert!(zoom.local && zoom.is_default(&json!({})));
+        assert_eq!(zoom.label(&json!({})), "100%");
+        let saved = json!({"browserDefaultZoomFactor": 0.67});
+        assert_eq!(zoom.text(&saved), "0.67");
+        assert_eq!(zoom.label(&saved), "67%");
+        assert!(!zoom.is_default(&saved));
+        assert_eq!(zoom.patch(zoom.choice_value("1.25")), json!({"browserDefaultZoomFactor": 1.25}));
+        assert_eq!(zoom.reset_patch(), json!({"browserDefaultZoomFactor": 1.0}));
+        assert_eq!(zoom.next_choice(&saved), Some("0.75"));
+        assert_eq!(zoom.label(&json!({"browserDefaultZoomFactor": 5})), "500%");
+    }
+
+    #[test]
+    fn the_browser_page_lists_the_original_sections_in_order() {
+        let browser = page("browser").unwrap();
+        let titles: Vec<_> = browser.sections.iter().map(|section| section.title).collect();
+        assert_eq!(titles, ["Agent access", "Browsing", "Recordings"]);
+        let ids: Vec<_> = browser.sections.iter().flat_map(|section| section.fields.iter().map(|field| field.id)).collect();
+        assert_eq!(&ids[1..], [
+            "browser-link-target", "browser-auto-show-floating-preview", "browser-search-engine", "browser-default-zoom",
+            "browser-default-appearance", "browser-recording-frame-rate", "browser-recording-key-presses", "browser-recording-mouse-presses",
+        ]);
     }
 }

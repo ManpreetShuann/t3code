@@ -12,6 +12,10 @@ pub(crate) enum Row {
     EffortDisplay,
     RenderMath,
     PanelAnimation,
+    FontSizeInterface,
+    FontSizePrompt,
+    FontSizeCode,
+    FontSizeTerminal,
 }
 
 impl Row {
@@ -25,6 +29,13 @@ impl Row {
         Row::PanelAnimation,
     ];
 
+    /// The Typography section's size rows.
+    pub(crate) const TYPOGRAPHY: [Row; 4] = [Row::FontSizeInterface, Row::FontSizePrompt, Row::FontSizeCode, Row::FontSizeTerminal];
+
+    pub(crate) fn is_numeric(self) -> bool {
+        self.range().is_some()
+    }
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Row::Contrast => "appearance-contrast",
@@ -34,6 +45,10 @@ impl Row {
             Row::EffortDisplay => "appearance-effort-display",
             Row::RenderMath => "appearance-render-math",
             Row::PanelAnimation => "appearance-panel-animations",
+            Row::FontSizeInterface => "appearance-font-size-interface",
+            Row::FontSizePrompt => "appearance-font-size-prompt",
+            Row::FontSizeCode => "appearance-font-size-code",
+            Row::FontSizeTerminal => "appearance-font-size-terminal",
         }
     }
 
@@ -46,6 +61,10 @@ impl Row {
             Row::EffortDisplay => "Effort display",
             Row::RenderMath => "Render math",
             Row::PanelAnimation => "Panel animations",
+            Row::FontSizeInterface => "Interface font size",
+            Row::FontSizePrompt => "Prompt font size",
+            Row::FontSizeCode => "Code font size",
+            Row::FontSizeTerminal => "Terminal font size",
         }
     }
 
@@ -58,6 +77,10 @@ impl Row {
             Row::EffortDisplay => "Show reasoning effort in the composer as its name, such as High, or as bars.",
             Row::RenderMath => "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.",
             Row::PanelAnimation => "Set how fast panels open and close.",
+            Row::FontSizeInterface => "Everything outside code blocks and the terminal.",
+            Row::FontSizePrompt => "Only the box you write prompts in. Mono works well here.",
+            Row::FontSizeCode => "Code blocks, diffs, and file previews.",
+            Row::FontSizeTerminal => "Terminal output, independent from code blocks and diffs.",
         }
     }
 
@@ -70,6 +93,10 @@ impl Row {
             Row::EffortDisplay => "effortDisplay",
             Row::RenderMath => "mathRenderingEnabled",
             Row::PanelAnimation => "panelAnimationDurationMs",
+            Row::FontSizeInterface => "fontSizeInterface",
+            Row::FontSizePrompt => "fontSizePrompt",
+            Row::FontSizeCode => "fontSizeCode",
+            Row::FontSizeTerminal => "fontSizeTerminal",
         }
     }
 
@@ -79,6 +106,10 @@ impl Row {
             Row::Contrast => Some((50, 200, 5, 100)),
             Row::GlassOpacity => Some((40, 100, 5, 80)),
             Row::PanelAnimation => Some((0, 400, 25, 0)),
+            Row::FontSizeInterface => Some((12, 20, 1, 16)),
+            Row::FontSizePrompt => Some((12, 20, 1, 14)),
+            Row::FontSizeCode => Some((10, 18, 1, 13)),
+            Row::FontSizeTerminal => Some((8, 20, 1, 12)),
             _ => None,
         }
     }
@@ -129,6 +160,7 @@ impl Row {
         match self {
             Row::Contrast | Row::GlassOpacity => format!("{}%", value),
             Row::PanelAnimation => format!("{} ms", value),
+            Row::FontSizeInterface | Row::FontSizePrompt | Row::FontSizeCode | Row::FontSizeTerminal => format!("{value}px"),
             Row::RenderMath => (if value == json!(true) { "On" } else { "Off" }).to_owned(),
             _ => self
                 .choices()
@@ -161,6 +193,15 @@ impl Row {
     }
 }
 
+/// `--chat-content-max-width` for the chat width setting: 46rem, 72rem or unbounded.
+pub(crate) fn chat_lane_max(saved: &Value) -> Option<f32> {
+    match Row::ChatWidth.value(saved).as_str() {
+        Some("wide") => Some(1152.0),
+        Some("full") => None,
+        _ => Some(736.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +230,24 @@ mod tests {
         assert_eq!(Row::ChatWidth.step(&json!({"chatWidth": "full"}), true), json!({"chatWidth": "comfortable"}));
         assert_eq!(Row::ChatWidth.step(&json!({}), false), json!({"chatWidth": "full"}));
         assert_eq!(Row::RenderMath.step(&json!({}), true), json!({"mathRenderingEnabled": true}));
+    }
+
+    #[test]
+    fn chat_width_maps_to_the_stylesheet_widths() {
+        assert_eq!(chat_lane_max(&json!({})), Some(736.0));
+        assert_eq!(chat_lane_max(&json!({"chatWidth": "wide"})), Some(1152.0));
+        assert_eq!(chat_lane_max(&json!({"chatWidth": "full"})), None);
+        assert_eq!(chat_lane_max(&json!({"chatWidth": "bogus"})), Some(736.0));
+    }
+
+    #[test]
+    fn font_sizes_use_the_contract_ranges() {
+        let defaults: Vec<String> = Row::TYPOGRAPHY.iter().map(|row| row.label(&json!({}))).collect();
+        assert_eq!(defaults, ["16px", "14px", "13px", "12px"]);
+        assert_eq!(Row::FontSizeCode.step(&json!({"fontSizeCode": 18}), true), json!({"fontSizeCode": 18}));
+        assert_eq!(Row::FontSizeTerminal.step(&json!({}), false), json!({"fontSizeTerminal": 11}));
+        assert_eq!(Row::FontSizeInterface.label(&json!({"fontSizeInterface": 30})), "16px");
+        assert!(Row::FontSizePrompt.is_numeric() && !Row::ChatWidth.is_numeric());
     }
 
     #[test]

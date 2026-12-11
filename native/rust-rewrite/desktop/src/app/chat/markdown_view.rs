@@ -22,7 +22,7 @@ use crate::app::theme::{METRICS, Theme};
 use super::{
     markdown::{Align, Alert, Block, Item, Span, SpanStyle, fence_language},
     style::{
-        self, CODE_HEADER_SIZE, CODE_LINE_HEIGHT, CODE_SIZE, ChatFonts, MARKDOWN, PROSE_LINE_HEIGHT,
+        self, CODE_HEADER_SIZE, CODE_LINE_HEIGHT, ChatFonts, MARKDOWN, PROSE_LINE_HEIGHT,
         PROSE_SIZE, with_alpha,
     },
     syntax::{self, SyntaxPalette},
@@ -580,8 +580,8 @@ fn code_block(
                 .px(px(MARKDOWN.pre_padding_x))
                 .py(px(MARKDOWN.pre_padding_y))
                 .font_family(look.fonts.mono.clone())
-                .text_size(px(CODE_SIZE))
-                .line_height(px((CODE_SIZE * CODE_LINE_HEIGHT).round()))
+                .text_size(px(look.fonts.code_size))
+                .line_height(px((look.fonts.code_size * CODE_LINE_HEIGHT).round()))
                 .text_color(rgba(palette.foreground))
                 .when_wrapped(wrapped)
                 .child(body),
