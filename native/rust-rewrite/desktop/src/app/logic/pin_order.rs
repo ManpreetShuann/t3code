@@ -172,25 +172,19 @@ pub(crate) fn plan_pinned_reorder(
         .collect()
 }
 
-/// What `sortPinnedThreadsByOrderKey` reads of a thread.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Pinned {
-    pub(crate) id: String,
-    pub(crate) created_at_ms: i64,
-    pub(crate) key: Option<String>,
-}
-
-/// `sortPinnedThreadsByOrderKey`: keyed threads by key, then keyless ones newest first.
-pub(crate) fn sort_pinned(threads: &mut [Pinned]) {
-    threads.sort_by(|left, right| match (&left.key, &right.key) {
-        (Some(a), Some(b)) => a.cmp(b).then_with(|| left.id.cmp(&right.id)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => right
-            .created_at_ms
-            .cmp(&left.created_at_ms)
-            .then_with(|| left.id.cmp(&right.id)),
-    });
+/// `sortPinnedThreadsByOrderKey` as a comparison of (id, key, created-at): keyed threads by key,
+/// then keyless ones newest first.
+pub(crate) fn compare_pinned<T: Ord>(
+    left: (&str, Option<&str>, T),
+    right: (&str, Option<&str>, T),
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (left.1, right.1) {
+        (Some(a), Some(b)) => a.cmp(b).then_with(|| left.0.cmp(right.0)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => right.2.cmp(&left.2).then_with(|| left.0.cmp(right.0)),
+    }
 }
 
 #[cfg(test)]
@@ -265,18 +259,22 @@ mod tests {
     #[test]
     fn pinned_threads_sort_keyed_first_then_newest() {
         let fixture = fixture();
-        let mut threads: Vec<Pinned> = fixture["threads"]
+        let mut threads: Vec<(String, Option<String>, i64)> = fixture["threads"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|thread| Pinned {
-                id: thread["id"].as_str().unwrap().to_owned(),
-                created_at_ms: crate::app::logic::snooze::parse_iso(thread["createdAt"].as_str().unwrap()).unwrap(),
-                key: thread["pinOrderKey"].as_str().map(str::to_owned),
+            .map(|thread| {
+                (
+                    thread["id"].as_str().unwrap().to_owned(),
+                    thread["pinOrderKey"].as_str().map(str::to_owned),
+                    crate::app::logic::snooze::parse_iso(thread["createdAt"].as_str().unwrap()).unwrap(),
+                )
             })
             .collect();
-        sort_pinned(&mut threads);
-        let got: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
+        threads.sort_by(|a, b| {
+            compare_pinned((&a.0, a.1.as_deref(), a.2), (&b.0, b.1.as_deref(), b.2))
+        });
+        let got: Vec<&str> = threads.iter().map(|thread| thread.0.as_str()).collect();
         let want: Vec<&str> = fixture["sorted"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
         assert_eq!(got, want);
     }
