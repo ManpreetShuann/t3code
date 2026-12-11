@@ -1,32 +1,24 @@
 //! `/api/hooks/:hookId/:token`, as `scheduledTasks/webhookRoute.ts` serves it.
 //!
 //! The route carries no session: the URL token is the credential, and a wrong
-//! token is indistinguishable from an unknown hook. Everything up to the
-//! signature check is ported. A delivery that passes it would be filtered,
-//! rate limited, deduplicated, rendered into a prompt and started as a run by
-//! `ScheduledTaskService.triggerWebhook`, which needs the orchestration engine
-//! this server does not host, so it is refused with a 503 and not logged.
+//! token is indistinguishable from an unknown hook. It reads the request and
+//! maps what `ScheduledTasks::trigger_webhook` answers to the original's
+//! statuses. A task that coalesces deliveries into windows is refused with a
+//! 503: that dispatcher is not ported.
 
 use axum::{
     Router,
     body::Body,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
-use base64::{Engine as _, alphabet, engine};
-use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 use crate::{
     auth::BrowserAuth,
-    services::scheduled::{
-        schedule::Schedule,
-        store::{Store, Task},
-    },
+    services::scheduled::{WebhookOutcome, WebhookTrigger, trigger_webhook},
 };
 
 /// `WEBHOOK_MAX_BODY_BYTES`: the relay enforces the same cap.
@@ -71,75 +63,11 @@ fn error(status: u16, code: &str, outcome: &str) -> Response {
     reply(status, json!({ "error": code }), outcome, &[])
 }
 
-/// `constantTimeEquals`: both sides are hashed so length does not leak.
-fn constant_time_equals(left: &str, right: &str) -> bool {
-    let left: [u8; 32] = Sha256::digest(left).into();
-    let right: [u8; 32] = Sha256::digest(right).into();
-    bool::from(left.ct_eq(&right))
-}
-
-/// `Hex.decode` of effect: even length, hex digits only.
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    hex::decode(text).ok()
-}
-
-/// `Base64.decode` of effect: the standard alphabet, padded, with trailing bits ignored.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    const LENIENT: engine::GeneralPurpose = engine::GeneralPurpose::new(
-        &alphabet::STANDARD,
-        engine::GeneralPurposeConfig::new()
-            .with_decode_allow_trailing_bits(true)
-            .with_decode_padding_mode(engine::DecodePaddingMode::RequireCanonical),
-    );
-    LENIENT.decode(text).ok()
-}
-
-/// `verifyWebhookSignature`: HMAC-SHA256 of the body under the task's secret.
-pub fn verify_signature(
-    header_name: &str,
-    prefix: &str,
-    encoding: &str,
-    secret: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-) -> bool {
-    let wanted = header_name.to_lowercase();
-    let Some((_, received)) = headers.iter().find(|(name, _)| *name == wanted) else {
-        return false;
-    };
-    let value = js_trim(received);
-    if !prefix.is_empty() && !value.to_lowercase().starts_with(&prefix.to_lowercase()) {
-        return false;
-    }
-    // `slice(prefix.length)` counts UTF-16 units; a prefix that matches case-insensitively
-    // is the same length in both cases for the ASCII prefixes signatures use.
-    let candidate: String = value.chars().skip(prefix.chars().count()).collect();
-    let tag = if encoding == "hex" {
-        decode_hex(&candidate.to_lowercase())
-    } else {
-        decode_base64(&candidate)
-    };
-    let Some(tag) = tag else {
-        return false;
-    };
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(body);
-    mac.verify_slice(&tag).is_ok()
-}
-
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(|character: char| character.is_whitespace() || character == '\u{feff}')
-}
-
 async fn deliver(
     State(auth): State<BrowserAuth>,
     method: Method,
     Path((hook_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -177,57 +105,55 @@ async fn deliver(
         return error(404, "hook_not_found", "not_found");
     }
     let state_dir = lane.state_dir.clone();
-    let lookup = tokio::task::spawn_blocking(move || {
-        let store = Store::open(&state_dir).ok()?;
-        store.find(&hook_id).ok()
-    })
-    .await
-    .ok()
-    .flatten();
-    let Some(found) = lookup else {
+    let trigger = WebhookTrigger {
+        hook_id,
+        token,
+        method: method.as_str().to_owned(),
+        query: query.unwrap_or_default(),
+        headers: request_headers(&headers),
+        body: body.to_vec(),
+    };
+    let Ok(outcome) =
+        tokio::task::spawn_blocking(move || trigger_webhook(&state_dir, trigger)).await
+    else {
         return error(500, "internal_error", "error");
     };
-    // A wrong token is indistinguishable from an unknown hook.
-    let Some(row) = found.filter(|row| {
-        row.webhook_token
-            .as_deref()
-            .is_some_and(|stored| constant_time_equals(&token, stored))
-    }) else {
-        return error(404, "hook_not_found", "not_found");
-    };
-    let task: &Task = &row.task;
-    let Schedule::Webhook(webhook) = &task.schedule else {
-        return error(404, "hook_not_found", "not_found");
-    };
-    if !task.enabled {
-        return error(409, "hook_disabled", "disabled");
+    match outcome {
+        WebhookOutcome::Accepted {
+            delivery_id,
+            outcome,
+        } => reply(202, json!({ "deliveryId": delivery_id }), outcome, &[]),
+        WebhookOutcome::NotFound => error(404, "hook_not_found", "not_found"),
+        WebhookOutcome::RejectedSignature => error(401, "invalid_signature", "rejected_signature"),
+        WebhookOutcome::Disabled => error(409, "hook_disabled", "disabled"),
+        WebhookOutcome::RateLimited(outcome) => error(429, outcome, outcome),
+        WebhookOutcome::Error => error(500, "internal_error", "error"),
+        WebhookOutcome::Unavailable => error(503, "delivery_unavailable", "error"),
     }
-    if let Some(signature) = &webhook.signature {
-        let received: Vec<(String, String)> = headers
+}
+
+/// Node joins repeated headers with a comma, drops cookies, and reads bytes as Latin-1.
+fn request_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut merged: Vec<(String, String)> = Vec::new();
+    for (name, value) in headers {
+        if name == header::COOKIE {
+            continue;
+        }
+        let name = name.as_str().to_lowercase();
+        let value: String = value
+            .as_bytes()
             .iter()
-            .filter(|(name, _)| *name != header::COOKIE)
-            .filter_map(|(name, value)| {
-                Some((
-                    name.as_str().to_lowercase(),
-                    value.to_str().ok()?.to_owned(),
-                ))
-            })
+            .map(|byte| char::from(*byte))
             .collect();
-        let verified = row.webhook_secret.as_deref().is_some_and(|secret| {
-            verify_signature(
-                &signature.header,
-                &signature.prefix,
-                &signature.encoding,
-                secret,
-                &received,
-                &body,
-            )
-        });
-        if !verified {
-            return error(401, "invalid_signature", "rejected_signature");
+        match merged.iter_mut().find(|(held, _)| *held == name) {
+            Some((_, held)) => {
+                held.push_str(", ");
+                held.push_str(&value);
+            }
+            None => merged.push((name, value)),
         }
     }
-    error(503, "delivery_unavailable", "error")
+    merged
 }
 
 #[cfg(test)]
@@ -235,48 +161,8 @@ mod tests {
     use super::*;
     use crate::services::scheduled::WEBHOOK_ROUTE_PREFIX;
 
-    fn signed(secret: &str, body: &[u8]) -> Vec<u8> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(body);
-        mac.finalize().into_bytes().to_vec()
-    }
-
     #[test]
     fn route_matches_the_path_tasks_advertise() {
         assert!(HOOK_ROUTE.starts_with(&format!("{WEBHOOK_ROUTE_PREFIX}/")));
-    }
-
-    #[test]
-    fn signatures_follow_the_original_encodings() {
-        let tag = signed("shh", b"body");
-        let hex = hex::encode(&tag);
-        let base64 = base64::engine::general_purpose::STANDARD.encode(&tag);
-        let header = |value: String| vec![("x-sig".to_owned(), value)];
-        let check = |encoding: &str, prefix: &str, value: String| {
-            verify_signature("X-Sig", prefix, encoding, "shh", &header(value), b"body")
-        };
-        assert!(check(
-            "hex",
-            "sha256=",
-            format!("SHA256={}", hex.to_uppercase())
-        ));
-        assert!(check("hex", "", format!("  {hex} ")));
-        assert!(check("base64", "v1,", format!("v1,{base64}")));
-        assert!(!check("hex", "sha256=", hex.clone()));
-        assert!(!check("hex", "", hex[..hex.len() - 1].to_owned()));
-        assert!(!check(
-            "base64",
-            "",
-            base64.trim_end_matches('=').to_owned()
-        ));
-        assert!(!verify_signature(
-            "X-Sig",
-            "",
-            "hex",
-            "other",
-            &header(hex),
-            b"body"
-        ));
-        assert!(!verify_signature("X-Sig", "", "hex", "shh", &[], b"body"));
     }
 }

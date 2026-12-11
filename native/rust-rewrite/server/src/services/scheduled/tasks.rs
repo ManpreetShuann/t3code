@@ -19,6 +19,9 @@ use super::store::{DeliveryRow, Store, StoreError, Task, TaskRow, WebhookWrite};
 use super::time::{Clock, iso_from_ms, parse_iso_with_offset};
 use crate::services::Dispatch;
 
+mod webhook;
+pub use webhook::{Outcome as WebhookOutcome, Trigger as WebhookTrigger};
+
 /// Outcomes clients that predate `acceptAnyOutcome` can decode.
 const LEGACY_DELIVERY_OUTCOMES: &[&str] = &[
     "accepted",
@@ -63,6 +66,7 @@ pub struct ScheduledTasks {
     /// Bumped on every write that changes what the list shows.
     changes: watch::Sender<u64>,
     active_runs: Mutex<HashSet<String>>,
+    webhook: webhook::State,
 }
 
 /// Frees a task's run reservation however the run ends.
@@ -101,6 +105,7 @@ impl ScheduledTasks {
             host,
             changes: watch::Sender::new(0),
             active_runs: Mutex::new(HashSet::new()),
+            webhook: webhook::State::default(),
         }
     }
 
@@ -513,35 +518,9 @@ impl ScheduledTasks {
         let fire_key = format!("{id}:{started}:manual");
         let command_id = format!("scheduled-task:{fire_key}");
         let message_id = format!("scheduled-task-message:{fire_key}");
-        let dispatched = match &active.thread_id {
-            None => {
-                let launched = self
-                    .host
-                    .launch_thread(LaunchRequest {
-                        command_id,
-                        project_id: active.project_id.clone(),
-                        title: active.title.clone(),
-                        model_selection: active.model_selection.clone(),
-                        runtime_mode: active.runtime_mode.clone(),
-                        interaction_mode: active.interaction_mode.clone(),
-                        workspace_strategy: active.workspace_strategy.clone(),
-                        message_id: message_id.clone(),
-                        scheduled_task_id: active.id.clone(),
-                        text: active.prompt.clone(),
-                        created_by: active.created_by.clone(),
-                        creation_source: active.creation_source.clone(),
-                    })
-                    .await;
-                if let (Ok(thread), false) = (&launched, active.thread_mode == "new_thread") {
-                    self.bind_first_thread(&active, thread).await;
-                }
-                launched
-            }
-            Some(thread) => self
-                .send_bound(&active, thread, command_id, &message_id)
-                .await
-                .map(|()| thread.clone()),
-        };
+        let dispatched = self
+            .dispatch_run(&active, command_id, &message_id, &active.prompt)
+            .await;
         let (completed, completed_iso) = self.now();
         let recorded = self.record_run(
             &active,
@@ -577,6 +556,47 @@ impl ScheduledTasks {
         }
     }
 
+
+    /// Starts the run: a new thread for a task with none, else a queued
+    /// message on the bound one. The id of the thread it ran on.
+    async fn dispatch_run(
+        &self,
+        active: &Task,
+        command_id: String,
+        message_id: &str,
+        prompt: &str,
+    ) -> Result<String, String> {
+        match &active.thread_id {
+            None => {
+                let launched = self
+                    .host
+                    .launch_thread(LaunchRequest {
+                        command_id,
+                        project_id: active.project_id.clone(),
+                        title: active.title.clone(),
+                        model_selection: active.model_selection.clone(),
+                        runtime_mode: active.runtime_mode.clone(),
+                        interaction_mode: active.interaction_mode.clone(),
+                        workspace_strategy: active.workspace_strategy.clone(),
+                        message_id: message_id.to_owned(),
+                        scheduled_task_id: active.id.clone(),
+                        text: prompt.to_owned(),
+                        created_by: active.created_by.clone(),
+                        creation_source: active.creation_source.clone(),
+                    })
+                    .await;
+                if let (Ok(thread), false) = (&launched, active.thread_mode == "new_thread") {
+                    self.bind_first_thread(active, thread).await;
+                }
+                launched
+            }
+            Some(thread) => self
+                .send_bound(active, thread, command_id, message_id, prompt)
+                .await
+                .map(|()| thread.clone()),
+        }
+    }
+
     /// Queues the prompt on a bound thread. A thread that moved to another
     /// project is followed; one move needs at most two retries, and the same
     /// ids replay safely.
@@ -586,6 +606,7 @@ impl ScheduledTasks {
         thread: &str,
         command_id: String,
         message_id: &str,
+        prompt: &str,
     ) -> Result<(), String> {
         let mut project_id = active.project_id.clone();
         let mut retries = 2;
@@ -598,7 +619,7 @@ impl ScheduledTasks {
                     thread_id: thread.to_owned(),
                     message_id: message_id.to_owned(),
                     scheduled_task_id: active.id.clone(),
-                    text: active.prompt.clone(),
+                    text: prompt.to_owned(),
                     fresh_context: active.thread_mode == "fresh_session",
                     created_by: active.created_by.clone(),
                     creation_source: active.creation_source.clone(),

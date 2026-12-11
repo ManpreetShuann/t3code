@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS scheduled_task_webhook_deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_scheduled_task_webhook_deliveries_task
   ON scheduled_task_webhook_deliveries(task_id, received_at);
+CREATE TABLE IF NOT EXISTS scheduled_task_webhook_replay_keys (
+  task_id TEXT NOT NULL REFERENCES scheduled_tasks(task_id) ON DELETE CASCADE,
+  replay_key TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, replay_key)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_replay_expiry ON scheduled_task_webhook_replay_keys(expires_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_replay_delivery ON scheduled_task_webhook_replay_keys(delivery_id);
 CREATE TABLE IF NOT EXISTS scheduled_task_webhook_pending (
   delivery_id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES scheduled_tasks(task_id) ON DELETE CASCADE,
@@ -179,17 +188,24 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
-fn webhook_path(task_id: &str, token: &str) -> String {
+/// `encodeURIComponent`.
+pub fn encode_uri_component(text: &str) -> String {
     let mut encoded = String::new();
-    // encodeURIComponent
-    for byte in task_id.bytes() {
+    for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
             encoded.push(byte as char);
         } else {
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    format!("{WEBHOOK_ROUTE_PREFIX}/{encoded}/{token}")
+    encoded
+}
+
+fn webhook_path(task_id: &str, token: &str) -> String {
+    format!(
+        "{WEBHOOK_ROUTE_PREFIX}/{}/{token}",
+        encode_uri_component(task_id)
+    )
 }
 
 struct RawRow {
@@ -534,13 +550,23 @@ impl Store {
     }
 
     pub fn mark_running(&self, id: &str, started_at: &str) -> Result<bool, StoreError> {
+        self.mark_running_for(id, started_at, None)
+    }
+
+    /// `markRunning`: a webhook run records the delivery that started it.
+    pub fn mark_running_for(
+        &self,
+        id: &str,
+        started_at: &str,
+        delivery_id: Option<&str>,
+    ) -> Result<bool, StoreError> {
         let changed = self.conn().execute(
             "UPDATE scheduled_tasks
-             SET updated_at = ?2, last_run_at = ?2, last_run_webhook_delivery_id = NULL,
+             SET updated_at = ?2, last_run_at = ?2, last_run_webhook_delivery_id = ?3,
                  last_run_status = 'running', last_run_error = NULL,
                  pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
              WHERE task_id = ?1",
-            params![id, started_at],
+            params![id, started_at, delivery_id],
         )?;
         Ok(changed > 0)
     }
@@ -648,5 +674,184 @@ impl Store {
                 delivery_row,
             )
             .optional()?)
+    }
+}
+
+/// What `recordDelivery` writes for one webhook request.
+pub struct DeliveryWrite<'a> {
+    pub id: &'a str,
+    pub task_id: &'a str,
+    pub received_at: &'a str,
+    pub method: &'a str,
+    pub query: &'a str,
+    pub headers_json: &'a str,
+    pub body: &'a str,
+    pub body_bytes: i64,
+    pub body_truncated: bool,
+    pub outcome: &'a str,
+    pub signature_verified: bool,
+    pub missing_fields_json: &'a str,
+    pub rendered_prompt: Option<&'a str>,
+    pub error: Option<&'a str>,
+}
+
+pub const PROMPT_TOO_LONG: &str = "The filled-in prompt is too long.";
+const WEBHOOK_DELIVERY_RETENTION: i64 = 50;
+const WEBHOOK_DEDUPE_DELIVERY_RETENTION: i64 = 20;
+const WEBHOOK_FILTERED_DELIVERY_RETENTION: i64 = 20;
+
+/// Each suppression bucket retains its own rows, never real run history.
+fn delivery_bucket(outcome: &str, error: Option<&str>) -> &'static str {
+    if outcome == "filtered" {
+        "filtered"
+    } else if matches!(outcome, "duplicate" | "coalesced" | "rate_limited")
+        || error == Some(PROMPT_TOO_LONG)
+    {
+        "dedupe"
+    } else {
+        "main"
+    }
+}
+
+fn prune_deliveries(
+    conn: &Connection,
+    task_id: &str,
+    bucket: &str,
+) -> Result<(), rusqlite::Error> {
+    const ROW_BUCKET: &str = "CASE WHEN outcome = 'filtered' THEN 'filtered'
+        WHEN outcome IN ('duplicate', 'coalesced', 'rate_limited') OR error = 'The filled-in prompt is too long.' THEN 'dedupe'
+        ELSE 'main' END";
+    let keep = match bucket {
+        "main" => WEBHOOK_DELIVERY_RETENTION,
+        "filtered" => WEBHOOK_FILTERED_DELIVERY_RETENTION,
+        _ => WEBHOOK_DEDUPE_DELIVERY_RETENTION,
+    };
+    conn.execute(
+        &format!(
+            "DELETE FROM scheduled_task_webhook_deliveries
+             WHERE task_id = ?1 AND {ROW_BUCKET} = ?2
+               AND delivery_id NOT IN (
+                 SELECT delivery_id FROM scheduled_task_webhook_deliveries
+                 WHERE task_id = ?1 AND {ROW_BUCKET} = ?2
+                 ORDER BY received_at DESC, rowid DESC LIMIT ?3)"
+        ),
+        params![task_id, bucket, keep],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// `recordDelivery`: the task must still exist, so a delete cannot leave
+    /// deliveries for a recreated task.
+    pub fn record_delivery(&self, write: &DeliveryWrite<'_>) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let transaction = conn.transaction()?;
+        transaction.execute(
+            "INSERT INTO scheduled_task_webhook_deliveries (
+               delivery_id, task_id, received_at, method, query, headers_json, body,
+               body_bytes, body_truncated, outcome, signature_verified,
+               missing_fields_json, rendered_prompt, error)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+             WHERE EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ?2)
+             ON CONFLICT (delivery_id) DO UPDATE SET
+               outcome = excluded.outcome,
+               signature_verified = excluded.signature_verified,
+               missing_fields_json = excluded.missing_fields_json,
+               rendered_prompt = excluded.rendered_prompt,
+               error = excluded.error",
+            params![
+                write.id,
+                write.task_id,
+                write.received_at,
+                write.method,
+                write.query,
+                write.headers_json,
+                write.body,
+                write.body_bytes,
+                i64::from(write.body_truncated),
+                write.outcome,
+                i64::from(write.signature_verified),
+                write.missing_fields_json,
+                write.rendered_prompt,
+                write.error,
+            ],
+        )?;
+        prune_deliveries(
+            &transaction,
+            write.task_id,
+            delivery_bucket(write.outcome, write.error),
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// `markDeliveryFailed`: a failure here changes nothing the caller can use.
+    pub fn mark_delivery_failed(&self, delivery_id: &str, message: &str) {
+        let mut conn = self.conn();
+        let Ok(transaction) = conn.transaction() else {
+            return;
+        };
+        let task: Option<String> = transaction
+            .query_row(
+                "UPDATE scheduled_task_webhook_deliveries
+                 SET outcome = 'dispatch_failed', error = ?2
+                 WHERE delivery_id = ?1 RETURNING task_id",
+                params![delivery_id, message],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if let Some(task) = task {
+            let _ = prune_deliveries(
+                &transaction,
+                &task,
+                delivery_bucket("dispatch_failed", Some(message)),
+            );
+        }
+        let _ = transaction.commit();
+    }
+
+    pub fn has_replay_key(&self, task_id: &str, key: &str, now: i64) -> Result<bool, StoreError> {
+        Ok(!key.is_empty()
+            && self
+                .conn()
+                .query_row(
+                    "SELECT 1 FROM scheduled_task_webhook_replay_keys
+                     WHERE task_id = ?1 AND replay_key = ?2 AND expires_at > ?3",
+                    params![task_id, key, now],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+    }
+
+    pub fn claim_replay_key(
+        &self,
+        task_id: &str,
+        key: &str,
+        delivery_id: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        if key.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM scheduled_task_webhook_replay_keys WHERE expires_at <= ?1",
+            [now],
+        )?;
+        conn.execute(
+            "INSERT INTO scheduled_task_webhook_replay_keys (task_id, replay_key, delivery_id, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![task_id, key, delivery_id, now + 7 * 24 * 60 * 60 * 1000],
+        )?;
+        Ok(())
+    }
+
+    pub fn release_replay(&self, delivery_id: &str) {
+        let _ = self.conn().execute(
+            "DELETE FROM scheduled_task_webhook_replay_keys WHERE delivery_id = ?1",
+            [delivery_id],
+        );
     }
 }
