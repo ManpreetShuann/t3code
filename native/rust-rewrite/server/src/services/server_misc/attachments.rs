@@ -280,6 +280,16 @@ pub fn create_pending_id(extension: Option<&str>) -> String {
     )
 }
 
+/// `createAttachmentId`: a fresh id in the thread's folder.
+pub fn create_id(thread_id: &str, extension: Option<&str>) -> Option<String> {
+    let segment = to_safe_thread_segment(thread_id)?;
+    Some(format!(
+        "{segment}-{}{}",
+        uuid::Uuid::new_v4(),
+        id_extension_suffix(extension)
+    ))
+}
+
 pub fn create_deterministic_id(thread_id: &str, stable_key: &str) -> Option<String> {
     let segment = to_safe_thread_segment(thread_id)?;
     // `JSON.stringify([threadId, stableKey])`, which only needs quote escaping

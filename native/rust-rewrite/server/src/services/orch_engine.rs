@@ -29,6 +29,7 @@
 
 pub mod active_interrupt_ack_sqlite;
 pub mod active_interrupt_claim_sqlite;
+mod attachment_claims;
 pub mod assistant_text_sqlite;
 pub mod bound_acp_actor;
 pub mod bound_acp_app_handoff;
@@ -301,8 +302,8 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         command.type_tag(),
         "message.dispatch" | "queue.resume" | "queued-run.start"
     );
-    let (command, project_workspace_root) =
-        match decide_message::message_intake(&ctx.state_dir, store.as_ref(), &command).await {
+    let (command, project_workspace_root, claims) =
+        match attachment_claims::intake(&ctx.state_dir, store.as_ref(), &command).await {
             Ok(checked) => checked,
             Err(rejection) => return Some(command_reply(&command, Err(rejection))),
         };
@@ -340,6 +341,7 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         ..decider::RuntimePolicy::default()
     };
     let outcome = execute(store.as_ref(), &command, &policy).await;
+    claims.settle(&outcome);
     if outcome.is_ok() {
         effect_worker::wake(&ctx.state_dir);
     }
