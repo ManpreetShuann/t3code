@@ -10,6 +10,7 @@
 //! screen never waits on a sign-in to draw. A server that refuses leaves the
 //! screens with no client, and each shows its own unreachable state.
 
+mod app_menu;
 mod branch_picker;
 mod chat;
 mod command_palette;
@@ -171,6 +172,7 @@ pub(crate) fn run(
             cx,
             theme::Theme::of(appearance, gpui::WindowAppearance::Dark),
         );
+        app_menu::install(cx);
         let memory = window_memory::Memory::open(cx);
         let opened = cx.open_window(
             WindowOptions {

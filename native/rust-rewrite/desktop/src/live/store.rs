@@ -211,7 +211,7 @@ impl LiveStore {
         })
     }
 
-    fn restart(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
         self.status = Status::Starting;
         let plan = self.plan.clone();
         let server = self.server.clone();

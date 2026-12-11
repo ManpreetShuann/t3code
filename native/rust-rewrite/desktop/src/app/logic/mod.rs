@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub(crate) mod app_menu;
 pub(crate) mod attachments;
 pub(crate) mod branch_toolbar;
 pub(crate) mod compose_state;
@@ -8,6 +9,7 @@ pub(crate) mod composer_logic;
 pub(crate) mod keybinding_edit;
 pub(crate) mod keybindings;
 pub(crate) mod model_picker;
+pub(crate) mod pairing_copy;
 pub(crate) mod palette;
 pub(crate) mod palette_search;
 pub(crate) mod access;

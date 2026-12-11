@@ -28,7 +28,7 @@ use super::{
     command_palette::{CommandPalette, Run},
     composer_bar::{ComposerBar, ProjectChosen, SendClicked},
     key_event,
-    logic::{keybindings::resolve_command, palette::Action},
+    logic::{keybindings::resolve_command, pairing_copy, palette::Action},
     screens,
     theme::{self, METRICS, Theme},
     widgets,
@@ -82,7 +82,7 @@ impl LiveMain {
             CommandPalette::new(store.clone(), config.clone(), settings_pages(), cx)
         });
         let pairing =
-            cx.new(|cx| Composer::with_placeholder("Paste the pairing link or code", false, cx));
+            cx.new(|cx| Composer::with_placeholder(pairing_copy::PLACEHOLDER, false, cx));
         let rename = cx.new(|cx| Composer::with_placeholder("Thread title", false, cx));
         let transcript = cx.new(|cx| Transcript::new(store.clone(), cx));
         let subscriptions = vec![
@@ -323,46 +323,102 @@ impl LiveMain {
     fn pairing_prompt(
         &self,
         reason: &str,
-        origin: &str,
+        _origin: &str,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let note = |text: &str| {
+            div()
+                .w_full()
+                .rounded(px(METRICS.radius_md))
+                .border_1()
+                .border_color(rgba(theme.border))
+                .px_3()
+                .py_3()
+                .text_size(px(METRICS.text_xs))
+                .text_color(rgba(theme.muted_foreground))
+                .child(text.to_owned())
+        };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .items_center()
             .justify_center()
-            .gap_3()
-            .px_8()
-            .child(
-                div()
-                    .text_size(px(METRICS.text_lg))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Pair this device"),
-            )
-            .child(
-                div()
-                    .max_w(px(520.))
-                    .text_size(px(METRICS.text_sm))
-                    .text_color(rgba(theme.muted_foreground))
-                    .child(format!(
-                        "{reason} The server at {origin} prints a pairing link when it starts."
-                    )),
-            )
             .child(
                 div()
                     .flex()
+                    .flex_col()
                     .w(px(520.))
-                    .gap_2()
-                    .child(self.pairing.clone())
+                    .gap_4()
                     .child(
                         div()
-                            .id("pair-submit")
-                            .cursor_pointer()
-                            .child(widgets::button(theme, "Pair", true))
-                            .on_click(cx.listener(|view, _, _, cx| view.pair(cx))),
-                    ),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(METRICS.text_lg))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(pairing_copy::TITLE),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(METRICS.text_sm))
+                                    .text_color(rgba(theme.muted_foreground))
+                                    .child(pairing_copy::DESCRIPTION),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(METRICS.text_sm))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(pairing_copy::LABEL),
+                            )
+                            .child(self.pairing.clone()),
+                    )
+                    .when(pairing_copy::is_failure(reason), |column| {
+                        column.child(
+                            div()
+                                .w_full()
+                                .rounded(px(METRICS.radius_md))
+                                .border_1()
+                                .border_color(rgba(theme.error))
+                                .bg(rgba(theme.error_surface))
+                                .px_3()
+                                .py_2()
+                                .text_size(px(METRICS.text_sm))
+                                .text_color(rgba(theme.error))
+                                .child(reason.to_owned()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("pair-submit")
+                                    .cursor_pointer()
+                                    .child(widgets::button(theme, pairing_copy::SUBMIT, true))
+                                    .on_click(cx.listener(|view, _, _, cx| view.pair(cx))),
+                            )
+                            .child(
+                                div()
+                                    .id("pair-reload")
+                                    .cursor_pointer()
+                                    .child(widgets::button(theme, pairing_copy::RELOAD, false))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.store.update(cx, |store, cx| store.restart(cx));
+                                    })),
+                            ),
+                    )
+                    .child(note(pairing_copy::METHODS)),
             )
             .into_any_element()
     }

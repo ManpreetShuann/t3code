@@ -24,7 +24,7 @@ use super::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SettingsPage {
+pub(crate) enum SettingsPage {
     General,
     Appearance,
     Keybindings,
@@ -368,6 +368,12 @@ impl Shell {
         self.navigation.toggle_sample(self.sample_screen.is_some());
         window.focus(&self.sample_focus);
         cx.notify();
+    }
+
+    pub(crate) fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigation.settings != Some(page) {
+            self.toggle_settings(page, window, cx);
+        }
     }
 
     fn toggle_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
