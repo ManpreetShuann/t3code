@@ -749,11 +749,16 @@ fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
         workspace: Some(Workspace::NewWorktree { base_ref: "main".into(), start_from_origin: false }),
         ..Default::default()
     };
-    // The server launches the project's own checkout but not new worktrees yet; it says so, and
-    // the client shows that reason instead of a generic failure.
-    let refused = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options))
-        .expect_err("a new worktree is not available on this server yet");
-    assert!(refused.contains("worktree workspace is not available"), "{refused}");
+    let mut session = LiveSession::open(client);
+    let created = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options)).unwrap();
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&created).is_some()));
+    session.select_thread(&created);
+    assert!(session.wait_until(WAIT, |s| s.thread.as_ref().is_some_and(|t| {
+        t.thread()["worktreePath"].as_str().is_some_and(|path| {
+            fs::read_to_string(std::path::Path::new(path).join("a.txt")).as_deref().ok() == Some("a\n")
+        }) && t.thread()["branch"].as_str().is_some_and(|name| name.starts_with("t3/"))
+    })));
+    assert_eq!(fs::read_to_string(repo.join(".git/HEAD")).unwrap().trim(), "ref: refs/heads/topic/one");
 
     git(&["worktree", "add", "-q", "linked", "main"]);
     let linked = repo.join("linked").canonicalize().unwrap();
@@ -767,7 +772,6 @@ fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
     for invalid in [existing(&linked, "stale"), existing(&repo.join("other"), "main")] {
         assert!(block_on(actions.start_thread_composed(PROJECT, None, "Rejected", &invalid)).is_err());
     }
-    let mut session = LiveSession::open(client);
     let id = block_on(actions.start_thread_composed(PROJECT, None, "Linked", &existing(&linked, "main"))).unwrap();
     assert!(session.wait_until(WAIT, |s| s.shell.thread(&id).is_some()));
     session.select_thread(&id);

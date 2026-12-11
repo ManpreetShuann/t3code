@@ -548,3 +548,40 @@ async fn the_launch_reply_matches_its_pinned_wire_fixture() {
     }
     assert_eq!(pinned["reply"]["threadId"], wire["reply"]["threadId"]);
 }
+
+#[tokio::test]
+async fn concurrent_worktree_retries_provision_one_checkout() {
+    let mut fixture = Fixture::new().await;
+    let cwd = fixture.app();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&cwd)
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "initial"]);
+    let mut request = launch("create-linked", "thread:linked");
+    request["workspaceStrategy"] = json!({"type":"worktree","baseRef":"main"});
+    fixture
+        .fail("orchestration.launchThread", request.clone())
+        .await;
+    assert_eq!(git(&["worktree", "list"]).lines().count(), 1);
+    fixture
+        .ctx
+        .granted_scopes
+        .push("source-control:write".into());
+    let (left, right) = tokio::join!(
+        fixture.ok("orchestration.launchThread", request.clone()),
+        fixture.ok("orchestration.launchThread", request.clone())
+    );
+    let path = &left["projection"]["thread"]["worktreePath"];
+    assert!(Path::new(path.as_str().unwrap()).join(".git").is_file());
+    assert_eq!(*path, right["projection"]["thread"]["worktreePath"]);
+    assert_ne!(left["resumed"], right["resumed"]);
+    assert_eq!(git(&["worktree", "list"]).lines().count(), 2);
+}

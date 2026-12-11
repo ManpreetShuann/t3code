@@ -377,7 +377,12 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
             (Value::Null, branch)
         }
         Some("existing_worktree") if !input.reuse_existing_thread => {
-            let invalid = || unavailable("provision-worktree", "Select a registered project worktree with its current branch.");
+            let invalid = || {
+                unavailable(
+                    "provision-worktree",
+                    "Select a registered project worktree with its current branch.",
+                )
+            };
             let path = field(&strategy, "worktreePath").ok_or_else(invalid)?;
             let checkout = super::super::vcs::bounded(ctx, path)
                 .and_then(|path| path.canonicalize().ok())
@@ -387,19 +392,40 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
             let registered = git(Path::new(&root), &["worktree", "list", "--porcelain", "-z"])
                 .await
                 .ok_or_else(invalid)?;
-            if !registered.split('\0').any(|line| line.strip_prefix("worktree ") == Some(path))
-                || git(&checkout, &["rev-parse", "--show-toplevel"]).await.as_deref()
-                    .and_then(|line| line.strip_suffix('\n')) != Some(path)
+            if !registered
+                .split('\0')
+                .any(|line| line.strip_prefix("worktree ") == Some(path))
+                || git(&checkout, &["rev-parse", "--show-toplevel"])
+                    .await
+                    .as_deref()
+                    .and_then(|line| line.strip_suffix('\n'))
+                    != Some(path)
             {
                 return Err(invalid());
             }
             let branch = current_branch(&checkout).await;
-            if field(&strategy, "branch").is_some_and(|expected| branch.as_deref() != Some(expected)) {
+            if field(&strategy, "branch")
+                .is_some_and(|expected| branch.as_deref() != Some(expected))
+            {
                 return Err(invalid());
             }
             (json!(path), json!(branch))
         }
-        _ => return Err(unavailable("provision-worktree", "A new worktree workspace is not available on this server yet.")),
+        Some("worktree")
+            if !input.reuse_existing_thread
+                && strategy
+                    .get("repositories")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty) =>
+        {
+            (Value::Null, Value::Null)
+        }
+        _ => {
+            return Err(unavailable(
+                "provision-worktree",
+                "Worktree launches require one repository and a new thread.",
+            ));
+        }
     };
 
     let message_id = input.initial_message.as_ref().map(|message| {
@@ -454,13 +480,13 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
     };
     let claim = ServerCommand::decode_internal(&claim)
         .map_err(|Invalid(message)| failed(input, claim_operation, json!(message), false))?;
-    let claimed = execute_preparing(&store, &claim, &policy, &strategy)
-        .await
-        .map_err(|rejection| {
-            let taken = !input.reuse_existing_thread
-                && matches!(rejection, Rejection::ThreadAlreadyExists { .. });
-            failed(input, claim_operation, defect(&rejection), taken)
-        })?;
+    let launch = LaunchContext {
+        ctx,
+        input,
+        strategy: &strategy,
+        root: &root,
+    };
+    let claimed = execute_preparing(&store, &claim, &policy, &launch, claim_operation).await?;
 
     match thread_project(&store, &thread_id) {
         Ok(Some(project)) if project == input.project_id => {}
@@ -506,11 +532,8 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
                 ServerCommand::decode_internal(&dispatch).map_err(|Invalid(message)| {
                     failed(input, "dispatch-message", json!(message), false)
                 })?;
-            accepted = execute_preparing(&store, &command, &policy, &strategy)
-                .await
-                .map_err(|rejection| {
-                    failed(input, "dispatch-message", defect(&rejection), false)
-                })?;
+            accepted =
+                execute_preparing(&store, &command, &policy, &launch, "dispatch-message").await?;
         }
         message_was_accepted |= accepted.replayed;
         message_sequence = Some(accepted.sequence);
@@ -705,17 +728,69 @@ fn created_run(result: &DispatchResult) -> Option<String> {
         .map(str::to_owned)
 }
 
+struct LaunchContext<'a> {
+    ctx: &'a ServiceContext,
+    input: &'a Input,
+    strategy: &'a Value,
+    root: &'a str,
+}
+
+impl LaunchContext<'_> {
+    async fn provision(&self, command: &ServerCommand) -> Result<ServerCommand, Value> {
+        let error = |cause| failed(self.input, "provision-worktree", cause, false);
+        let mut payload = command.to_payload();
+        let base = field(self.strategy, "baseRef").unwrap_or_default();
+        let start = if self.strategy["startFromOrigin"] == true && !base.starts_with("origin/") {
+            format!("origin/{base}")
+        } else {
+            base.to_owned()
+        };
+        let branch = field(self.strategy, "branch")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("t3/{}", uuid::Uuid::new_v4()));
+        let request = json!({
+            "cwd": self.root, "path": null, "refName": start,
+            "newRefName": branch, "baseRefName": base,
+        });
+        match super::super::vcs::dispatch(self.ctx, "vcs.createWorktree", &request).await {
+            Some(Dispatch::Success(reply)) => {
+                payload["branch"] = reply["worktree"]["refName"].clone();
+                payload["worktreePath"] = reply["worktree"]["path"].clone();
+                ServerCommand::decode_internal(&payload)
+                    .map_err(|Invalid(message)| error(json!(message)))
+            }
+            Some(Dispatch::Failure(cause)) => Err(error(cause)),
+            _ => Err(error(json!("Worktree creation unavailable."))),
+        }
+    }
+}
+
 /// One command through the write path, as `execute` runs it, with a run it
 /// starts held in `preparing` for `strategy` (`dispatchMode: defer_start`).
 async fn execute_preparing(
     store: &SqliteEngineStore,
     command: &ServerCommand,
     policy: &RuntimePolicy,
-    strategy: &Value,
-) -> Result<DispatchResult, Rejection> {
+    launch: &LaunchContext<'_>,
+    operation: &str,
+) -> Result<DispatchResult, Value> {
+    let reject = |rejection: Rejection| {
+        let taken = !launch.input.reuse_existing_thread
+            && matches!(rejection, Rejection::ThreadAlreadyExists { .. });
+        failed(launch.input, operation, defect(&rejection), taken)
+    };
+    // Serialize worktree claims with the same command even when the client
+    // omitted the thread id. Replays must never provision another checkout.
+    static PROVISION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let provision = operation == "create-thread" && launch.strategy["type"] == "worktree";
+    let _reservation = if provision {
+        Some(PROVISION.lock().await)
+    } else {
+        None
+    };
     let lock = super::thread_lock(command.thread_id().as_str());
     let _guard = lock.lock().await;
-    if let Some(replayed) = commit::replay(store, command).await? {
+    if let Some(replayed) = commit::replay(store, command).await.map_err(reject)? {
         return Ok(replayed);
     }
     let state = store
@@ -723,29 +798,47 @@ async fn execute_preparing(
         .await
         .map_err(|_| Rejection::Projection {
             thread_id: command.thread_id().clone(),
-        })?;
+        })
+        .map_err(reject)?;
     let mut ids = IdAllocator::random();
-    let decided = super::dispatch::decide(DecideInput {
-        state: &state,
-        command,
-        now: Timestamp::now(),
-        ids: &mut ids,
-        policy,
-    });
+    let mut decide = |command: &ServerCommand| {
+        super::dispatch::decide(DecideInput {
+            state: &state,
+            command,
+            now: Timestamp::now(),
+            ids: &mut ids,
+            policy,
+        })
+    };
+    // Validate before touching Git, then build all events (including the
+    // initial message's thread snapshot) against the provisioned checkout.
+    let mut decided = decide(command);
+    let provisioned;
+    let command = if provision && matches!(decided, Some(Ok(_))) {
+        provisioned = launch.provision(command).await?;
+        decided = decide(&provisioned);
+        &provisioned
+    } else {
+        command
+    };
     match decided {
         Some(Ok(mut plan)) => {
-            defer_start(&mut plan, strategy, &mut ids);
-            commit::commit_command(store, command, plan).await
+            defer_start(&mut plan, launch.strategy, &mut ids);
+            commit::commit_command(store, command, plan)
+                .await
+                .map_err(reject)
         }
-        Some(Err(rejection @ Rejection::Unsupported { .. })) => Err(rejection),
+        Some(Err(rejection @ Rejection::Unsupported { .. })) => Err(reject(rejection)),
         Some(Err(rejection)) => {
-            commit::record_rejection(store, command, &rejection).await?;
-            Err(rejection)
+            commit::record_rejection(store, command, &rejection)
+                .await
+                .map_err(reject)?;
+            Err(reject(rejection))
         }
-        None => Err(Rejection::unported(
+        None => Err(reject(Rejection::unported(
             command.command_id(),
             command.type_tag(),
-        )),
+        ))),
     }
 }
 
