@@ -293,11 +293,6 @@ mod declines {
             state.messages[1]["notification"] = json!({"source": {"kind": "delegated_task"}});
         });
         unported(|state| {
-            state.messages[1]["notification"] = json!({"source": {
-                "kind": "monitor", "pullRequest": {"number": 7},
-            }});
-        });
-        unported(|state| {
             state.messages[1]["delegatedCompletion"] = json!({"parentRunId": "run-1"});
         });
     }

@@ -43,6 +43,9 @@ use super::message_dispatch::{
 };
 use crate::services::provider_instances::Availability;
 
+#[path = "queue_drain_wakes.rs"]
+mod wakes;
+
 /// `startNextQueuedRun`'s options.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Options<'a> {
@@ -254,8 +257,8 @@ pub fn plan(
     {
         return Drained::Nothing;
     }
-    // Task wakes and pull request watch wakes are cancelled, rewritten and
-    // interleaved before anything starts, as are delegated completions.
+    // Task wakes are cancelled, rewritten and interleaved before anything
+    // starts, as are delegated completions.
     let message_of =
         |run: &Value| field(run, "userMessageId").and_then(|id| by_id(&state.messages, id));
     if queued.iter().any(|run| {
@@ -264,8 +267,6 @@ pub fn plan(
                 || message.get("notification").is_some_and(|notice| {
                     let source = notice.get("source").unwrap_or(&Value::Null);
                     notification_source_kind(source) == Some("delegated_task")
-                        || (notification_source_kind(source) == Some("monitor")
-                            && source.get("pullRequest").is_some())
                 })
         })
     }) {
@@ -279,6 +280,11 @@ pub fn plan(
     let Some(stored) = stored.copied() else {
         return Drained::Nothing;
     };
+    // A pull request watch wake is cancelled or rewritten first, and the rest
+    // of the drain goes on from what that leaves.
+    if let Some(settled) = wakes::settle(state, policy, now, ids, options, stored) {
+        return settled;
+    }
     let Some(queued_message) = message_of(stored) else {
         return Drained::Unported;
     };

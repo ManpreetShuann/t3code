@@ -255,17 +255,12 @@ fn a_waiting_notice_starts_the_way_the_original_starts_it() {
 }
 
 #[test]
-fn a_waiting_task_or_pull_request_wake_is_left_waiting() {
+fn a_waiting_task_wake_is_left_waiting() {
     use t3_native_server::services::orch_engine::decide_message::queue_drain::{self, Drained};
     let cases = capture();
     let case = &cases[12];
     let command = ServerCommand::decode_internal(&case["command"]).unwrap();
-    for source in [
-        json!({"kind": "delegated_task", "taskIds": ["task-1"]}),
-        json!({"kind": "monitor", "pullRequest": {
-            "host": "github.com", "repository": "acme/app", "number": 7,
-            "watchStartedAt": "2026-12-01T09:00:00.000Z", "headSha": "abc123"}}),
-    ] {
+    for source in [json!({"kind": "delegated_task", "taskIds": ["task-1"]})] {
         let mut state = projected(&case["before"]);
         let note = state
             .messages
