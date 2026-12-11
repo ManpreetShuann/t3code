@@ -253,6 +253,7 @@ const ANSWERED_HTTP: &[(&str, &str)] = &[
         "src/auth/real_routes/webhooks.rs",
         "/api/hooks/{hook_id}/{token}",
     ),
+    ("src/auth/real_routes/preview.rs", "/api/preview/tunnel"),
     ("src/auth/real_routes/guest.rs", "/api/guest/redeem"),
     ("src/auth/real_routes/guest.rs", "/api/guest/session"),
     ("src/auth/real_routes/guest.rs", "/api/guest/messages"),
@@ -304,7 +305,6 @@ const UNPORTED_HTTP: &[(&str, &str)] = &[
     ),
     ("/oauth/mcp/register", "MCP OAuth is not served"),
     ("/mcp/up", "the MCP gateway is not served"),
-    ("/api/preview/tunnel", "needs live preview sessions"),
     ("/api/preview-stream", "needs live preview sessions"),
     ("/ws/voice", "needs the local speech engine"),
     (

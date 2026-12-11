@@ -12,6 +12,7 @@
 mod connect;
 mod device_hub;
 mod guest;
+mod preview;
 mod voice;
 mod webhooks;
 
@@ -82,5 +83,6 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .merge(device_hub::routes())
         .merge(voice::routes())
         .merge(guest::routes())
+        .merge(preview::routes())
         .merge(webhooks::routes())
 }

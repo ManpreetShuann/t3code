@@ -21,6 +21,7 @@ pub const SIGNING_KEY: [u8; 32] = [7; 32];
 pub struct Server {
     child: Child,
     pub address: SocketAddr,
+    pub pairing_token: Option<String>,
 }
 
 impl Drop for Server {
@@ -73,7 +74,7 @@ pub fn launch(dirs: &Dirs) -> Server {
         .arg(&dirs.state)
         .arg("--workspace-services")
         .arg(&dirs.workspace)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -90,10 +91,24 @@ pub fn launch(dirs: &Dirs) -> Server {
             }
         }
     });
+    let stdout = child.stdout.take().unwrap();
+    let (token_tx, token_rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some((_, token)) = line.trim().split_once("/pair#token=") {
+                let _ = token_tx.send(token.to_owned());
+            }
+        }
+    });
     let address = address_rx
         .recv_timeout(TIMEOUT)
         .expect("server must report readiness");
-    Server { child, address }
+    let pairing_token = token_rx.recv_timeout(Duration::from_millis(200)).ok();
+    Server {
+        child,
+        address,
+        pairing_token,
+    }
 }
 
 pub struct Response {
@@ -178,4 +193,28 @@ pub fn http(
         fields,
         body,
     }
+}
+
+/// The session cookie the startup pairing link buys.
+pub fn pair_cookie(server: &Server) -> String {
+    let token = server
+        .pairing_token
+        .as_deref()
+        .expect("startup pairing URL");
+    let response = http(
+        server.address,
+        "POST",
+        "/api/auth/browser-session",
+        &[],
+        "application/json",
+        &serde_json::json!({"credential": token}).to_string(),
+    );
+    assert_eq!(response.status, 200, "{}", response.body);
+    response
+        .get("set-cookie")
+        .expect("session cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
 }
