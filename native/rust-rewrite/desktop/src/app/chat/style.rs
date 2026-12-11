@@ -81,6 +81,7 @@ pub(crate) const USER_BUBBLE_JOINED_RADIUS: f32 = 6.0;
 /// WorkLog `min-h-6` and the 24px icon box.
 pub(crate) const WORK_ROW_HEIGHT: f32 = 24.0;
 pub(crate) const WORK_ICON_BOX: f32 = 24.0;
+pub(crate) const WORK_ICON_SIZE: f32 = 16.;
 pub(crate) const WORK_ROW_GAP: f32 = 6.0;
 /// WorkLogDetails `ms-7`: the detail lines up under the label.
 pub(crate) const WORK_DETAIL_INDENT: f32 = 28.0;

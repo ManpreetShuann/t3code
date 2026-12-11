@@ -3,6 +3,7 @@
 //! The stack is pure state; the transcript renders it and owns the timers.
 
 use super::announce::Announcement;
+use crate::app::icons::Icon;
 
 pub(crate) const DISMISS_AFTER_MS: u64 = 5_000;
 
@@ -18,17 +19,18 @@ pub(crate) struct Toast {
     pub(crate) id: u64,
     pub(crate) thread_key: String,
     pub(crate) tone: Tone,
+    pub(crate) icon: Icon,
     pub(crate) title: &'static str,
     pub(crate) description: String,
 }
 
 /// Stopped runs never raise a toast, matching the coordinator.
-pub(crate) fn describe(announcement: &Announcement) -> Option<(Tone, &'static str)> {
+pub(crate) fn describe(announcement: &Announcement) -> Option<(Tone, Icon, &'static str)> {
     match announcement.status {
-        "Done" => Some((Tone::Success, "Thread completed")),
-        "Failed" => Some((Tone::Error, "Thread failed")),
-        "Needs approval" => Some((Tone::Warning, "Approval needed")),
-        "Needs your input" => Some((Tone::Warning, "Input needed")),
+        "Done" => Some((Tone::Success, Icon::CircleCheck, "Thread completed")),
+        "Failed" => Some((Tone::Error, Icon::CircleAlert, "Thread failed")),
+        "Needs approval" => Some((Tone::Warning, Icon::ShieldQuestion, "Approval needed")),
+        "Needs your input" => Some((Tone::Warning, Icon::MessageCircleQuestion, "Input needed")),
         _ => None,
     }
 }
@@ -45,12 +47,13 @@ impl Stack {
     }
 
     pub(crate) fn push(&mut self, announcement: &Announcement) -> Option<u64> {
-        let (tone, title) = describe(announcement)?;
+        let (tone, icon, title) = describe(announcement)?;
         self.next += 1;
         self.items.push(Toast {
             id: self.next,
             thread_key: announcement.key.clone(),
             tone,
+            icon,
             title,
             description: announcement.title.clone(),
         });
@@ -80,13 +83,13 @@ mod tests {
     #[test]
     fn statuses_map_to_the_coordinators_titles_and_tones() {
         let cases = [
-            ("Done", Tone::Success, "Thread completed"),
-            ("Failed", Tone::Error, "Thread failed"),
-            ("Needs approval", Tone::Warning, "Approval needed"),
-            ("Needs your input", Tone::Warning, "Input needed"),
+            ("Done", Tone::Success, Icon::CircleCheck, "Thread completed"),
+            ("Failed", Tone::Error, Icon::CircleAlert, "Thread failed"),
+            ("Needs approval", Tone::Warning, Icon::ShieldQuestion, "Approval needed"),
+            ("Needs your input", Tone::Warning, Icon::MessageCircleQuestion, "Input needed"),
         ];
-        for (status, tone, title) in cases {
-            assert_eq!(describe(&said(status, "a")), Some((tone, title)));
+        for (status, tone, icon, title) in cases {
+            assert_eq!(describe(&said(status, "a")), Some((tone, icon, title)));
         }
         assert_eq!(describe(&said("Stopped", "a")), None);
     }

@@ -21,6 +21,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
+    app::icons::{Icon, icon},
     appearance::LAYOUT,
     app::theme::{self, METRICS, Theme},
     composer::{Composer, SendRequested},
@@ -168,7 +169,7 @@ impl Transcript {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgba(color)))
+                            .child(icon(toast.icon, 16., color))
                             .child(
                                 div()
                                     .flex()
@@ -659,11 +660,9 @@ impl Transcript {
         let has_detail = entry.command.is_some() || entry.output.is_some() || entry.detail.is_some();
         let key = format!("entry-{}", entry.id);
         let open = has_detail && self.expanded.contains(&key);
-        let dot = match entry.lifecycle {
-            Lifecycle::InProgress => theme.info,
-            Lifecycle::Failed | Lifecycle::Declined => theme.error,
-            Lifecycle::Stopped => theme.warning,
-            Lifecycle::Completed => theme.icon_muted,
+        let glyph_color = match entry.lifecycle {
+            Lifecycle::Failed | Lifecycle::Declined => with_alpha(theme.error, 0.4),
+            _ => with_alpha(theme.icon_muted, 0.7),
         };
         let toggle_key = key.clone();
         let row = div()
@@ -682,7 +681,7 @@ impl Transcript {
                     .justify_center()
                     .size(px(style::WORK_ICON_BOX))
                     .flex_shrink_0()
-                    .child(div().size(px(6.)).rounded_full().bg(rgba(dot))),
+                    .child(icon(work::entry_icon(entry), style::WORK_ICON_SIZE, glyph_color)),
             )
             .child(
                 div()
@@ -697,7 +696,7 @@ impl Transcript {
                 div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(time::clock(at))
             }))
             .when(has_detail, |row| {
-                row.child(div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.muted_foreground)).child(if open { "\u{25be}" } else { "\u{25b8}" }))
+                row.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12., theme.muted_foreground))
             });
         let detail: Option<AnyElement> = open.then(|| {
             let mut column = div().flex().flex_col().gap(px(6.)).ml(px(style::WORK_DETAIL_INDENT)).mb(px(4.));
@@ -734,9 +733,18 @@ impl Transcript {
             })
             .text_size(px(METRICS.text_sm))
             .text_color(rgba(if summary.has_failure { theme.error } else { theme.secondary_label }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(style::WORK_ICON_BOX))
+                    .flex_shrink_0()
+                    .child(icon(work::group_icon(&group.entries), style::WORK_ICON_SIZE, if summary.has_failure { with_alpha(theme.error, 0.4) } else { with_alpha(theme.icon_muted, 0.7) })),
+            )
             .child(summary.summary)
             .when(!group.live, |header| {
-                header.child(div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.muted_foreground)).child(if open { "\u{25be}" } else { "\u{25b8}" }))
+                header.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12., theme.muted_foreground))
             });
         let mut column = div().flex().flex_col().child(header);
         if open {

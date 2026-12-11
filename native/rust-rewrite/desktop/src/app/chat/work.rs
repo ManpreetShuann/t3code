@@ -11,6 +11,8 @@
 
 use serde_json::Value;
 
+use crate::app::icons::Icon;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Lifecycle {
     InProgress,
@@ -375,6 +377,51 @@ pub(crate) struct GroupSummary {
     pub(crate) has_failure: bool,
 }
 
+fn action_icon(action: Action) -> Icon {
+    match action {
+        Action::Read => Icon::Eye,
+        Action::Edit => Icon::SquarePen,
+        Action::Command => Icon::Terminal,
+        Action::FileSearch | Action::CodeSearch => Icon::Search,
+        Action::Search => Icon::Globe,
+        Action::Browser => Icon::Browser,
+        Action::Other => Icon::Wrench,
+        Action::Update => Icon::Hammer,
+    }
+}
+
+/// `workEntryIconName`: what a row's leading glyph shows.
+pub(crate) fn entry_icon(entry: &WorkEntry) -> Icon {
+    if entry.failed || matches!(entry.lifecycle, Lifecycle::Failed | Lifecycle::Declined) {
+        return Icon::CircleAlert;
+    }
+    match entry.item_type.as_str() {
+        "reasoning" => Icon::Brain,
+        "approval_request" | "user_input_request" => Icon::MessageCircle,
+        "subagent" => Icon::Bot,
+        _ => action_icon(entry.action),
+    }
+}
+
+/// `toolGroupSummaryIconName`: one glyph when the group does one kind of thing.
+pub(crate) fn group_icon(entries: &[WorkEntry]) -> Icon {
+    let mut icons = entries.iter().filter(|entry| entry.item_type != "approval_request").map(|entry| match entry.item_type.as_str() {
+        "reasoning" => Icon::Brain,
+        "subagent" => Icon::Bot,
+        "user_input_request" => Icon::MessageCircle,
+        _ => action_icon(entry.action),
+    });
+    let Some(first) = icons.next() else {
+        return Icon::Hammer;
+    };
+    let tools_only: Vec<Icon> = std::iter::once(first).chain(icons).filter(|icon| *icon != Icon::Brain).collect();
+    match tools_only.split_first() {
+        None => Icon::Brain,
+        Some((first, rest)) if rest.iter().all(|icon| icon == first) => *first,
+        _ => Icon::Hammer,
+    }
+}
+
 /// What a folded group says: "Ran 3 commands and changed 2 files".
 pub(crate) fn summarize_group(entries: &[WorkEntry]) -> GroupSummary {
     let tools: Vec<&WorkEntry> = entries.iter().filter(|entry| entry.item_type != "reasoning").collect();
@@ -555,5 +602,20 @@ mod tests {
         let by_flag = entry(json!({"id": "a", "type": "command_execution", "input": "x", "status": "completed", "outputIndicatesFailure": true}));
         assert!(by_flag.failed);
         assert!(!command("a", "x", "completed").failed);
+    }
+
+    #[test]
+    fn rows_and_groups_pick_their_glyph() {
+        let mut command = entry_of(&json!({"id": "c", "type": "command_execution", "status": "completed", "input": "ls"})).unwrap();
+        assert_eq!(entry_icon(&command), Icon::Terminal);
+        let thought = entry_of(&json!({"id": "r", "type": "reasoning", "status": "completed", "text": "hmm"})).unwrap();
+        assert_eq!(entry_icon(&thought), Icon::Brain);
+        assert_eq!(group_icon(&[thought.clone()]), Icon::Brain);
+        assert_eq!(group_icon(&[thought.clone(), command.clone()]), Icon::Terminal);
+        let edit = entry_of(&json!({"id": "e", "type": "file_change", "status": "completed", "fileName": "a.rs"})).unwrap();
+        assert_eq!(entry_icon(&edit), Icon::SquarePen);
+        assert_eq!(group_icon(&[command.clone(), edit]), Icon::Hammer);
+        command.lifecycle = Lifecycle::Failed;
+        assert_eq!(entry_icon(&command), Icon::CircleAlert);
     }
 }
