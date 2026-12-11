@@ -127,7 +127,8 @@ impl Transcript {
         if let Some(open) = &open {
             self.toasts.dismiss_thread(open);
         }
-        for announcement in found {
+        let in_app = crate::app::client_settings::current(cx).values().get("inAppNotificationsEnabled").and_then(Value::as_bool).unwrap_or(false);
+        for announcement in found.into_iter().filter(|_| in_app) {
             if let Some(id) = self.toasts.push(&announcement) {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(toasts::DISMISS_AFTER_MS)).await;
