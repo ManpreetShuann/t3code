@@ -1,16 +1,15 @@
 //! The diff panel beside the transcript: DiffPanel.tsx's checkpoint scopes.
 //!
-//! It shows one scope at a time, a single turn (`orchestration.getTurnDiff`
-//! from the turn before to the turn) or every turn (`getFullThreadDiff`),
-//! as stacked or split rows, with per-file collapse, line wrapping, a
-//! whitespace switch, refresh and a copy-path button. The git scopes the
-//! original also offers (uncommitted changes, commits, comparison refs) need
-//! git RPCs the desktop client does not call yet.
+//! It shows one scope at a time: a single turn (`orchestration.getTurnDiff`),
+//! every turn (`getFullThreadDiff`), or git state (`review.getDiffPreview` for
+//! uncommitted changes, the branch range or one commit), as stacked or split
+//! rows with per-file collapse, line wrapping, a whitespace switch, refresh and
+//! a copy-path button. Comparison refs and review comments are not ported.
 
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px, rgba,
 };
 use serde_json::{Value, json};

@@ -29,7 +29,9 @@ use crate::{
 };
 
 use super::{
-    diff_panel::{DiffPanel, Scope},
+    diff_panel::Scope,
+    panel_tabs::Tab,
+    side_panel::SidePanel,
     history,
     markdown::{self, Block},
     markdown_view::{self, Look},
@@ -47,7 +49,7 @@ use super::{
 
 pub(crate) struct Transcript {
     store: Entity<LiveStore>,
-    diff: Entity<DiffPanel>,
+    side: Entity<SidePanel>,
     answer: Entity<Composer>,
     question_focus: FocusHandle,
     announced: Memory,
@@ -80,19 +82,19 @@ fn hash_of(text: &str) -> u64 {
 
 impl Transcript {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|_| DiffPanel::new(store.clone()));
+        let side = cx.new(|cx| SidePanel::new(store.clone(), cx));
         let answer = cx.new(|cx| Composer::with_placeholder("Type your own answer", false, cx));
         let subscriptions = vec![
             cx.observe(&store, |view, _, cx| {
                 view.announce_changes(cx);
                 cx.notify();
             }),
-            cx.observe(&diff, |_, _, cx| cx.notify()),
+            cx.observe(&side, |_, _, cx| cx.notify()),
             cx.subscribe(&answer, |view, _, _: &SendRequested, cx| view.submit_custom(cx)),
         ];
         Self {
             store,
-            diff,
+            side,
             answer,
             question_focus: cx.focus_handle(),
             announced: Memory::new(),
@@ -457,7 +459,7 @@ impl Transcript {
                 .and_then(|checkpoint| checkpoint.get("appRunOrdinal").and_then(Value::as_u64))
         });
         match ordinal {
-            Some(count) => self.diff.update(cx, |panel, cx| panel.open(Scope::Turn(count), cx)),
+            Some(count) => self.side.update(cx, |panel, cx| panel.show_diff(Scope::Turn(count), cx)),
             None => {
                 self.notice = Some("This turn has no recorded checkpoint to compare.".into());
                 cx.notify();
@@ -465,7 +467,8 @@ impl Transcript {
         }
     }
 
-    /// Opens the diff for every turn of the thread.
+    /// Opens the diff for every turn of the thread, or the uncommitted
+    /// changes when no turn has a checkpoint yet.
     pub(crate) fn open_thread_diff(&mut self, cx: &mut Context<Self>) {
         let latest = self.store.read(cx).thread.as_ref().and_then(|thread| {
             thread
@@ -473,21 +476,20 @@ impl Transcript {
                 .filter_map(|checkpoint| checkpoint.get("appRunOrdinal").and_then(Value::as_u64))
                 .max()
         });
-        match latest {
-            Some(count) => self.diff.update(cx, |panel, cx| panel.open(Scope::All(count), cx)),
-            None => {
-                self.notice = Some("This thread has no checkpoints to compare yet.".into());
-                cx.notify();
-            }
-        }
+        let scope = latest.map_or(Scope::Uncommitted, Scope::All);
+        self.side.update(cx, |panel, cx| panel.show_diff(scope, cx));
+    }
+
+    pub(crate) fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.update(cx, |panel, cx| panel.open_tab(Tab::Files, window, cx));
+    }
+
+    pub(crate) fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.update(cx, |panel, cx| panel.new_terminal(window, cx));
     }
 
     pub(crate) fn has_changes(&self, cx: &gpui::App) -> bool {
-        self.store
-            .read(cx)
-            .thread
-            .as_ref()
-            .is_some_and(|thread| thread.checkpoints().next().is_some())
+        self.store.read(cx).thread.is_some()
     }
 
     fn meta(&self, id: &str, text: String, copy: String, align_end: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1339,7 +1341,7 @@ impl Render for Transcript {
             cards.push(self.question_card(input, &look, window, cx));
         }
         let notice = self.notice.clone();
-        let diff_open = self.diff.read(cx).is_open();
+        let side_open = self.side.read(cx).is_open();
         let toast_stack = (!self.toasts.items().is_empty()).then(|| self.toast_stack(theme, cx));
         div()
             .relative()
@@ -1381,7 +1383,7 @@ impl Render for Transcript {
                         )
                     }),
             )
-            .when(diff_open, |row| row.child(self.diff.clone()))
+            .when(side_open, |row| row.child(self.side.clone()))
             .children(toast_stack)
     }
 }
