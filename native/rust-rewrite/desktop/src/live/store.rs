@@ -312,7 +312,7 @@ impl LiveStore {
         }));
     }
 
-    fn finish<T>(&mut self, result: &Result<T, String>, cx: &mut Context<Self>) {
+    pub(crate) fn finish<T>(&mut self, result: &Result<T, String>, cx: &mut Context<Self>) {
         self.notice = result.as_ref().err().cloned();
         cx.notify();
     }

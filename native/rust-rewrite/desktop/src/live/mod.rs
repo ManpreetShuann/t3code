@@ -11,7 +11,9 @@
 pub(crate) mod commands;
 pub(crate) mod config;
 pub(crate) mod connect;
+pub(crate) mod compose;
 pub(crate) mod local_server;
+pub(crate) mod server_config;
 pub(crate) mod shell;
 pub(crate) mod store;
 pub(crate) mod thread;

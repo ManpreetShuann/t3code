@@ -10,8 +10,12 @@
 //! screen never waits on a sign-in to draw. A server that refuses leaves the
 //! screens with no client, and each shows its own unreachable state.
 
+mod command_palette;
+mod composer_bar;
+mod key_event;
 mod keybindings_fixture_check;
 mod live;
+pub(crate) mod logic;
 pub(crate) mod registry;
 pub(crate) mod sample_attachment_fixture_check;
 pub(crate) mod sample_terminal_fixture_check;

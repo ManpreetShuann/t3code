@@ -15,7 +15,7 @@ use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
-    live::LiveMain,
+    live::{LiveMain, OpenSettingsRequested},
     registry::OpenScreen,
     screens,
     theme::{self, METRICS, Theme},
@@ -209,6 +209,21 @@ impl Shell {
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
         });
+
+        if let Some(main) = &live_main {
+            cx.subscribe_in(
+                main,
+                window,
+                |shell, _, event: &OpenSettingsRequested, window, cx| {
+                    if let Some(page) = SettingsPage::from_id(&event.0)
+                        && shell.navigation.settings != Some(page)
+                    {
+                        shell.toggle_settings(page, window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
 
         Self {
             app: app.clone(),
@@ -638,14 +653,20 @@ impl Render for Shell {
             .bg(rgba(theme.background))
             .text_color(rgba(theme.foreground))
             .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if let Some(main) = shell.live_main.clone()
+                    && main.update(cx, |main, cx| main.handle_key(event, window, cx))
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 match key_intent(event) {
                     Some(KeyIntent::Next) => window.focus_next(),
                     Some(KeyIntent::Previous) => window.focus_prev(),
                     _ => return,
                 }
                 cx.stop_propagation();
-            })
+            }))
             .child(self.sidebar(theme, window, cx))
             .child(
                 div()

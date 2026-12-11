@@ -485,3 +485,53 @@ fn a_project_added_through_projects_mutate_is_not_yet_in_the_shell() {
     let refused = block_on(session.actions().send_message(&thread_id, "hello", true));
     assert_eq!(refused, Err("Project not found.".to_owned()));
 }
+
+#[test]
+fn the_composer_s_choices_reach_the_server_and_the_config_decodes() {
+    use super::{compose::ComposeOptions, server_config::Snapshot};
+    use crate::app::logic::{
+        composer_logic::{InteractionMode, RuntimeMode},
+        model_picker::ModelSelection,
+    };
+
+    let harness = Harness::new("compose");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+
+    let config = block_on(client.request("server.getConfig", json!({})).recv()).expect("config");
+    let settings =
+        block_on(client.request("server.getSettings", json!({})).recv()).expect("settings");
+    let snapshot = Snapshot::from_values(&config, Some(&settings));
+    assert!(snapshot.rules.len() >= crate::app::logic::keybindings::default_rules().len());
+    assert!(snapshot.settings.is_object());
+
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions();
+    let defaults =
+        block_on(actions.thread_defaults(None)).expect("the server offers a default model");
+    let options = ComposeOptions {
+        model: ModelSelection::from_json(&defaults.model_selection),
+        runtime_mode: Some(RuntimeMode::Auto),
+        interaction_mode: Some(InteractionMode::Plan),
+    };
+    let thread_id =
+        block_on(actions.start_thread_composed(PROJECT, None, "Plan the work", &options))
+            .expect("a composed thread starts");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some_and(|t| {
+        t.raw["runtimeMode"] == "auto" && t.raw["interactionMode"] == "plan"
+    })));
+
+    let again = ComposeOptions {
+        model: None,
+        runtime_mode: Some(RuntimeMode::ApprovalRequired),
+        interaction_mode: Some(InteractionMode::Default),
+    };
+    let current = session.shell.thread(&thread_id).unwrap().raw.clone();
+    block_on(actions.send_composed(&thread_id, &current, "Now do it", false, &again))
+        .expect("a composed send is accepted");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some_and(|t| {
+        t.raw["runtimeMode"] == "approval-required" && t.raw["interactionMode"] == "default"
+    })));
+}
