@@ -1,7 +1,8 @@
 //! The settings pages that read and save through the server's settings and
 //! scheduling methods, and the device-local Chat and Diffs pages: Chat, Diffs,
 //! Threads, Archived threads, Scheduled tasks, Browser, Maintenance (with
-//! storage cleanup), Diagnostics, Secrets, Tools, Projects, Labs and About.
+//! storage cleanup), Diagnostics, Secrets, Tools, Projects, Licenses, Labs and
+//! About.
 //!
 //! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
 //! here one screen carries its own page list so the shell needs one entry.
@@ -11,9 +12,9 @@
 //!
 //! Gaps: select rows show every option as a button instead of opening a menu;
 //! the Voice page has no microphone list, destination, language list, model
-//! browser or cloud key entry (audio capture is not available); the open source
-//! licenses page is not ported because its manifest is a web build artifact.
+//! browser or cloud key entry (audio capture is not available).
 
+mod licenses;
 mod projects;
 mod secrets;
 mod system;
@@ -44,7 +45,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 14] = [
+const NAV: [(&str, &str); 15] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -58,6 +59,7 @@ const NAV: [(&str, &str); 14] = [
     ("maintenance", "Maintenance"),
     ("diagnostics", "Diagnostics"),
     ("labs", "Labs"),
+    ("licenses", "Licenses"),
     ("about", "About"),
 ];
 
@@ -86,6 +88,7 @@ pub(crate) struct View {
     tools: tools::Tools,
     secrets: secrets::Secrets,
     traces: traces::Traces,
+    licenses: licenses::Licenses,
     form: Option<task_form::TaskForm>,
     rename_inputs: std::collections::HashMap<String, Entity<crate::composer::Composer>>,
     rename_subscriptions: Vec<gpui::Subscription>,
@@ -113,6 +116,7 @@ impl Screen for View {
             tools: tools::Tools::default(),
             secrets: secrets::Secrets::default(),
             traces: traces::Traces::default(),
+            licenses: licenses::Licenses::default(),
             form: None,
             rename_inputs: std::collections::HashMap::new(),
             rename_subscriptions: Vec::new(),
@@ -577,6 +581,7 @@ impl Render for View {
             "projects" => self.projects_page(theme, cx),
             "tools" => self.tools_page(theme, cx),
             "secrets" => self.secrets_page(theme, cx),
+            "licenses" => self.licenses_page(theme, cx),
             route => match server_settings::page(route) {
                 Some(page) => {
                     let mut sections = self.server_page(page, theme, cx);
@@ -640,7 +645,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets" | "licenses") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }
