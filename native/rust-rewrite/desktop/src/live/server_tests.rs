@@ -385,6 +385,20 @@ fn the_sidebar_and_transcript_follow_commands_the_client_sends() {
     ))
     .expect("a second thread is created");
     assert!(session.wait_until(WAIT, |s| thread_in_shell(s, &idle).is_some()));
+    let wake = {
+        use crate::app::logic::snooze::{format_iso, system_clock};
+        format_iso(system_clock().now_ms + 3_600_000)
+    };
+    block_on(actions.snooze_thread(&idle, Some(&wake))).expect("an idle thread snoozes");
+    assert!(session.wait_until(WAIT, |s| s
+        .shell
+        .thread(&idle)
+        .is_some_and(|t| t.snoozed_until.as_deref() == Some(wake.as_str()))));
+    block_on(actions.snooze_thread(&idle, None)).expect("unsnooze is accepted");
+    assert!(session.wait_until(WAIT, |s| s
+        .shell
+        .thread(&idle)
+        .is_some_and(|t| t.snoozed_until.is_none())));
     block_on(actions.thread_action(ThreadAction::Settle, &idle)).expect("an idle thread settles");
     assert!(session.wait_until(WAIT, |s| s.shell.thread(&idle).is_some_and(|t| t.settled)));
 
