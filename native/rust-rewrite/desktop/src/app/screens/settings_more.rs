@@ -357,7 +357,7 @@ impl View {
                     );
                 }
             }
-            Kind::Choice { options, .. } => {
+            Kind::Choice { options, .. } | Kind::NumberChoice { options, .. } => {
                 let current = field.text(settings);
                 for (value, label, _) in options {
                     let active = *value == current;
@@ -365,7 +365,7 @@ impl View {
                         div()
                             .id(SharedString::from(format!("choice-{id}-{value}")))
                             .when(writable, |element| {
-                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(value)), cx)))
+                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(field.choice_value(value)), cx)))
                             })
                             .when(!writable, |element| element.opacity(0.5))
                             .child(widgets::button(theme, label, active))
@@ -374,7 +374,7 @@ impl View {
                 }
             }
         }
-        div().flex().items_center().gap_2().children(controls).into_any_element()
+        div().flex().flex_wrap().justify_end().items_center().gap_2().children(controls).into_any_element()
     }
 
     fn server_page(&self, page: &'static Page, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
