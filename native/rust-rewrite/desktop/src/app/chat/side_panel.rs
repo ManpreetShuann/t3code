@@ -5,6 +5,8 @@
 //! The panel belongs to the selected thread; switching threads closes its
 //! tabs (terminals keep running on the server).
 
+mod panes;
+
 use std::collections::HashMap;
 
 use gpui::{
@@ -24,7 +26,7 @@ use super::{
     diff_panel::{DiffPanel, Scope},
     files_panel::{FilesPanel, workspace_of},
     linked_panel::{Kind, LinkedPanel},
-    panel_tabs::{DEFAULT_WIDTH, Tab, Tabs, clamp_width, next_terminal_id},
+    panel_tabs::{DEFAULT_WIDTH, Tab, Tabs, TerminalGroup, clamp_width, next_terminal_id},
     terminal::Terminal,
 };
 
@@ -41,6 +43,8 @@ pub(crate) struct SidePanel {
     pull_request: Option<Entity<LinkedPanel>>,
     linked: Option<Entity<LinkedPanel>>,
     terminals: HashMap<String, Entity<Terminal>>,
+    groups: HashMap<String, TerminalGroup>,
+    closing: Option<(Tab, Option<String>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,7 +66,7 @@ impl SidePanel {
                 cx.notify();
             }
         })];
-        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, hidden: false, maximized: false, diff, files: None, pull_request: None, linked: None, terminals: HashMap::new(), _subscriptions: subscriptions }
+        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, hidden: false, maximized: false, diff, files: None, pull_request: None, linked: None, terminals: HashMap::new(), groups: HashMap::new(), closing: None, _subscriptions: subscriptions }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -84,15 +88,19 @@ impl SidePanel {
         let visible = self.is_open();
         match command {
             "terminal.new" => self.new_terminal(window, cx),
-            "terminal.previous" | "terminal.next" => {
-                let ids: Vec<_> = self.tabs.terminal_ids().map(str::to_owned).collect();
-                let Some(Tab::Terminal(id)) = active else { return false; };
-                let Some(index) = ids.iter().position(|key| key == &id) else { return false; };
-                let delta = if command == "terminal.next" { 1 } else { ids.len() - 1 };
-                self.open_tab(Tab::Terminal(ids[(index + delta) % ids.len()].clone()), window, cx);
+            "terminal.split" | "terminal.splitVertical" if visible => {
+                self.split(command == "terminal.splitVertical", window, cx);
             }
-            "terminal.close" | "rightPanel.close" if visible => {
-                if let Some(tab) = active { self.close_tab(tab, cx); }
+            "terminal.previous" | "terminal.next" if visible => {
+                return self.cycle(command == "terminal.next", window, cx);
+            }
+            "terminal.close" if visible => {
+                let Some(Tab::Terminal(tab)) = active else { return false; };
+                let pane = self.groups.get(&tab).map(|group| group.active().to_owned());
+                self.request_close(Tab::Terminal(tab), pane, window, cx);
+            }
+            "rightPanel.close" if visible => {
+                if let Some(tab) = active { self.request_close(tab, None, window, cx); }
             }
             "rightPanel.toggleMaximized" if visible => self.maximized = !self.maximized,
             "rightPanel.new" if visible => self.menu = !self.menu,
@@ -147,6 +155,8 @@ impl SidePanel {
         self.pull_request = None;
         self.linked = None;
         self.terminals.clear();
+        self.groups.clear();
+        self.closing = None;
         self.diff.update(cx, |panel, cx| panel.close(cx));
         true
     }
@@ -154,6 +164,7 @@ impl SidePanel {
     pub(crate) fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_thread(cx);
         self.hidden = false;
+        self.closing = None;
         self.menu = false;
         match &tab {
             Tab::Diff => {
@@ -179,14 +190,7 @@ impl SidePanel {
                     self.linked = Some(cx.new(|cx| LinkedPanel::new(store, Kind::Linked, cx)));
                 }
             }
-            Tab::Terminal(id) => {
-                if !self.terminals.contains_key(id) {
-                    self.spawn_terminal(id.clone(), cx);
-                }
-                if let Some(terminal) = self.terminals.get(id) {
-                    terminal.read(cx).focus(window);
-                }
-            }
+            Tab::Terminal(id) => self.attach_group(id, window, cx),
         }
         self.tabs.open(tab);
         cx.notify();
@@ -200,16 +204,12 @@ impl SidePanel {
         };
         let (Some(thread), Some(cwd)) = (thread, cwd) else { return };
         let terminal = cx.new(|cx| Terminal::new(store, thread, id.clone(), cwd, cx));
-        self.subscriptions_push(&terminal, cx);
         self.terminals.insert(id, terminal);
     }
 
-    fn subscriptions_push(&mut self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
-        self._subscriptions.push(cx.observe(terminal, |_, _, cx| cx.notify()));
-    }
-
     pub(crate) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = next_terminal_id(self.tabs.terminal_ids());
+        self.follow_thread(cx);
+        let id = self.next_id();
         self.open_tab(Tab::Terminal(id), window, cx);
     }
 
@@ -220,8 +220,8 @@ impl SidePanel {
             Tab::PullRequest => self.pull_request = None,
             Tab::Linked => self.linked = None,
             Tab::Terminal(id) => {
-                if let Some(terminal) = self.terminals.remove(id) {
-                    terminal.update(cx, |terminal, cx| terminal.close(cx));
+                if let Some(group) = self.groups.remove(id) {
+                    for pane in group.panes() { self.stop_pty(pane, cx); }
                 }
             }
         }
@@ -275,9 +275,9 @@ impl SidePanel {
                             .size(px(18.))
                             .rounded(px(METRICS.radius_sm))
                             .hover(move |style| style.bg(rgba(theme.accent)))
-                            .on_click(cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(move |panel, _, window, cx| {
                                 cx.stop_propagation();
-                                panel.close_tab(close.clone(), cx);
+                                panel.request_close(close.clone(), None, window, cx);
                             }))
                             .child(icon(Icon::X, 12., theme.muted_foreground)),
                     )
@@ -405,15 +405,7 @@ impl Render for SidePanel {
             },
             Some(Tab::PullRequest) => self.pull_request.clone().map_or_else(|| div().into_any_element(), |panel| panel.into_any_element()),
             Some(Tab::Linked) => self.linked.clone().map_or_else(|| div().into_any_element(), |panel| panel.into_any_element()),
-            Some(Tab::Terminal(id)) => match self.terminals.get(id) {
-                Some(terminal) => terminal.clone().into_any_element(),
-                None => div()
-                    .p(px(16.))
-                    .text_size(px(METRICS.text_sm))
-                    .text_color(rgba(theme.muted_foreground))
-                    .child("Open a thread with a workspace to start a terminal.")
-                    .into_any_element(),
-            },
+            Some(Tab::Terminal(id)) => self.terminal_body(id, theme, cx),
             None => div().into_any_element(),
         };
         let menu = self.menu.then(|| self.menu(theme, cx));
@@ -442,6 +434,7 @@ impl Render for SidePanel {
                     .on_drag(ResizeDrag, |_, _, _, cx| cx.new(|_| DragGhost)),
             )
             .child(self.strip(theme, cx))
+            .children(self.close_prompt(theme, cx))
             .child(div().flex().flex_1().min_h_0().min_w_0().child(body))
             .children(menu)
     }

@@ -30,6 +30,7 @@ pub(crate) struct ComposeOptions {
     pub(crate) interaction_mode: Option<InteractionMode>,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) delivery: Delivery,
+    pub(crate) fresh_context: bool,
     /// Where a new thread works when that is not the project's checkout.
     pub(crate) workspace: Option<Workspace>,
 }
@@ -115,7 +116,7 @@ impl Actions {
         }
         let seed = first_message.then(|| commands::title_seed(text)).flatten();
         let selection = options.model.as_ref().map(ModelSelection::to_json);
-        self.dispatch(commands::message_dispatch_with(
+        let mut command = commands::message_dispatch_with(
             &commands::new_id(),
             thread_id,
             &commands::new_id(),
@@ -123,9 +124,52 @@ impl Actions {
             seed.as_deref(),
             selection.as_ref(),
             &uploaded,
-            options.delivery,
-        ))
-        .await
+            if options.fresh_context && options.delivery == Delivery::Steer {
+                Delivery::Queue
+            } else {
+                options.delivery
+            },
+        );
+        if options.fresh_context {
+            command["freshContext"] = json!(true);
+        }
+        self.dispatch(command).await
+    }
+
+    // Fork the latest stable point before dispatching the side question. Upload
+    // first so a failed attachment cannot leave an empty fork behind.
+    async fn fork_side_chat(
+        &self,
+        source: &str,
+        thread: &Value,
+        prompt: &str,
+        options: &ComposeOptions,
+    ) -> Result<String, String> {
+        let attachments = self.upload_attachments(&options.attachments).await?;
+        let id = commands::new_id();
+        self.dispatch(json!({
+            "type": "thread.fork", "commandId": commands::new_id(),
+            "createdBy": "user", "creationSource": "web",
+            "sourceThreadId": source, "targetThreadId": id,
+            "sourcePoint": {"type": "latest_stable"}, "sideChat": true,
+            "title": commands::title_seed(prompt).unwrap_or_else(|| "Side chat".to_owned()),
+        })).await?;
+        if !prompt.is_empty() || !attachments.is_empty() {
+            for command in mode_commands(&id, thread, options) {
+                self.dispatch(command).await?;
+            }
+            let selection = options.model.as_ref().map(ModelSelection::to_json);
+            let text = if prompt.is_empty() {
+                "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+            } else {
+                prompt
+            };
+            self.dispatch(commands::message_dispatch_with(
+                &commands::new_id(), &id, &commands::new_id(), text, None, selection.as_ref(),
+                &attachments, Delivery::Auto,
+            )).await?;
+        }
+        Ok(id)
     }
 
     pub(crate) async fn start_thread_composed(
@@ -225,6 +269,19 @@ impl LiveStore {
             model.rows().is_empty()
                 && entry.is_none_or(|row| row.title == DEFAULT_THREAD_TITLE)
         });
+        if let Some(prompt) = crate::app::logic::composer_logic::parse_side_chat_command(&text) {
+            return cx.spawn(async move |this, cx| {
+                let created = actions.fork_side_chat(&thread_id, &thread, &prompt, &options).await;
+                let result = created.as_ref().map(|_| ()).map_err(Clone::clone);
+                let _ = this.update(cx, |store, cx| {
+                    if let Ok(id) = created && store.selected.as_ref() == Some(&thread_id) {
+                        store.select_thread(id, cx);
+                    }
+                    store.finish(&result, cx);
+                });
+                result
+            });
+        }
         cx.spawn(async move |this, cx| {
             let result = actions
                 .send_composed(&thread_id, &thread, &text, first, &options)

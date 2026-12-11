@@ -705,6 +705,15 @@ impl Render for Shell {
             .bg(rgba(theme.background))
             .text_color(rgba(theme.foreground))
             .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
+            .capture_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if shell.navigation.settings.is_none()
+                    && let Some(main) = shell.live_main.clone()
+                    && main.read(cx).terminal_focused(window, cx)
+                    && main.update(cx, |main, cx| main.handle_key(event, window, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
                 if shell.navigation.settings.is_none()
                     && let Some(main) = shell.live_main.clone()

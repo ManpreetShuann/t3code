@@ -94,6 +94,32 @@ impl ConfigStore {
         fs::rename(&scratch, self.path())
     }
 
+    // Keep navigation separate so a UI selection never rewrites credentials.
+    fn navigation(&self) -> BTreeMap<String, String> {
+        fs::read(self.directory.join("navigation.json")).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub(crate) fn last_thread(&self, origin: &str) -> Option<String> {
+        self.navigation().remove(origin)
+    }
+
+    pub(crate) fn remember_thread(&self, origin: &str, id: Option<&str>) {
+        let mut saved = self.navigation();
+        if let Some(id) = id {
+            saved.insert(origin.to_owned(), id.to_owned());
+        } else {
+            saved.remove(origin);
+        }
+        let result = (|| -> io::Result<()> {
+            fs::create_dir_all(&self.directory)?;
+            let tmp = self.directory.join(format!("navigation.{}.tmp", std::process::id()));
+            write_private(&tmp, &serde_json::to_vec(&saved).map_err(io::Error::other)?)?;
+            fs::rename(tmp, self.directory.join("navigation.json"))
+        })();
+        if let Err(error) = result { eprintln!("Could not save thread selection: {error}"); }
+    }
+
     pub(crate) fn load(&self, origin: &str) -> Option<StoredSession> {
         self.read().servers.remove(origin)
     }

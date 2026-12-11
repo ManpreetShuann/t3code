@@ -32,7 +32,7 @@ use super::{
     logic::{
         attachments::{self, Attachment, Delivery},
         compose_state::{Effective, effective},
-        composer_logic::{BuiltinAvailability, Trigger, TriggerKind, detect_trigger},
+        composer_logic::{BuiltinAvailability, SlashKind, Trigger, TriggerKind, detect_trigger, is_clear_command, parse_side_chat_command},
         composer_menu::{self, MenuItem, ProviderContext, Selection},
         model_picker::{
             ModelSelection, PickerInput, PickerRow, PickerState, Tab, is_picker_ready,
@@ -112,7 +112,9 @@ pub(crate) struct ComposerBar {
     project_picker: Entity<ProjectPicker>,
     mention: Option<Mention>,
     dismissed: Option<usize>,
-    path_query: Option<String>,
+    path_query: Option<(String, String)>,
+    fresh_drafts: std::collections::HashSet<String>,
+    menu_scroll: gpui::ScrollHandle,
     path_items: Vec<MenuItem>,
     path_task: Option<Task<()>>,
     project: Option<String>,
@@ -190,6 +192,8 @@ impl ComposerBar {
             mention: None,
             dismissed: None,
             path_query: None,
+            fresh_drafts: Default::default(),
+            menu_scroll: gpui::ScrollHandle::new(),
             path_items: Vec::new(),
             path_task: None,
             project: None,
@@ -338,6 +342,9 @@ impl ComposerBar {
     /// The user can switch threads while the server accepts a send. Only
     /// clear the submitted draft, leaving new text and attachments alone.
     pub(crate) fn accepted(&mut self, key: &str, text: &str, files: &[u64], cx: &mut Context<Self>) -> bool {
+        if parse_side_chat_command(text).is_none() {
+            self.fresh_drafts.remove(key);
+        }
         if self.drafts.get(key) == text && self.drafts.set(key, "") {
             self.save_drafts(cx);
         }
@@ -376,20 +383,76 @@ impl ComposerBar {
 
     fn workspace_root(&self, cx: &gpui::App) -> Option<String> {
         let store = self.store.read(cx);
-        let id = store
-            .selected
-            .as_deref()
-            .and_then(|id| store.shell.thread(id))
-            .map(|thread| thread.project_id.clone())
-            .or_else(|| self.project.clone())
-            .or_else(|| store.shell.projects().first().map(|project| project.id.clone()))?;
-        store.shell.project(&id).map(|project| project.workspace_root.clone())
+        if store.selected.is_some() {
+            return super::chat::files_panel::workspace_of(store).map(|(path, _)| path);
+        }
+        if let Some(project) = &self.project {
+            return store.shell.project(project).map(|p| p.workspace_root.clone());
+        }
+        store.shell.sidebar().first().map(|group| group.project.workspace_root.clone())
+    }
+
+    fn availability(&self, cx: &gpui::App) -> BuiltinAvailability {
+        let thread = self.store.read(cx).thread.as_ref();
+        let side_chat_available = thread.is_some_and(|model| {
+            let detail = model.thread();
+            detail["id"].is_string() && detail["lineage"]["sideChat"] != true
+                && detail["lineage"]["relationshipToParent"] != "subagent"
+                && detail["delegatedFrom"].is_null()
+        });
+        let fresh_session_available = thread.is_some_and(|model| {
+            model.messages().next().is_some()
+                && !model.runtime_requests().any(|r| r["status"] == "pending")
+        });
+        BuiltinAvailability { side_chat_available, side_chat_disabled_reason: None, fresh_session_available }
+    }
+
+    pub(crate) fn shortcut(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if command == "composer.mode" {
+            self.toggle(Menu::Runtime, cx);
+            return true;
+        }
+        self.branch.update(cx, |strip, cx| strip.shortcut(command, window, cx))
+    }
+
+    /// A pasted command must follow the same local route as a menu selection.
+    pub(crate) fn consume_local_command(&mut self, cx: &mut Context<Self>) -> bool {
+        let editor = self.editor.read(cx);
+        if !editor.can_send() { return false; }
+        let draft = editor.draft().trim();
+        let clear = is_clear_command(draft);
+        let model = draft.eq_ignore_ascii_case("/model");
+        let side = parse_side_chat_command(draft).is_some();
+        if !clear && !model && !side { return false; }
+        let available = self.availability(cx);
+        let problem = if clear && (!available.fresh_session_available || !self.chosen.attachments.is_empty()) {
+            Some("Use /clear on its own in a conversation with messages and no pending questions.")
+        } else if side && !available.side_chat_available {
+            Some("Open a main thread to start a side chat.")
+        } else { None };
+        if let Some(message) = problem {
+            self.store.update(cx, |store, cx| {
+                store.notice = Some(message.into());
+                cx.notify();
+            });
+            return true;
+        }
+        if side { return false; }
+        self.editor.update(cx, |editor, cx| editor.set_draft("", cx));
+        if clear { self.fresh_drafts.insert(self.draft_key.clone()); }
+        if model {
+            self.menu = Menu::Model;
+            self.focus_search = true;
+        }
+        self.refresh_mention(cx);
+        cx.notify();
+        true
     }
 
     fn mention_items(&self, trigger: &Trigger, eff: &Effective, cx: &gpui::App) -> Vec<MenuItem> {
         match trigger.kind {
             TriggerKind::Path => {
-                if self.path_query.as_deref() == Some(trigger.query.as_str()) {
+                if self.path_query.as_ref().is_some_and(|(_, q)| q == &trigger.query) {
                     self.path_items.clone()
                 } else {
                     Vec::new()
@@ -404,11 +467,7 @@ impl ComposerBar {
                         .iter()
                         .find(|entry| entry.instance_id == selection.instance_id)
                 });
-                let availability = BuiltinAvailability {
-                    side_chat_available: false,
-                    side_chat_disabled_reason: None,
-                    fresh_session_available: false,
-                };
+                let availability = self.availability(cx);
                 composer_menu::provider_items(
                     trigger,
                     &ProviderContext {
@@ -436,10 +495,13 @@ impl ComposerBar {
             self.dismissed = None;
         }
         let trigger = trigger.filter(|t| Some(t.range_start) != self.dismissed);
-        if let Some(trigger) = trigger.as_ref().filter(|t| t.kind == TriggerKind::Path)
-            && self.path_query.as_deref() != Some(trigger.query.as_str())
-        {
-            self.search_paths(trigger.query.clone(), cx);
+        let path_key = trigger.as_ref().filter(|t| t.kind == TriggerKind::Path)
+            .and_then(|t| Some((self.workspace_root(cx)?, t.query.clone())));
+        if self.path_query != path_key {
+            self.path_task = None;
+            self.path_items.clear();
+            self.path_query = path_key.clone();
+            if let Some((root, query)) = path_key { self.search_paths(root, query, cx); }
         }
         self.mention = trigger.map(|trigger| {
             let eff = self.effective(cx);
@@ -460,13 +522,8 @@ impl ComposerBar {
         self.editor.update(cx, |editor, _| editor.set_menu_keys(owns_keys));
     }
 
-    fn search_paths(&mut self, query: String, cx: &mut Context<Self>) {
-        let (Some(client), Some(root)) = (self.store.read(cx).client(), self.workspace_root(cx))
-        else {
-            return;
-        };
-        self.path_query = Some(query.clone());
-        self.path_items.clear();
+    fn search_paths(&mut self, root: String, query: String, cx: &mut Context<Self>) {
+        let Some(client) = self.store.read(cx).client() else { return; };
         self.path_task = Some(cx.spawn(async move |this, cx| {
             let reply = client
                 .request(
@@ -476,7 +533,7 @@ impl ComposerBar {
                 .recv()
                 .await;
             let _ = this.update(cx, |bar, cx| {
-                if bar.path_query.as_deref() == Some(query.as_str()) {
+                if bar.path_query.as_ref() == Some(&(root, query)) {
                     bar.path_items = reply.map(|reply| composer_menu::path_items(&reply)).unwrap_or_default();
                     bar.refresh_mention(cx);
                     cx.notify();
@@ -506,6 +563,9 @@ impl ComposerBar {
             }
             _ => {}
         }
+        if let Some(menu) = &self.mention {
+            self.menu_scroll.scroll_to_item(menu.highlight);
+        }
         cx.notify();
     }
 
@@ -517,6 +577,19 @@ impl ComposerBar {
             return;
         };
         let draft = self.editor.read(cx).draft().to_owned();
+        if detect_trigger(&draft, self.editor.read(cx).caret()).as_ref() != Some(&mention.trigger) {
+            return;
+        }
+        if matches!(item, MenuItem::Slash(command) if command.kind == SlashKind::Builtin("clear")) {
+            if self.availability(cx).fresh_session_available {
+                let range = mention.trigger.range_start..mention.trigger.range_end;
+                self.fresh_drafts.insert(self.draft_key.clone());
+                self.editor.update(cx, |editor, cx| editor.replace_range(range, "", cx));
+                self.refresh_mention(cx);
+                cx.notify();
+            }
+            return;
+        }
         let Some(selection) = composer_menu::select(&draft, &mention.trigger, item) else {
             return;
         };
@@ -592,6 +665,7 @@ impl ComposerBar {
             deferred(
                 div()
                     .id("mention-menu")
+                    .track_scroll(&self.menu_scroll)
                     .absolute()
                     .bottom(relative(1.))
                     .left_0()
@@ -640,6 +714,7 @@ impl ComposerBar {
             options.model = self.effective(cx).selection;
         }
         options.workspace = self.branch.read(cx).workspace(cx);
+        options.fresh_context = self.fresh_drafts.contains(&self.draft_key);
         options
     }
 
@@ -1188,6 +1263,16 @@ impl Render for ComposerBar {
                 bar.attach_paths(paths.paths().to_vec(), cx);
             }))
             .children(mention_menu)
+            .when(self.fresh_drafts.contains(&self.draft_key), |bar| bar.child(
+                div().flex().items_center().gap_2().px_2().py_1()
+                    .text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground))
+                    .child(div().flex_1().child("Next message starts a fresh session. Earlier messages stay visible."))
+                    .child(div().id("cancel-fresh-session").cursor_pointer().text_color(rgba(theme.primary))
+                        .child("Cancel").on_click(cx.listener(|bar, _, _, cx| {
+                            bar.fresh_drafts.remove(&bar.draft_key);
+                            cx.notify();
+                        })))
+            ))
             .when(self.shown_thread.is_none(), |root| root.child(self.project_picker.clone()))
             .child(div().flex().flex_col().gap_2().p_2()
                 .rounded(px(16.)).bg(rgba(theme.card)).border_1()

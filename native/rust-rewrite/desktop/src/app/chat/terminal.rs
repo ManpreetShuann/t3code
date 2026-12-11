@@ -259,8 +259,9 @@ impl Render for Terminal {
             Status::Connecting | Status::Running => None,
         };
         let area = self.area.clone();
+        let weak = cx.weak_entity();
         div()
-            .id("terminal")
+            .id(SharedString::from(format!("terminal-{}", self.terminal_id)))
             .key_context("Terminal")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| view.key_down(event, cx)))
@@ -309,7 +310,13 @@ impl Render for Terminal {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(canvas(move |bounds: Bounds<Pixels>, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
+                    .child(canvas(move |bounds: Bounds<Pixels>, window, _| {
+                        if area.replace(Some(bounds)).is_none_or(|before| before.size != bounds.size) {
+                            window.on_next_frame(move |_, cx| {
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    }, |_, _, _, _| {}).absolute().size_full())
                     .child(div().absolute().top_0().left_0().right_0().flex().flex_col().children(lines)),
             )
             .children(notice.map(|notice| {

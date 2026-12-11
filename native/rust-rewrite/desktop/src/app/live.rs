@@ -141,6 +141,10 @@ impl LiveMain {
         }
     }
 
+    pub(crate) fn terminal_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.transcript.read(cx).terminal_focused(window, cx)
+    }
+
     /// An app-wide shortcut from the keybinding rules. True when one ran.
     pub(crate) fn handle_key(
         &mut self,
@@ -175,6 +179,10 @@ impl LiveMain {
             return false;
         };
         match command.as_str() {
+            "navigation.back" | "navigation.forward" =>
+                self.store.update(cx, |store, cx| store.navigate(command == "navigation.forward", cx)),
+            "composer.mode" | "composer.workspace" | "composer.branch" | "composer.previousWorktree" =>
+                self.bar.update(cx, |bar, cx| bar.shortcut(&command, window, cx)),
             "projectSearch.toggle" => {
                 self.palette.update(cx, |palette, cx| palette.toggle_messages(window, cx));
                 true
@@ -195,7 +203,7 @@ impl LiveMain {
                 self.bar.update(cx, |bar, cx| bar.open_model_picker(window, cx));
                 true
             }
-            "terminal.new" | "terminal.close" | "terminal.next" | "terminal.previous"
+            "terminal.split" | "terminal.splitVertical" | "terminal.new" | "terminal.close" | "terminal.next" | "terminal.previous"
             | "terminal.toggle" | "diff.toggle" | "rightPanel.toggle" | "rightPanel.close"
             | "rightPanel.toggleMaximized" | "filePicker.toggle" | "rightPanel.new" => {
                 if self.store.read(cx).thread.is_none() { return false; }
@@ -289,6 +297,7 @@ impl LiveMain {
     }
 
     fn send(&mut self, delivery: crate::app::logic::attachments::Delivery, cx: &mut Context<Self>) {
+        if self.bar.update(cx, |bar, cx| bar.consume_local_command(cx)) { return; }
         if !self.chat.read(cx).can_send() {
             return;
         }
@@ -540,6 +549,17 @@ impl LiveMain {
             .px(px(LAYOUT.header_gutter))
             .border_b_1()
             .border_color(rgba(theme.border))
+            .children([false, true].into_iter().map(|forward| {
+                let enabled = self.store.read(cx).can_navigate(forward);
+                div().id(if forward { "thread-forward" } else { "thread-back" })
+                    .flex().items_center().justify_center().size(px(23.)).rounded(px(6.))
+                    .when(!enabled, |button| button.opacity(0.35))
+                    .when(enabled, |button| button.cursor_pointer().hover(|s| s.bg(rgba(theme.accent)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.store.update(cx, |store, cx| store.navigate(forward, cx));
+                        })))
+                    .child(icon(if forward { Icon::ChevronRight } else { Icon::ChevronLeft }, 15., theme.icon_muted))
+            }))
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgba(dot)))
             .child(if self.renaming.as_deref() == Some(entry.id.as_str()) {
                 div()

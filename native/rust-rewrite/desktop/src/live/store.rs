@@ -117,6 +117,35 @@ pub(crate) enum Status {
 
 type ServerSlot = Arc<Mutex<Option<LocalServer>>>;
 
+#[derive(Default)]
+struct Navigation {
+    back: Vec<String>,
+    forward: Vec<String>,
+}
+
+impl Navigation {
+    fn push(stack: &mut Vec<String>, id: String) {
+        if stack.last() != Some(&id) {
+            stack.push(id);
+            if stack.len() > 64 { stack.remove(0); }
+        }
+    }
+
+    fn target(&self, forward: bool, shell: &ShellModel, current: Option<&str>) -> Option<usize> {
+        let stack = if forward { &self.forward } else { &self.back };
+        stack.iter().rposition(|id| {
+            Some(id.as_str()) != current && available(shell, id)
+        })
+    }
+}
+
+fn available(shell: &ShellModel, id: &str) -> bool {
+    shell.thread(id).is_some_and(|thread| {
+        thread.archived_at.is_none() && shell.project(&thread.project_id)
+            .is_some_and(|project| project.archived_at.is_none())
+    })
+}
+
 pub(crate) struct LiveStore {
     plan: LaunchPlan,
     server: ServerSlot,
@@ -125,6 +154,8 @@ pub(crate) struct LiveStore {
     pub(crate) shell: ShellModel,
     pub(crate) thread: Option<ThreadModel>,
     pub(crate) selected: Option<String>,
+    history: Navigation,
+    restore_selection: bool,
     /// The last command's failure, shown until the next one succeeds.
     pub(crate) notice: Option<String>,
     client: Option<Client>,
@@ -166,6 +197,8 @@ impl LiveStore {
             shell: ShellModel::default(),
             thread: None,
             selected: None,
+            history: Navigation::default(),
+            restore_selection: true,
             notice: None,
             client: None,
             supervisor: None,
@@ -240,6 +273,14 @@ impl LiveStore {
         if let (Mode::Remote(_), Some(url)) = (&self.plan.mode, link.server_url.as_deref()) {
             match Endpoint::parse(url) {
                 Ok(endpoint) => {
+                    if self.origin != endpoint.origin() {
+                        self.thread_task = None;
+                        self.thread = None;
+                        self.selected = None;
+                        self.history = Navigation::default();
+                        self.restore_selection = true;
+                        self.shell.reset();
+                    }
                     self.origin = endpoint.origin().to_owned();
                     self.plan.mode = Mode::Remote(endpoint);
                 }
@@ -274,6 +315,16 @@ impl LiveStore {
     fn apply_shell(&mut self, item: &Value, cx: &mut Context<Self>) -> bool {
         match self.shell.apply(item) {
             ShellUpdate::Changed => {
+                if self.shell.synchronized && self.restore_selection {
+                    self.restore_selection = false;
+                    if self.selected.is_none()
+                        && let Some(id) = self.plan.config.last_thread(&self.origin)
+                        && available(&self.shell, &id)
+                    {
+                        self.selected = Some(id.clone());
+                        self.subscribe_thread(id, cx);
+                    }
+                }
                 cx.notify();
                 false
             }
@@ -308,13 +359,51 @@ impl LiveStore {
         if self.selected.as_deref() == Some(id.as_str()) {
             return;
         }
+        if let Some(previous) = self.selected.take() {
+            Navigation::push(&mut self.history.back, previous);
+        }
+        self.history.forward.clear();
+        self.activate(id, cx);
+    }
+
+    fn activate(&mut self, id: String, cx: &mut Context<Self>) {
+        self.restore_selection = false;
         self.selected = Some(id.clone());
+        self.plan.config.remember_thread(&self.origin, Some(&id));
         self.subscribe_thread(id, cx);
         cx.notify();
     }
 
+    pub(crate) fn can_navigate(&self, forward: bool) -> bool {
+        self.history.target(forward, &self.shell, self.selected.as_deref()).is_some()
+    }
+
+    pub(crate) fn navigate(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.history.target(forward, &self.shell, self.selected.as_deref()) else {
+            return false;
+        };
+        let history = &mut self.history;
+        let (source, destination) = if forward {
+            (&mut history.forward, &mut history.back)
+        } else {
+            (&mut history.back, &mut history.forward)
+        };
+        let id = source[index].clone();
+        source.truncate(index);
+        if let Some(current) = self.selected.take() {
+            Navigation::push(destination, current);
+        }
+        self.activate(id, cx);
+        true
+    }
+
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
+        if let Some(previous) = self.selected.take() {
+            Navigation::push(&mut self.history.back, previous);
+        }
+        self.history.forward.clear();
+        self.restore_selection = false;
+        self.plan.config.remember_thread(&self.origin, None);
         self.thread = None;
         self.thread_task = None;
         cx.notify();

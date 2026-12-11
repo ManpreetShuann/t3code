@@ -64,6 +64,59 @@ pub(crate) fn next_terminal_id<'a>(existing: impl IntoIterator<Item = &'a str>) 
     format!("term-{next}")
 }
 
+/// The original right panel allows four PTYs in a tab. A new split determines
+/// the orientation for the whole group. The tab's key survives closing its
+/// first pane, so tab focus never depends on the currently active PTY.
+pub(crate) const MAX_PANES: usize = 4;
+
+#[derive(Clone, Debug)]
+pub(crate) struct TerminalGroup {
+    panes: Vec<String>,
+    active: usize,
+    pub(crate) vertical: bool,
+}
+
+impl TerminalGroup {
+    pub(crate) fn new(id: String) -> Self {
+        Self { panes: vec![id], active: 0, vertical: false }
+    }
+
+    pub(crate) fn panes(&self) -> &[String] {
+        &self.panes
+    }
+
+    pub(crate) fn active(&self) -> &str {
+        &self.panes[self.active]
+    }
+
+    pub(crate) fn activate(&mut self, pane: &str) {
+        if let Some(index) = self.panes.iter().position(|id| id == pane) {
+            self.active = index;
+        }
+    }
+
+    pub(crate) fn split(&mut self, pane: String, vertical: bool) -> bool {
+        if self.panes.len() >= MAX_PANES || self.panes.contains(&pane) {
+            return false;
+        }
+        self.active = self.panes.len();
+        self.panes.push(pane);
+        self.vertical = vertical;
+        true
+    }
+
+    /// The final pane is closed by closing its whole tab.
+    pub(crate) fn close(&mut self, pane: &str) -> bool {
+        let Some(index) = self.panes.iter().position(|id| id == pane) else { return false; };
+        if self.panes.len() == 1 { return false; }
+        self.panes.remove(index);
+        if self.active > index || self.active == self.panes.len() {
+            self.active -= 1;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Tabs {
     tabs: Vec<Tab>,
@@ -131,6 +184,27 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_rotates_the_group_and_closing_preserves_or_advances_focus() {
+        let mut group = TerminalGroup::new("a".into());
+        assert!(group.split("b".into(), false));
+        assert!(group.split("c".into(), true));
+        assert!(group.vertical);
+        assert!(group.split("d".into(), false));
+        assert!(!group.split("e".into(), true));
+        assert!(!group.vertical);
+        assert_eq!(group.active(), "d");
+        group.activate("b");
+        assert!(group.close("a"));
+        assert_eq!(group.active(), "b");
+        assert!(group.close("b"));
+        assert_eq!(group.active(), "c");
+        group.activate("d");
+        assert!(group.close("d"));
+        assert_eq!(group.active(), "c");
+        assert!(!group.close("c"));
+    }
 
     #[test]
     fn widths_clamp_like_the_original_panel() {
