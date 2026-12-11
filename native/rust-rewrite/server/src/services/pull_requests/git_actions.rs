@@ -551,6 +551,9 @@ pub struct ActionInput {
     pub feature_branch: bool,
     pub expected_branch: Option<String>,
     pub file_paths: Vec<String>,
+    pr_title: Option<String>,
+    pr_body: Option<String>,
+    base_branch: Option<String>,
 }
 
 impl ActionInput {
@@ -568,10 +571,35 @@ impl ActionInput {
             Some(paths) if paths.is_empty() => {
                 return Err(invalid(fields.invalid("filePaths", "at least one path")));
             }
-            Some(_) => fields
-                .trimmed_list("filePaths", 1, 10_000)
-                .map_err(invalid)?,
+            Some(paths) if paths.len() <= 10_000 => paths
+                .iter()
+                .map(|value| {
+                    let path = value
+                        .as_str()
+                        .filter(|path| {
+                            !path.is_empty()
+                                && !path.contains('\0')
+                                && Path::new(path)
+                                    .components()
+                                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                        })
+                        .ok_or_else(|| {
+                            invalid(fields.invalid("filePaths", "workspace-relative file names"))
+                        })?;
+                    Ok(path.to_owned())
+                })
+                .collect::<Result<Vec<_>, Value>>()?,
+            Some(_) => return Err(invalid(fields.invalid("filePaths", "at most 10,000 paths"))),
         };
+        let pr_body = fields.plain_string("prBody").map_err(invalid)?;
+        if pr_body
+            .as_ref()
+            .is_some_and(|body| body.chars().count() > 65_536)
+        {
+            return Err(invalid(
+                fields.invalid("prBody", "at most 65,536 characters"),
+            ));
+        }
         Ok(Self {
             action_id: fields.trimmed("actionId").map_err(invalid)?,
             cwd,
@@ -599,30 +627,20 @@ impl ActionInput {
                 .map_err(invalid)?
                 .map(|branch| trim_ascii(&branch).to_owned()),
             file_paths,
+            pr_title: fields
+                .optional_trimmed_max("prTitle", 256)
+                .map_err(invalid)?,
+            pr_body,
+            base_branch: fields
+                .optional_trimmed_max("baseBranch", 1024)
+                .map_err(invalid)?,
         })
     }
 }
 
-/// The folder a `git.*` method may work in: the workspace root or anything under it.
+/// Use the same symlink-aware roots as the VCS and review methods.
 pub fn bounded(ctx: &ServiceContext, raw: &str) -> Option<PathBuf> {
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        ctx.workspace_root.join(raw)
-    };
-    let mut resolved = PathBuf::new();
-    for part in candidate.components() {
-        match part {
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => resolved.push(other.as_os_str()),
-        }
-    }
-    resolved
-        .starts_with(&ctx.workspace_root)
-        .then_some(resolved)
+    crate::services::vcs::bounded(ctx, raw)
 }
 
 fn is_commit_action(action: &str) -> bool {
@@ -731,6 +749,7 @@ pub fn run_stacked_action(input: ActionInput) -> Dispatch {
             return;
         }
         let outcome = run_phases(&input, &base, &sender, &mut phase, &event).await;
+        crate::services::vcs::notify_changed();
         let last = match outcome {
             Ok(result) => event(
                 &base,
@@ -761,6 +780,141 @@ pub fn run_stacked_action(input: ActionInput) -> Dispatch {
     }
 }
 
+/// Manual PR metadata is a native extension for installations without a
+/// writer model. It never infers a destination branch from a prompt.
+struct PrTarget {
+    credential: Credential,
+    repository: String,
+    head: String,
+    base: String,
+    existing: Option<Value>,
+}
+
+impl PrTarget {
+    async fn prepare(input: &ActionInput) -> Result<Self, Value> {
+        let operation = "runStackedAction";
+        let (Some(head), Some(base)) = (&input.expected_branch, &input.base_branch) else {
+            return Err(errors::operation(
+                operation,
+                "Choose the head and base branches for this pull request.",
+            ));
+        };
+        if head == base
+            || !git(
+                &input.cwd,
+                operation,
+                &["check-ref-format", &format!("refs/heads/{base}")],
+                GIT_TIMEOUT,
+                None,
+            )
+            .await?
+            .ok()
+        {
+            return Err(errors::operation(
+                operation,
+                "Choose a valid base branch different from the current branch.",
+            ));
+        }
+        let (host, repository) = remote_target(&input.cwd, operation).await?;
+        let Some((owner, name)) = repository.split_once('/') else {
+            return Err(errors::operation(
+                operation,
+                "Expected a GitHub owner and repository.",
+            ));
+        };
+        if ![owner, name].iter().all(|part| {
+            !matches!(*part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b"-._".contains(&ch))
+        }) || primary_remote(&input.cwd, operation, Some(head)).await? != "origin"
+        {
+            return Err(errors::operation(
+                operation,
+                "Pull requests require a branch on the same GitHub origin.",
+            ));
+        }
+        // A separate push URL could send the branch to a different repository.
+        let push_urls = git(
+            &input.cwd,
+            operation,
+            &["config", "--get-all", "remote.origin.pushurl"],
+            GIT_TIMEOUT,
+            None,
+        )
+        .await?;
+        if push_urls.stdout.lines().any(|url| {
+            projects::parse_remote(url).as_ref() != Some(&(host.clone(), repository.clone()))
+        }) {
+            return Err(errors::operation(
+                operation,
+                "The push URL differs from the pull request repository.",
+            ));
+        }
+        let credential = gh::credential(&host).await?;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", "open")
+            .append_pair("head", &format!("{owner}:{head}"))
+            .append_pair("base", base)
+            .finish();
+        let pulls = gh::rest(
+            &credential,
+            operation,
+            "GET",
+            &format!("repos/{repository}/pulls?{query}"),
+            None,
+        )
+        .await?;
+        let existing = pulls
+            .as_array()
+            .ok_or_else(|| errors::operation(operation, "Invalid GitHub pull request list."))?
+            .iter()
+            .find(|pr| {
+                pr["head"]["ref"] == *head
+                    && pr["base"]["ref"] == *base
+                    && pr["head"]["repo"]["full_name"]
+                        .as_str()
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(&repository))
+            })
+            .cloned();
+        Ok(Self {
+            credential,
+            repository,
+            head: head.clone(),
+            base: base.clone(),
+            existing,
+        })
+    }
+
+    async fn open(self, input: &ActionInput) -> Result<Value, Value> {
+        let operation = "runStackedAction";
+        let (status, pr) = match self.existing {
+            Some(pr) => ("opened_existing", pr),
+            None => {
+                let pr = gh::rest(&self.credential, operation, "POST",
+                    &format!("repos/{}/pulls", self.repository),
+                    Some(json!({
+                        "title": input.pr_title, "body": input.pr_body.as_deref().unwrap_or_default(),
+                        "head": self.head, "base": self.base,
+                    }))).await?;
+                ("created", pr)
+            }
+        };
+        let invalid =
+            || errors::operation(operation, "GitHub returned an incomplete pull request.");
+        let number = pr["number"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(invalid)?;
+        let url = convert::trimmed(pr.get("html_url")).ok_or_else(invalid)?;
+        let title = convert::trimmed(pr.get("title")).ok_or_else(invalid)?;
+        Ok(json!({
+            "status": status, "number": number, "url": url, "title": title,
+            "baseBranch": self.base, "headBranch": self.head
+        }))
+    }
+}
+
 async fn run_phases(
     input: &ActionInput,
     base: &Value,
@@ -780,7 +934,7 @@ async fn run_phases(
             "Starting a feature branch needs the source-control writer model, which is not available on this server.",
         ));
     }
-    if wants_pr {
+    if wants_pr && input.pr_title.is_none() {
         return Err(errors::operation(
             operation,
             "Opening a pull request from here needs the source-control writer model, which is not available on this server.",
@@ -793,7 +947,7 @@ async fn run_phases(
         ));
     }
     let initial = status(cwd, operation).await?;
-    let wants_push = matches!(input.action, "push" | "commit_push" | "commit_push_pr");
+    let wants_push = wants_pr || matches!(input.action, "push" | "commit_push");
     if wants_push && initial.branch.is_none() {
         return Err(errors::git_manager(
             operation,
@@ -813,6 +967,12 @@ async fn run_phases(
             ),
         ));
     }
+    // Resolve the destination and authorization before any commit or push.
+    let pr_target = if wants_pr {
+        Some(PrTarget::prepare(input).await?)
+    } else {
+        None
+    };
     let branch_step = json!({ "status": "skipped_not_requested" });
     let mut commit_step = json!({ "status": "skipped_not_requested" });
     if wants_commit {
@@ -849,13 +1009,43 @@ async fn run_phases(
         )
         .await?;
     }
-    let toast = toast(input.action, &commit_step, &push_step, None);
+    let pr = if let Some(target) = pr_target {
+        *phase = Some("pr");
+        if sender
+            .send(vec![event(
+                base,
+                json!({
+                    "kind": "phase_started", "phase": "pr", "label": "Opening pull request..."
+                }),
+            )])
+            .await
+            .is_err()
+        {
+            return Err(errors::operation(
+                operation,
+                "The client stopped listening.",
+            ));
+        }
+        target.open(input).await?
+    } else {
+        json!({"status": "skipped_not_requested"})
+    };
+    let mut toast = toast(input.action, &commit_step, &push_step, pr["url"].as_str());
+    if let Some(number) = pr["number"].as_u64() {
+        let verb = if pr["status"] == "created" {
+            "Created"
+        } else {
+            "Opened"
+        };
+        toast["title"] = json!(format!("{verb} PR #{number}"));
+        toast["description"] = pr["title"].clone();
+    }
     Ok(json!({
         "action": input.action,
         "branch": branch_step,
         "commit": commit_step,
         "push": push_step,
-        "pr": { "status": "skipped_not_requested" },
+        "pr": pr,
         "toast": toast,
     }))
 }
@@ -892,28 +1082,51 @@ async fn commit(input: &ActionInput, cwd: &Path) -> Result<Value, Value> {
             ));
         }
     } else {
-        let mut args: Vec<&str> = vec!["add", "--"];
+        // Select literal file names, including whitespace and Git pathspec
+        // metacharacters. Never absorb unrelated staged files in this commit.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+        ];
         args.extend(input.file_paths.iter().map(String::as_str));
-        required(cwd, operation, &args, GIT_TIMEOUT).await?;
-        let staged = git(
-            cwd,
-            operation,
-            &["diff", "--cached", "--quiet"],
-            GIT_TIMEOUT,
-            None,
-        )
-        .await?;
-        if staged.ok() {
+        let changes = required(cwd, operation, &args, GIT_TIMEOUT).await?;
+        if changes.is_empty() {
             return Ok(json!({ "status": "skipped_no_changes" }));
         }
-        let run = git(
-            cwd,
-            operation,
-            &["commit", "--quiet", "--file", "-", "--cleanup=strip"],
-            GIT_TIMEOUT,
-            Some(&message),
-        )
-        .await?;
+        let selected: std::collections::HashSet<_> =
+            input.file_paths.iter().map(String::as_str).collect();
+        let mut intent = vec!["--literal-pathspecs", "add", "--intent-to-add", "--"];
+        for line in changes.split_terminator('\0') {
+            let Some(file) = line.get(3..).filter(|file| selected.contains(file)) else {
+                return Err(errors::operation(
+                    operation,
+                    "Select individual changed files.",
+                ));
+            };
+            if line.starts_with("?? ") {
+                intent.push(file);
+            }
+        }
+        if intent.len() > 4 {
+            required(cwd, operation, &intent, GIT_TIMEOUT).await?;
+        }
+        let mut args = vec![
+            "--literal-pathspecs",
+            "commit",
+            "--only",
+            "--quiet",
+            "--file",
+            "-",
+            "--cleanup=strip",
+            "--",
+        ];
+        args.extend(input.file_paths.iter().map(String::as_str));
+        let run = git(cwd, operation, &args, GIT_TIMEOUT, Some(&message)).await?;
         if !run.ok() {
             return Err(errors::git_manager(
                 operation,
@@ -946,7 +1159,13 @@ async fn commit(input: &ActionInput, cwd: &Path) -> Result<Value, Value> {
 async fn push(cwd: &Path, before: &Status, committed: bool) -> Result<Value, Value> {
     let operation = "runStackedAction";
     let now = status(cwd, operation).await?;
-    let Some(branch) = now.branch.clone().or_else(|| before.branch.clone()) else {
+    if now.branch != before.branch {
+        return Err(errors::operation(
+            operation,
+            "The checked-out branch changed. Nothing was pushed.",
+        ));
+    }
+    let Some(branch) = before.branch.clone() else {
         return Err(errors::git_manager(
             operation,
             &cwd.to_string_lossy(),

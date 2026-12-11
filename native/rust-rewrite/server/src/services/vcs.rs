@@ -14,6 +14,7 @@ mod review;
 mod status;
 #[path = "vcs/watch.rs"]
 mod watch;
+pub(super) use watch::notify_changed;
 
 use std::path::{Component, Path, PathBuf};
 
@@ -440,7 +441,10 @@ async fn run(
             repo::remove_worktree(cwd, &target, force).await?;
             mutated(Value::Null)
         }
-        "vcs.pull" => mutated(repo::pull(cwd).await?),
+        "vcs.pull" => {
+            let expected = fields.optional_ref_name("expectedBranch")?;
+            mutated(repo::pull(cwd, expected.as_deref()).await?)
+        }
         "vcs.refreshStatus" => {
             // Remote counts come from local tracking refs, so `localOnly` changes nothing here.
             fields.flag("localOnly")?;

@@ -12,6 +12,8 @@
 //! A ref that lives in another worktree is listed but not selectable. Nothing
 //! here has been seen on a screen.
 
+mod git_actions;
+
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, KeyDownEvent, Render, Subscription,
     Task, Window, deferred, div, prelude::*, px, rgba,
@@ -62,6 +64,7 @@ enum Row {
 pub(crate) struct BranchStrip {
     store: Entity<LiveStore>,
     search: Entity<Composer>,
+    git: git_actions::GitActions,
     project: Option<String>,
     loaded_for: Option<String>,
     refs: Vec<Ref>,
@@ -88,6 +91,7 @@ impl BranchStrip {
         let mut strip = Self {
             store,
             search,
+            git: git_actions::GitActions::new(cx),
             project: None,
             loaded_for: None,
             refs: Vec::new(),
@@ -172,6 +176,15 @@ impl BranchStrip {
     }
 
     fn reload(&mut self, cwd: Option<String>, cx: &mut Context<Self>) {
+        if self.loaded_for != cwd {
+            self.git = git_actions::GitActions::new(cx);
+            self.open = false;
+            self.notice = None;
+            self.pull = None;
+            self.refs.clear();
+            self.is_repo = false;
+            self.task = None;
+        }
         self.loaded_for = cwd.clone();
         let (Some(cwd), Some(client)) = (cwd, self.store.read(cx).client()) else {
             self.refs.clear();
@@ -264,6 +277,34 @@ impl BranchStrip {
             .map(|thread| &thread.raw)
             .collect();
         resolve_previous_worktree_seed(&threads, None)
+    }
+
+    pub(crate) fn shortcut(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_repo || self.git.busy() || self.pull.is_some() { return false; }
+        match command {
+            "composer.branch" if self.prepared.is_none() => {
+                self.open = !self.open;
+                if self.open {
+                    self.search.update(cx, |search, cx| {
+                        search.set_draft("", cx);
+                        search.focus(window);
+                    });
+                }
+                cx.notify();
+            }
+            "composer.workspace" if self.drafting(cx) => self.cycle_env_mode(cx),
+            "composer.previousWorktree" if self.drafting(cx) => {
+                let Some(seed) = self.previous_seed(cx) else { return false; };
+                self.set_env_mode(EnvMode::Worktree, cx);
+                self.prepared = Some(Workspace::ExistingWorktree {
+                    path: seed.worktree_path.clone(),
+                    branch: seed.branch.clone(),
+                });
+                self.previous = Some(seed);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Current checkout, then a new worktree, then the previous one when there is one.
@@ -683,14 +724,7 @@ impl Render for BranchStrip {
             .cursor_pointer()
             .child(format!("⎇ {label} ⌄"))
             .on_click(cx.listener(move |strip, _, window, cx| {
-                strip.open = !strip.open;
-                if strip.open {
-                    strip.search.update(cx, |search, cx| {
-                        search.set_draft("", cx);
-                        search.focus(window);
-                    });
-                }
-                cx.notify();
+                strip.shortcut("composer.branch", window, cx);
             }));
         div()
             .flex()
@@ -715,6 +749,10 @@ impl Render for BranchStrip {
                     .text_color(rgba(theme.error))
                     .child(notice)
             }))
+            .child(div().flex_1())
+            .when(self.pull.is_none() && self.prepared.is_none() && !choosing_base, |row| {
+                row.child(self.git_control(theme, cx))
+            })
             .into_any_element()
     }
 }

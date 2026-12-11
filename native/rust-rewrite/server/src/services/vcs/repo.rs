@@ -735,7 +735,7 @@ async fn head_sha(operation: &str, cwd: &Path) -> Result<String, GitCommandError
         .trimmed())
 }
 
-pub async fn pull(cwd: &Path) -> Result<Value, GitCommandError> {
+pub async fn pull(cwd: &Path, expected: Option<&str>) -> Result<Value, GitCommandError> {
     let (branch, mut upstream) = tokio::try_join!(
         current_branch("GitVcsDriver.pullCurrentBranch.branch", cwd),
         current_upstream(cwd, None),
@@ -747,6 +747,11 @@ pub async fn pull(cwd: &Path) -> Result<Value, GitCommandError> {
     let Some(branch) = branch else {
         return Err(refuse("Cannot pull from detached HEAD."));
     };
+    if expected.is_some_and(|name| name != branch) {
+        return Err(refuse(
+            "The confirmed branch is no longer checked out. Refresh before pulling.",
+        ));
+    }
     // `@{upstream}` needs the tracking ref, which an unborn branch's first pull has not fetched.
     if upstream.is_none() {
         let head = git(
