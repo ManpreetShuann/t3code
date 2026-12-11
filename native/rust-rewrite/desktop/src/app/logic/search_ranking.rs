@@ -263,4 +263,41 @@ mod tests {
         insert_ranked(&mut entries, ranked(0, "first"), 0);
         assert_eq!(entries.len(), 3);
     }
+
+    #[test]
+    fn scores_match_the_original_scorer_on_the_recorded_grid() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/search_ranking.json")).unwrap();
+        let profiles = fixture["profiles"].as_object().unwrap();
+        let expected = |entry: &serde_json::Value| entry["score"].as_i64();
+        let mut checked = 0;
+        for entry in fixture["scores"].as_array().unwrap() {
+            let profile = &profiles[entry["profile"].as_str().unwrap()];
+            let markers: Option<Vec<&str>> = profile.get("boundaryMarkers").map(|list| {
+                list.as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect()
+            });
+            let base = |name: &str| profile.get(name).and_then(serde_json::Value::as_i64);
+            let options = QueryMatch {
+                exact_base: base("exactBase").unwrap(),
+                prefix_base: base("prefixBase"),
+                boundary_base: base("boundaryBase"),
+                includes_base: base("includesBase"),
+                fuzzy_base: base("fuzzyBase"),
+                boundary_markers: markers.as_deref(),
+                ignore_position: profile.get("ignorePosition").and_then(serde_json::Value::as_bool) == Some(true),
+            };
+            let value = entry["value"].as_str().unwrap();
+            let query = entry["query"].as_str().unwrap();
+            assert_eq!(score_query_match(value, query, options), expected(entry), "{entry}");
+            checked += 1;
+        }
+        for entry in fixture["subsequences"].as_array().unwrap() {
+            let value = entry["value"].as_str().unwrap();
+            let query = entry["query"].as_str().unwrap();
+            let ignore = entry["ignorePosition"].as_bool().unwrap();
+            assert_eq!(score_subsequence_match(value, query, ignore), expected(entry), "{entry}");
+            checked += 1;
+        }
+        assert!(checked > 700);
+    }
 }

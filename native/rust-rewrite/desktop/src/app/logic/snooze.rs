@@ -534,4 +534,60 @@ mod tests {
         assert!(!effective_snoozed(Some("2026-03-11T09:00:00.000Z"), false, now));
         assert!(!effective_snoozed(None, false, now));
     }
+
+    #[test]
+    fn menus_labels_and_custom_wakes_match_the_original_on_the_recorded_cases() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/snooze.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let clock = Clock {
+                now_ms: parse_iso(case["now"].as_str().unwrap()).unwrap(),
+                offset_minutes: case["offsetMinutes"].as_i64().unwrap(),
+            };
+            let label = |preset: &Preset| {
+                let mut words: Vec<&str> = preset.when_label.split(' ').collect();
+                if !words.is_empty() {
+                    words.truncate(words.len().saturating_sub(2));
+                }
+                words.join(" ")
+            };
+            let expected = case["presets"].as_array().unwrap();
+            let got = resolve_presets(&DEFAULT_PRESETS, clock);
+            let at = format!("{} {}", case["now"], case["offsetMinutes"]);
+            assert_eq!(got.len(), expected.len(), "{at}");
+            for (preset, want) in got.iter().zip(expected) {
+                assert_eq!(preset.id, want["id"].as_str().unwrap(), "{at}");
+                assert_eq!(preset.label, want["label"].as_str().unwrap(), "{at}");
+                assert_eq!(format_iso(preset.snoozed_until), want["snoozedUntil"].as_str().unwrap(), "{at}");
+                let day = want["whenLabel"].as_str().unwrap().trim_end_matches('T').trim();
+                if want["id"] != "indefinite" {
+                    assert_eq!(label(preset), day, "{at} {}", preset.id);
+                }
+            }
+            for custom in case["custom"].as_array().unwrap() {
+                let input = &custom["input"];
+                let text = |name: &str| input[name].as_str().unwrap_or_default();
+                let got = if input["mode"] == "date" {
+                    resolve_custom(CustomSnooze::Date { date: text("date"), time: text("time") }, clock)
+                } else {
+                    let unit = match text("unit") {
+                        "minutes" => DurationUnit::Minutes,
+                        "hours" => DurationUnit::Hours,
+                        _ => DurationUnit::Days,
+                    };
+                    resolve_custom(CustomSnooze::Duration { amount: text("amount"), unit }, clock)
+                };
+                assert_eq!(
+                    got.map(format_iso).as_deref(),
+                    custom["wake"].as_str(),
+                    "{at} {input}"
+                );
+            }
+        }
+        for entry in fixture["wakeLabels"].as_array().unwrap() {
+            let now = parse_iso(entry["now"].as_str().unwrap()).unwrap();
+            let until = parse_iso(entry["until"].as_str().unwrap()).unwrap();
+            assert_eq!(wake_label(until, now), entry["label"].as_str().unwrap(), "{entry}");
+        }
+    }
 }
