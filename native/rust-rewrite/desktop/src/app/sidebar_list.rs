@@ -15,6 +15,7 @@ use crate::{
 };
 
 use super::{
+    icons::{Icon, icon},
     logic::{
         sidebar::{self, MenuAction, MenuItem, Row},
         sidebar_drag::{self, Member},
@@ -145,26 +146,32 @@ impl SidebarList {
         }).detach();
     }
 
+    pub(crate) fn toggle_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving { return; }
+        self.adding = !self.adding;
+        self.add_error = None;
+        if self.adding {
+            let root = self.store.read(cx).local_workspace()
+                .and_then(|path| path.to_str()).unwrap_or_default().to_owned();
+            self.folder.update(cx, |field, cx| {
+                field.set_draft(&root, cx);
+                field.focus(window);
+            });
+        }
+        cx.notify();
+    }
+
     fn project_form(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let local = self.store.read(cx).local_workspace().is_some();
-        div().flex().flex_col().gap_1().px_2().py_1()
+        div().flex().flex_col().gap_2().py_1()
             .text_size(px(METRICS.text_xs)).text_color(rgba(theme.sidebar_foreground))
-            .child(div().id("add-project").cursor_pointer()
+            .child(div().id("add-project").cursor_pointer().flex().items_center().gap_2()
+                .px_2().h(px(32.)).rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_sm))
+                .child(icon(if self.adding { Icon::X } else { Icon::FolderOpen }, 15., theme.sidebar_icon))
                 .hover(|s| s.bg(rgba(theme.sidebar_control_surface)))
-                .child(if self.adding { "Cancel" } else { "+ Add project" })
+                .child(if self.adding { "Cancel" } else { "Add project" })
                 .on_click(cx.listener(|list, _, window, cx| {
-                    if list.saving { return; }
-                    list.adding = !list.adding;
-                    list.add_error = None;
-                    if list.adding {
-                        let root = list.store.read(cx).local_workspace()
-                            .and_then(|path| path.to_str()).unwrap_or_default().to_owned();
-                        list.folder.update(cx, |field, cx| {
-                            field.set_draft(&root, cx);
-                            field.focus(window);
-                        });
-                    }
-                    cx.notify();
+                    list.toggle_folder(window, cx);
                 })))
             .when(self.adding, |el| el
                 .child(self.folder.clone())
@@ -522,7 +529,9 @@ impl Render for SidebarList {
                     .text_color(rgba(theme.sidebar_muted_foreground))
                     .cursor_pointer()
                     .hover(|style| style.text_color(rgba(theme.sidebar_foreground)))
-                    .child(if archived { "← Back to threads" } else { "Archived threads" })
+                    .gap_2()
+                    .child(icon(if archived { Icon::ChevronLeft } else { Icon::RotateCcw }, 14., theme.sidebar_icon))
+                    .child(if archived { "Back to threads" } else { "Archived threads" })
                     .on_click(cx.listener(|list, _, _, cx| {
                         list.archived = !list.archived;
                         list.menu = None;
@@ -551,7 +560,11 @@ impl Render for SidebarList {
                                     .h(px(PROJECT_ROW_HEIGHT))
                                     .text_size(px(METRICS.text_xs))
                                     .text_color(rgba(theme.sidebar_muted_foreground))
-                                    .child(div().flex_1().min_w_0().overflow_hidden().child(group.title))
+                                    .gap_2().mt_2()
+                                    .child(icon(Icon::Folder, 15., theme.sidebar_icon))
+                                    .child(div().flex_1().min_w_0().overflow_hidden()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgba(theme.sidebar_foreground)).child(group.title))
                                     .when(!archived, |el| {
                                         el.child(
                                             div()
@@ -561,7 +574,7 @@ impl Render for SidebarList {
                                                 .hover(|style| {
                                                     style.text_color(rgba(theme.sidebar_foreground))
                                                 })
-                                                .child("+")
+                                                .child(icon(Icon::Plus, 15., theme.sidebar_icon))
                                                 .on_click(cx.listener(move |_, _, _, cx| {
                                                     cx.emit(NewThread(new_id.clone()));
                                                 })),

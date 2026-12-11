@@ -14,6 +14,7 @@ use gpui::{
 use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
+    icons::{Icon, icon},
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
     live::{LiveMain, OpenSettingsRequested},
     sidebar_list::{self, SidebarList},
@@ -412,7 +413,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focus = self.settings_focus(page);
-        let label = if self.navigation.settings == Some(page) {
+        let label = if self.live_main.is_none() && self.navigation.settings == Some(page) {
             match self.base().map(|screen| screen.title) {
                 Some(screens::home::View::TITLE) => "Back to chat".to_owned(),
                 Some(title) => format!("Back to {title}"),
@@ -439,8 +440,10 @@ impl Shell {
             .text_size(px(METRICS.text_sm))
             .hover(|style| style.bg(rgba(theme.accent)))
             .cursor_pointer()
+            .when(self.navigation.settings == Some(page), |el| el.bg(rgba(theme.sidebar_row_selected)))
             .child(label)
             .on_click(cx.listener(move |shell, _, window, cx| {
+                if shell.live_main.is_some() && shell.navigation.settings == Some(page) { return; }
                 shell.toggle_settings(page, window, cx);
             }))
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
@@ -477,17 +480,27 @@ impl Shell {
     }
 
     fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let icon_button = |glyph: &str| {
-            div()
-                .flex()
-                .size(px(32.))
-                .items_center()
-                .justify_center()
-                .rounded(px(METRICS.radius_md))
-                .text_size(px(METRICS.text_sm))
-                .text_color(rgba(theme.sidebar_icon))
-                .child(glyph.to_owned())
-        };
+        let live = self.live_main.is_some();
+        if live && self.navigation.settings.is_some() {
+            return div().id("settings-navigation").flex().flex_col().flex_shrink_0()
+                .w(px(LAYOUT.sidebar_default)).h_full().overflow_y_scroll()
+                .bg(rgba(theme.sidebar)).border_r_1().border_color(rgba(theme.sidebar_border))
+                .text_color(rgba(theme.sidebar_foreground)).p_3().gap_1()
+                .child(div().id("settings-back").flex().items_center().gap_2().h(px(40.)).px_2()
+                    .rounded(px(METRICS.radius_md)).cursor_pointer().text_size(px(METRICS.text_sm))
+                    .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                    .child(icon(Icon::ChevronLeft, 16., theme.sidebar_icon)).child("Back to chat")
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.navigation.settings = None;
+                        cx.notify();
+                    })))
+                .child(div().h(px(1.)).bg(rgba(theme.sidebar_border)).my_2())
+                .children([SettingsPage::General, SettingsPage::Providers, SettingsPage::Appearance,
+                    SettingsPage::Keybindings, SettingsPage::SourceControl, SettingsPage::Worktrees,
+                    SettingsPage::Connections, SettingsPage::Maintenance, SettingsPage::More, SettingsPage::Work]
+                    .into_iter().map(|page| self.settings_button(page, theme, window, cx)))
+                .into_any_element();
+        }
         div()
             .flex()
             .flex_col()
@@ -521,7 +534,7 @@ impl Shell {
                             .text_color(rgba(theme.sidebar_muted_foreground))
                             .cursor_pointer()
                             .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
-                            .child(div().text_color(rgba(theme.sidebar_icon)).child("⌕"))
+                            .bg(rgba(theme.sidebar_control_surface)).child(icon(Icon::Search, 15., theme.sidebar_icon))
                             .child("Search")
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 if let Some(main) = shell.live_main.clone() {
@@ -529,8 +542,25 @@ impl Shell {
                                 }
                             })),
                     )
-                    .child(icon_button("❑"))
-                    .child(icon_button("✎")),
+                    .when(live, |row| row.child(
+                        div().id("sidebar-new-thread").size(px(32.)).flex().items_center().justify_center()
+                            .rounded(px(METRICS.radius_md)).cursor_pointer()
+                            .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                            .child(icon(Icon::SquarePen, 17., theme.sidebar_foreground))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                let target = shell.app.live.as_ref().and_then(|store| {
+                                    let store = store.read(cx);
+                                    store.selected.as_deref().and_then(|id| store.shell.thread(id))
+                                        .map(|thread| thread.project_id.clone())
+                                        .or_else(|| store.shell.sidebar().first().map(|g| g.project.id.clone()))
+                                });
+                                if target.is_some() {
+                                    shell.new_thread_in(target, cx);
+                                    if let Some(main) = &shell.live_main { main.read(cx).focus_chat(window, cx); }
+                                } else if let Some(list) = &shell.sidebar_list {
+                                    list.update(cx, |list, cx| list.toggle_folder(window, cx));
+                                }
+                            })))) ,
             )
             .child(
                 // Sidebar.tsx's thread list. The threads themselves are a screen
@@ -595,6 +625,15 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .when(live, |footer| footer.child(
+                        div().id("open-settings").flex().items_center().h(px(36.)).px_2().gap_2()
+                            .cursor_pointer().rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_sm))
+                            .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                            .child(icon(Icon::Wrench, 15., theme.sidebar_icon))
+                            .child(div().flex_1().child("Settings"))
+                            .child(icon(Icon::ChevronRight, 14., theme.sidebar_icon))
+                            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(SettingsPage::General, window, cx)))))
+                    .when(!live, |footer| footer
                     .child(self.settings_button(SettingsPage::General, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Providers, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Appearance, theme, window, cx))
@@ -604,8 +643,8 @@ impl Shell {
                     .child(self.settings_button(SettingsPage::Connections, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx))
                     .child(self.settings_button(SettingsPage::More, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Work, theme, window, cx)),
-            )
+                    .child(self.settings_button(SettingsPage::Work, theme, window, cx)))
+            ).into_any_element()
     }
 
     fn topbar(&self, theme: Theme) -> impl IntoElement {
@@ -674,7 +713,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(self.topbar(theme))
+                    .when(self.live_main.is_none() || self.navigation.settings.is_some(), |body| body.child(self.topbar(theme)))
                     .child(self.body(theme)),
             )
     }

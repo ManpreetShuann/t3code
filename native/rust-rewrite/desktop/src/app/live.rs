@@ -111,6 +111,10 @@ impl LiveMain {
         }
     }
 
+    pub(crate) fn focus_chat(&self, window: &mut Window, cx: &gpui::App) {
+        self.chat.read(cx).focus(window);
+    }
+
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.palette.read(cx).is_open() {
             self.palette.update(cx, |palette, cx| palette.toggle(window, cx));
