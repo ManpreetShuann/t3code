@@ -74,3 +74,14 @@ pub(crate) async fn upload_all(
     }
     Ok(out)
 }
+
+/// A JSON POST to one of the environment's plain HTTP routes (`/api/auth/...`), which the RPC
+/// socket does not carry.
+pub(crate) async fn post_json(target: &UploadTarget, path: &str, body: &Value) -> Result<(), String> {
+    let (sender, receiver) = async_channel::bounded(1);
+    let (target, path, body) = (target.clone(), path.to_owned(), body.to_string());
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(post(&target, &path, "application/json", body.into_bytes()));
+    });
+    receiver.recv().await.map_err(|_| "The request stopped.".to_owned())?
+}

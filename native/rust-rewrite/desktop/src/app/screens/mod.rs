@@ -8,9 +8,11 @@ crate::app::registry::screens! {
     sample_terminal,
     sample_attachments,
     settings_general,
+    settings_providers,
     settings_appearance,
     settings_keybindings,
     settings_source_control,
     settings_worktrees,
+    settings_connections,
     settings_maintenance,
 }

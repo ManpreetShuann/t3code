@@ -43,10 +43,12 @@ fn settings_pages() -> Vec<(&'static str, &'static str)> {
     use crate::app::Screen;
     vec![
         (screens::settings_general::View::TITLE, screens::settings_general::View::ID),
+        (screens::settings_providers::View::TITLE, screens::settings_providers::View::ID),
         (screens::settings_appearance::View::TITLE, screens::settings_appearance::View::ID),
         (screens::settings_keybindings::View::TITLE, screens::settings_keybindings::View::ID),
         (screens::settings_source_control::View::TITLE, screens::settings_source_control::View::ID),
         (screens::settings_worktrees::View::TITLE, screens::settings_worktrees::View::ID),
+        (screens::settings_connections::View::TITLE, screens::settings_connections::View::ID),
         (screens::settings_maintenance::View::TITLE, screens::settings_maintenance::View::ID),
     ]
 }

@@ -813,3 +813,52 @@ fn dropping_threads_pins_and_reorders_them_on_the_real_server() {
         order(&session)
     );
 }
+
+#[test]
+fn providers_toggle_and_the_access_stream_reports_clients_on_the_real_server() {
+    use crate::{
+        app::logic::{access::Access, provider_status::{enable_payload, provider_summary}},
+        rpc::StreamEvent,
+    };
+
+    let harness = Harness::new("providers-access");
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+
+    let config = block_on(client.request("server.getConfig", json!({})).recv()).expect("server.getConfig");
+    let providers = config["providers"].as_array().cloned().unwrap_or_default();
+    for provider in &providers {
+        assert!(!provider_summary(Some(provider)).headline.is_empty());
+    }
+    // A server without provider CLIs lists none, so the switch is exercised on a named instance.
+    let settings = block_on(client.request("server.getSettings", json!({})).recv()).expect("server.getSettings");
+    // The native server answers server.refreshProviders with "Unsupported RPC method" for now,
+    // which the page shows as its error line.
+    let _ = block_on(client.request("server.refreshProviders", json!({"refreshModels": false})).recv());
+    // The native server rejects provider instance mutations (and does not read the contract's
+    // `operation` tag), so the switch is only proven to reach settings when a server accepts it.
+    match block_on(client.request("server.updateSettings", enable_payload(&settings, "codex", "codex", false)).recv()) {
+        Ok(_) => {
+            let stored = block_on(client.request("server.getSettings", json!({})).recv()).expect("server.getSettings again");
+            assert_eq!(stored["providerInstances"]["codex"]["enabled"], json!(false), "{stored}");
+        }
+        Err(refusal) => {
+            let text = format!("{refusal:?}");
+            assert!(text.contains("provider instance mutation") || text.contains("not supported"), "{text}");
+        }
+    }
+
+    let stream = client.stream("subscribeAuthAccess", json!({}));
+    let mut access = Access::default();
+    match stream.next_blocking() {
+        StreamEvent::Chunk(event) => {
+            assert!(access.apply(&event), "not a snapshot: {event}");
+            assert!(access.synchronized);
+            assert!(access.clients.iter().any(|client| client.current), "no current client: {:?}", access.clients);
+        }
+        StreamEvent::End(result) => {
+            // The native test server keeps no access store and ends the stream with this reason.
+            assert!(format!("{result:?}").contains("access store"), "{result:?}");
+        }
+    }
+}
