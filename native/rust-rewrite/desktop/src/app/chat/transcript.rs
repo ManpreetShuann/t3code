@@ -1249,12 +1249,13 @@ impl Render for Transcript {
             self.seen = marker;
         }
 
+        let lane_max = crate::app::logic::appearance_interface::chat_lane_max(crate::app::client_settings::current(cx).values());
         let mut lane = div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .w_full()
-            .max_w(px(LAYOUT.lane_max))
+            .when_some(lane_max, |lane, max| lane.max_w(px(max)))
             .mx_auto()
             .px(px(LAYOUT.lane_gutter))
             .py(px(16.));
@@ -1377,7 +1378,7 @@ impl Render for Transcript {
                                 .flex_col()
                                 .gap(px(8.))
                                 .w_full()
-                                .max_w(px(LAYOUT.lane_max))
+                                .when_some(lane_max, |lane, max| lane.max_w(px(max)))
                                 .mx_auto()
                                 .px(px(LAYOUT.lane_gutter))
                                 .pb(px(8.))

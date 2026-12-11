@@ -34,6 +34,7 @@ mod screens;
 mod shell;
 mod sidebar_list;
 pub(crate) mod theme;
+mod theme_contrast;
 mod widgets;
 
 use std::net::SocketAddr;

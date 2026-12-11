@@ -51,6 +51,7 @@ impl View {
 
     fn change(&mut self, patch: serde_json::Value, cx: &mut Context<Self>) {
         self.problem = crate::app::client_settings::update(cx, &patch).err();
+        theme::refresh_contrast(cx);
         cx.notify();
     }
 

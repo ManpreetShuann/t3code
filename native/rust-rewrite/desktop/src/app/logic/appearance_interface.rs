@@ -161,6 +161,15 @@ impl Row {
     }
 }
 
+/// `--chat-content-max-width` for the chat width setting: 46rem, 72rem or unbounded.
+pub(crate) fn chat_lane_max(saved: &Value) -> Option<f32> {
+    match Row::ChatWidth.value(saved).as_str() {
+        Some("wide") => Some(1152.0),
+        Some("full") => None,
+        _ => Some(736.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +198,14 @@ mod tests {
         assert_eq!(Row::ChatWidth.step(&json!({"chatWidth": "full"}), true), json!({"chatWidth": "comfortable"}));
         assert_eq!(Row::ChatWidth.step(&json!({}), false), json!({"chatWidth": "full"}));
         assert_eq!(Row::RenderMath.step(&json!({}), true), json!({"mathRenderingEnabled": true}));
+    }
+
+    #[test]
+    fn chat_width_maps_to_the_stylesheet_widths() {
+        assert_eq!(chat_lane_max(&json!({})), Some(736.0));
+        assert_eq!(chat_lane_max(&json!({"chatWidth": "wide"})), Some(1152.0));
+        assert_eq!(chat_lane_max(&json!({"chatWidth": "full"})), None);
+        assert_eq!(chat_lane_max(&json!({"chatWidth": "bogus"})), Some(736.0));
     }
 
     #[test]
