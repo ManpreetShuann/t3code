@@ -481,6 +481,14 @@ impl Transcript {
         self.side.update(cx, |panel, cx| panel.show_diff(scope, cx));
     }
 
+    pub(crate) fn panel_open(&self, cx: &gpui::App) -> bool {
+        self.side.read(cx).is_open()
+    }
+
+    pub(crate) fn panel_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.side.update(cx, |panel, cx| panel.command(command, window, cx))
+    }
+
     pub(crate) fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.side.update(cx, |panel, cx| panel.open_tab(Tab::Files, window, cx));
     }
@@ -1352,7 +1360,7 @@ impl Render for Transcript {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(
+            .when(!self.side.read(cx).maximized(), |row| row.child(
                 div()
                     .flex()
                     .flex_col()
@@ -1385,7 +1393,7 @@ impl Render for Transcript {
                                 .children(notice.map(|notice| div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.error)).child(notice))),
                         )
                     }),
-            )
+            ))
             .when(side_open, |row| row.child(self.side.clone()))
             .children(toast_stack)
     }

@@ -643,7 +643,7 @@ impl ComposerBar {
         options
     }
 
-    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu == Menu::Model {
             self.menu = Menu::Closed;
         } else {

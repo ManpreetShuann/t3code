@@ -233,6 +233,11 @@ impl FilesPanel {
         });
     }
 
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_file(cx);
+        self.search.read(cx).focus(window);
+    }
+
     fn close_file(&mut self, cx: &mut Context<Self>) {
         self.opened = None;
         cx.notify();

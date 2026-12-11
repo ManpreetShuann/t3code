@@ -16,7 +16,7 @@ use crate::appearance::{self, Appearance, LAYOUT};
 use super::{
     icons::{Icon, icon},
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
-    live::{AddProjectRequested, LiveMain, OpenSettingsRequested},
+    live::{AddProjectRequested, LiveMain, OpenSettingsRequested, ToggleSidebar},
     sidebar_list::{self, SidebarList},
     registry::OpenScreen,
     screens,
@@ -158,6 +158,7 @@ pub(crate) struct Shell {
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     live_main: Option<Entity<LiveMain>>,
+    sidebar_hidden: bool,
     sidebar_list: Option<Entity<SidebarList>>,
     _live_observer: Option<Subscription>,
     screen: Option<OpenScreen>,
@@ -272,7 +273,13 @@ impl Shell {
         });
 
         if let Some(main) = &live_main {
+            cx.subscribe(main, |shell, _, _: &ToggleSidebar, cx| {
+                shell.sidebar_hidden = !shell.sidebar_hidden;
+                cx.notify();
+            }).detach();
             cx.subscribe_in(main, window, |shell, _, _: &AddProjectRequested, window, cx| {
+                shell.sidebar_hidden = false;
+                cx.notify();
                 if let Some(list) = &shell.sidebar_list {
                     list.update(cx, |list, cx| list.open_folder_form(window, cx));
                 }
@@ -320,6 +327,7 @@ impl Shell {
             sample_focus,
             _appearance_observer: observer,
             live_main,
+            sidebar_hidden: false,
             sidebar_list,
             _live_observer: live_observer,
             sans,
@@ -698,7 +706,8 @@ impl Render for Shell {
             .text_color(rgba(theme.foreground))
             .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
-                if let Some(main) = shell.live_main.clone()
+                if shell.navigation.settings.is_none()
+                    && let Some(main) = shell.live_main.clone()
                     && main.update(cx, |main, cx| main.handle_key(event, window, cx))
                 {
                     cx.stop_propagation();
@@ -711,7 +720,14 @@ impl Render for Shell {
                 }
                 cx.stop_propagation();
             }))
-            .child(self.sidebar(theme, window, cx))
+            .when(!self.sidebar_hidden || self.navigation.settings.is_some(), |row| row.child(self.sidebar(theme, window, cx)))
+            .when(self.sidebar_hidden && self.navigation.settings.is_none(), |row| row.child(
+                div().flex().h_full().px_1().pt_2().border_r_1().border_color(rgba(theme.sidebar_border))
+                    .child(div().id("restore-sidebar").flex().items_center().justify_center().size(px(26.))
+                        .cursor_pointer().rounded(px(6.)).hover(|s| s.bg(rgba(theme.accent)))
+                        .child(icon(Icon::ChevronRight, 16., theme.sidebar_icon))
+                        .on_click(cx.listener(|shell, _, _, cx| { shell.sidebar_hidden = false; cx.notify(); })))
+            ))
             .child(
                 div()
                     .flex()

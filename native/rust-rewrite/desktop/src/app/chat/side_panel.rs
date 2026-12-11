@@ -34,6 +34,8 @@ pub(crate) struct SidePanel {
     thread: Option<String>,
     menu: bool,
     width: f32,
+    hidden: bool,
+    maximized: bool,
     diff: Entity<DiffPanel>,
     files: Option<Entity<FilesPanel>>,
     pull_request: Option<Entity<LinkedPanel>>,
@@ -60,15 +62,53 @@ impl SidePanel {
                 cx.notify();
             }
         })];
-        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, diff, files: None, pull_request: None, linked: None, terminals: HashMap::new(), _subscriptions: subscriptions }
+        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, hidden: false, maximized: false, diff, files: None, pull_request: None, linked: None, terminals: HashMap::new(), _subscriptions: subscriptions }
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.tabs.is_open()
+        !self.hidden && self.tabs.is_open()
+    }
+
+    pub(crate) fn maximized(&self) -> bool {
+        self.is_open() && self.maximized
+    }
+
+    // Hiding the panel preserves every tab, including the running PTY.
+    pub(crate) fn command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.follow_thread(cx);
+        let active = self.tabs.active().cloned();
+        let visible = self.is_open();
+        match command {
+            "rightPanel.close" if visible => {
+                if let Some(tab) = active { self.close_tab(tab, cx); }
+            }
+            "rightPanel.toggleMaximized" if visible => self.maximized = !self.maximized,
+            "rightPanel.new" if visible => self.menu = !self.menu,
+            "rightPanel.toggle" if visible => self.hidden = true,
+            "rightPanel.toggle" => self.open_tab(active.unwrap_or(Tab::Files), window, cx),
+            "terminal.toggle" if visible && matches!(active, Some(Tab::Terminal(_))) => self.hidden = true,
+            "terminal.toggle" => {
+                let terminal = self.tabs.tabs().iter().find(|t| matches!(t, Tab::Terminal(_))).cloned();
+                if let Some(tab) = terminal { self.open_tab(tab, window, cx); }
+                else { self.new_terminal(window, cx); }
+            }
+            "filePicker.toggle" => {
+                self.open_tab(Tab::Files, window, cx);
+                if let Some(files) = &self.files {
+                    files.update(cx, |view, cx| view.focus_search(window, cx));
+                }
+            }
+            "diff.toggle" if visible && active == Some(Tab::Diff) => self.hidden = true,
+            "diff.toggle" => self.open_tab(Tab::Diff, window, cx),
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     pub(crate) fn show_diff(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.follow_thread(cx);
+        self.hidden = false;
         self.tabs.open(Tab::Diff);
         self.diff.update(cx, |panel, cx| panel.open(scope, cx));
         self.menu = false;
@@ -89,6 +129,8 @@ impl SidePanel {
         }
         self.thread = selected;
         self.tabs.clear();
+        self.hidden = false;
+        self.maximized = false;
         self.files = None;
         self.pull_request = None;
         self.linked = None;
@@ -98,6 +140,8 @@ impl SidePanel {
     }
 
     pub(crate) fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_thread(cx);
+        self.hidden = false;
         self.menu = false;
         match &tab {
             Tab::Diff => {
@@ -170,6 +214,7 @@ impl SidePanel {
             }
         }
         self.tabs.close(&tab);
+        if !self.tabs.is_open() { self.maximized = false; }
         cx.notify();
     }
 
@@ -347,7 +392,7 @@ impl Render for SidePanel {
             .relative()
             .flex()
             .flex_col()
-            .w(px(self.width))
+            .w(if self.maximized { gpui::relative(1.).into() } else { gpui::Length::from(px(self.width)) })
             .flex_shrink_0()
             .on_drag_move(cx.listener(|panel, event: &DragMoveEvent<ResizeDrag>, window, cx| {
                 panel.resize(event.event.position.x.into(), window, cx);

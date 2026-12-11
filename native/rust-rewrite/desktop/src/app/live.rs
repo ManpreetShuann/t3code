@@ -33,6 +33,8 @@ use super::{
 pub(crate) struct OpenSettingsRequested(pub(crate) String);
 
 impl EventEmitter<OpenSettingsRequested> for LiveMain {}
+pub(crate) struct ToggleSidebar;
+impl EventEmitter<ToggleSidebar> for LiveMain {}
 pub(crate) struct AddProjectRequested;
 impl EventEmitter<AddProjectRequested> for LiveMain {}
 
@@ -150,7 +152,9 @@ impl LiveMain {
             return true;
         }
         let rules = self.config.read(cx).snapshot.rules.clone();
-        let context = key_event::base_context().with("editableFocus", true);
+        let context = key_event::base_context()
+            .with("editableFocus", true)
+            .with("rightPanelOpen", self.transcript.read(cx).panel_open(cx));
         let Some(command) = resolve_command(
             &key_event::from_gpui(event),
             &rules,
@@ -165,9 +169,28 @@ impl LiveMain {
                 self.palette.update(cx, |palette, cx| palette.toggle(window, cx));
                 true
             }
-            "chat.newLocal" => {
-                let Some(project) = self.project_for_new_thread(cx) else {
-                    return false;
+            "sidebar.toggle" => {
+                cx.emit(ToggleSidebar);
+                true
+            }
+            "modelPicker.toggle" => {
+                self.bar.update(cx, |bar, cx| bar.open_model_picker(window, cx));
+                true
+            }
+            "terminal.toggle" | "diff.toggle" | "rightPanel.toggle" | "rightPanel.close"
+            | "rightPanel.toggleMaximized" | "filePicker.toggle" | "rightPanel.new" => {
+                if self.store.read(cx).thread.is_none() { return false; }
+                let handled = self.transcript.update(cx, |view, cx| view.panel_command(&command, window, cx));
+                if handled && !self.transcript.read(cx).panel_open(cx) { self.focus_chat(window, cx); }
+                handled
+            }
+            "chat.new" | "chat.newLocal" => {
+                let store = self.store.read(cx);
+                let current = store.selected.as_deref().and_then(|id| store.shell.thread(id))
+                    .map(|entry| entry.project_id.clone());
+                let Some(project) = current.or_else(|| self.project_for_new_thread(cx)) else {
+                    cx.emit(AddProjectRequested);
+                    return true;
                 };
                 self.start_thread_in(project, cx);
                 self.chat.update(cx, |chat, _| chat.focus(window));
