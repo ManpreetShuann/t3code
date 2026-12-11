@@ -254,6 +254,10 @@ const ANSWERED_HTTP: &[(&str, &str)] = &[
         "/api/hooks/{hook_id}/{token}",
     ),
     ("src/auth/real_routes/preview.rs", "/api/preview/tunnel"),
+    (
+        "src/auth/real_routes/pull_requests.rs",
+        "/api/pull-requests/diff",
+    ),
     ("src/auth/real_routes/guest.rs", "/api/guest/redeem"),
     ("src/auth/real_routes/guest.rs", "/api/guest/session"),
     ("src/auth/real_routes/guest.rs", "/api/guest/messages"),
@@ -299,10 +303,6 @@ const ANSWERED_HTTP: &[(&str, &str)] = &[
 
 /// Original HTTP routes no route here answers, and why.
 const UNPORTED_HTTP: &[(&str, &str)] = &[
-    (
-        "/api/pull-requests/diff",
-        "needs a provider diff over the network",
-    ),
     ("/oauth/mcp/register", "MCP OAuth is not served"),
     ("/mcp/up", "the MCP gateway is not served"),
     ("/api/preview-stream", "needs live preview sessions"),
