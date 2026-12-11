@@ -6,9 +6,12 @@
 //! `pullRequests.list`, `workflows.subscribe`, `server.getUsageSummary`) and
 //! shows the rows the originals' lists lead with. Issues and pull requests
 //! open a detail view (`work/detail.rs`) with comments, issue state changes,
-//! pull request actions and reviews. Filters are state and involvement. Gaps: no
-//! create actions, no charts or limits tab on Usage, and listings stop at one
-//! page of 50.
+//! pull request actions and reviews. Issues can be created from the New issue
+//! form (`work/new_issue.rs`) and both lists page with Load more. Filters are
+//! state and involvement. Gaps: no pull request creation form, no charts or
+//! limits tab on Usage.
+
+mod new_issue;
 
 use serde_json::Value;
 use gpui::{
@@ -48,6 +51,10 @@ pub(crate) struct View {
     rows: Load<Vec<Row>>,
     cursors: Option<Value>,
     paging: bool,
+    scopes: Vec<crate::app::logic::issue_create::Scope>,
+    new_issue: Option<new_issue::Form>,
+    created: Option<(String, String)>,
+    fetch_create: Option<Task<()>>,
     usage: Load<UsageTotals>,
     fetch: Option<Task<()>>,
     open: Option<(Entity<ItemDetail>, Subscription)>,
@@ -67,6 +74,10 @@ impl Screen for View {
             rows: Load::Idle,
             cursors: None,
             paging: false,
+            scopes: Vec::new(),
+            new_issue: None,
+            created: None,
+            fetch_create: None,
             usage: Load::Idle,
             fetch: None,
             open: None,
@@ -96,6 +107,8 @@ impl View {
         self.state = "open";
         self.involvement = "all";
         self.open = None;
+        self.new_issue = None;
+        self.created = None;
         self.refresh(cx);
     }
 
@@ -176,6 +189,11 @@ impl View {
                             return;
                         }
                         view.cursors = answer.as_ref().ok().and_then(work_lists::next_cursors);
+                        if route == "issues" {
+                            if let Ok(reply) = &answer {
+                                view.scopes = crate::app::logic::issue_create::scopes(reply);
+                            }
+                        }
                         view.rows = match answer {
                             Ok(reply) => Load::Ready(if route == "issues" {
                                 work_lists::parse_issues(&reply, time::now_ms())
@@ -271,6 +289,10 @@ impl View {
             _ => {}
         }
         chips.push(chip("work-refresh".into(), "Refresh", false, cx, Box::new(|view, cx| view.refresh(cx))));
+        let can_create = self.client.as_ref().is_some_and(|client| client.scopes().holds(new_issue::WRITE_SCOPE));
+        if self.route == "issues" && can_create {
+            chips.push(chip("work-new-issue".into(), "New issue", true, cx, Box::new(|view, cx| view.open_issue_form(cx))));
+        }
         div().flex().flex_wrap().gap_2().children(chips).into_any_element()
     }
 
@@ -446,6 +468,16 @@ impl Render for View {
                     .overflow_y_scroll()
                     .child(div().text_size(px(METRICS.text_base)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
                     .child(chips)
+                    .children(self.created.clone().filter(|_| self.route == "issues").map(|(title, url)| {
+                        div()
+                            .id("work-created")
+                            .cursor_pointer()
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.success))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                            .child(format!("{title}. Open it."))
+                    }))
+                    .children(self.issue_form(theme, cx))
                     .child(body),
             )
     }
