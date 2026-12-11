@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 /// `thread.create` path that starts in the project's checkout.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Workspace {
+    /// The project's own checkout, launched with its first message in one call.
+    Root { branch: Option<String> },
     /// A new worktree cut from `base_ref`, from the remote branch when `start_from_origin`.
     NewWorktree { base_ref: String, start_from_origin: bool },
     /// A checkout that exists already, such as the worktree prepared for a pull request.
@@ -17,6 +19,13 @@ impl Workspace {
     /// The `workspaceStrategy` of `OrchestrationV2ThreadLaunchInput`.
     pub(crate) fn strategy(&self) -> Value {
         match self {
+            Self::Root { branch } => {
+                let mut strategy = json!({"type": "root"});
+                if let Some(branch) = branch {
+                    strategy["branch"] = json!(branch);
+                }
+                strategy
+            }
             Self::NewWorktree { base_ref, start_from_origin } => {
                 let mut strategy = json!({"type": "worktree", "baseRef": base_ref});
                 if *start_from_origin {

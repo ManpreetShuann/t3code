@@ -35,14 +35,15 @@ impl Snapshot {
             .map(entries_from_providers)
             .map(sort_entries)
             .unwrap_or_default();
-        let custom = config
+        // The server sends the resolved rules, defaults included; a server that sends none gets ours.
+        let resolved = config
             .get("keybindings")
             .map(rules_from_config)
             .unwrap_or_default();
         Self {
             providers,
             settings,
-            rules: merge_with_defaults(custom),
+            rules: if resolved.is_empty() { merge_with_defaults(Vec::new()) } else { resolved },
         }
     }
 }

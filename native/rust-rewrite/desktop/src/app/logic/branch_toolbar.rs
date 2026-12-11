@@ -369,6 +369,46 @@ pub(crate) fn is_branch_hold_current(
             .any(|(hold_cwd, replaces)| Some(*hold_cwd) == cwd && *replaces == canonical_branch)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreviousWorktreeSeed {
+    pub(crate) branch: Option<String>,
+    pub(crate) worktree_path: String,
+}
+
+/// The most recently updated worktree among the project's unarchived threads, other than the one
+/// in use. `threads` are shell thread values (`branch`, `worktreePath`, `updatedAt`, `archivedAt`).
+pub(crate) fn resolve_previous_worktree_seed(
+    threads: &[&Value],
+    current_worktree_path: Option<&str>,
+) -> Option<PreviousWorktreeSeed> {
+    let mut latest: Option<(i64, PreviousWorktreeSeed)> = None;
+    for thread in threads {
+        let text = |key: &str| thread.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
+        let Some(path) = text("worktreePath") else { continue };
+        if Some(path) == current_worktree_path || thread.get("archivedAt").is_some_and(|at| !at.is_null()) {
+            continue;
+        }
+        let Some(updated) = text("updatedAt").and_then(super::snooze::parse_iso) else { continue };
+        if latest.as_ref().is_none_or(|(best, _)| updated > *best) {
+            latest = Some((
+                updated,
+                PreviousWorktreeSeed {
+                    branch: text("branch").map(str::to_owned),
+                    worktree_path: path.to_owned(),
+                },
+            ));
+        }
+    }
+    latest.map(|(_, seed)| seed)
+}
+
+pub(crate) fn previous_worktree_label(seed: &PreviousWorktreeSeed) -> String {
+    match &seed.branch {
+        Some(branch) => format!("Previous worktree ({branch})"),
+        None => "Previous worktree".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +668,26 @@ mod tests {
         assert_eq!(resolve_effective_env_mode(Some("/w"), true, None, false), Worktree);
         assert_eq!(resolve_effective_env_mode(None, true, None, true), Worktree);
         assert_eq!(resolve_effective_env_mode(None, true, None, false), Local);
+    }
+
+    #[test]
+    fn the_previous_worktree_is_the_latest_unarchived_other_one() {
+        use serde_json::json;
+        let threads = [
+            json!({"branch": "a", "worktreePath": "/w/a", "updatedAt": "2026-01-01T00:00:00.000Z"}),
+            json!({"branch": "b", "worktreePath": "/w/b", "updatedAt": "2026-02-01T00:00:00.000Z"}),
+            json!({"branch": "c", "worktreePath": "/w/c", "updatedAt": "2026-03-01T00:00:00.000Z", "archivedAt": "2026-03-02T00:00:00.000Z"}),
+            json!({"branch": "d", "worktreePath": null, "updatedAt": "2026-04-01T00:00:00.000Z"}),
+            json!({"branch": "e", "worktreePath": "/w/e", "updatedAt": "not a time"}),
+        ];
+        let refs: Vec<&Value> = threads.iter().collect();
+        let seed = resolve_previous_worktree_seed(&refs, None).unwrap();
+        assert_eq!((seed.worktree_path.as_str(), seed.branch.as_deref()), ("/w/b", Some("b")));
+        assert_eq!(previous_worktree_label(&seed), "Previous worktree (b)");
+        let skipping = resolve_previous_worktree_seed(&refs, Some("/w/b")).unwrap();
+        assert_eq!(skipping.worktree_path, "/w/a");
+        assert_eq!(resolve_previous_worktree_seed(&[], None), None);
+        let bare = PreviousWorktreeSeed { branch: None, worktree_path: "/x".into() };
+        assert_eq!(previous_worktree_label(&bare), "Previous worktree");
     }
 }

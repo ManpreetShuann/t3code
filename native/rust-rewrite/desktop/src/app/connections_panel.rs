@@ -1,12 +1,13 @@
 //! The Environments settings page over a live server, after `ConnectionsSettings.tsx` and
 //! `AuthorizedClientsSettings.tsx`: this app's connection, and the clients and pairing links the
 //! server's `subscribeAuthAccess` stream reports, with Revoke for another client
-//! (`POST /api/auth/clients/revoke`). Not ported: other environments, adding one, network
-//! exposure, Tailscale, creating pairing links, device approval. Nothing here has been seen on a
-//! screen.
+//! (`POST /api/auth/clients/revoke`), and pairing links that can be created and revoked
+//! (`POST /api/auth/pairing-token`, `/api/auth/pairing-links/revoke`). Not ported: other
+//! environments, adding one, network exposure, Tailscale, device approval. Nothing here has been
+//! seen on a screen.
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div,
+    AnyElement, ClipboardItem, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div,
     prelude::*, px, rgba,
 };
 use serde_json::json;
@@ -14,13 +15,14 @@ use serde_json::json;
 use crate::{
     live::{
         store::{LiveStore, Status},
-        upload::{UploadTarget, post_json},
+        upload::{UploadTarget, post_json, post_json_reply},
     },
+    composer::Composer,
     rpc::StreamEvent,
 };
 
 use super::{
-    logic::access::{Access, ClientSession},
+    logic::access::{Access, ClientSession, PairingLink, create_link_body, pairing_url},
     theme::{METRICS, Theme, current},
     widgets,
 };
@@ -30,6 +32,8 @@ pub(crate) struct ConnectionsPanel {
     access: Access,
     error: Option<String>,
     revoking: Option<String>,
+    label: Entity<Composer>,
+    created: Option<String>,
     feed: Option<Task<()>>,
     task: Option<Task<()>>,
     _subscription: Subscription,
@@ -43,11 +47,14 @@ impl ConnectionsPanel {
             }
             cx.notify();
         });
+        let label = cx.new(|cx| Composer::with_placeholder("Label (optional)", true, cx));
         let mut panel = Self {
             store,
             access: Access::default(),
             error: None,
             revoking: None,
+            label,
+            created: None,
             feed: None,
             task: None,
             _subscription: subscription,
@@ -118,6 +125,92 @@ impl ConnectionsPanel {
             });
         }));
         cx.notify();
+    }
+
+    fn target(&mut self, cx: &mut Context<Self>) -> Option<UploadTarget> {
+        let store = self.store.read(cx);
+        let (origin, bearer) = (store.origin.clone(), store.bearer());
+        match bearer {
+            Some(bearer) => Some(UploadTarget { origin, bearer }),
+            None => {
+                self.error = Some("This connection has no saved credentials.".into());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    fn create_link(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target(cx) else {
+            return;
+        };
+        let body = create_link_body(self.label.read(cx).draft());
+        self.error = None;
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let reply = post_json_reply(&target, "/api/auth/pairing-token", &body).await;
+            let _ = this.update(cx, |panel, cx| {
+                match reply {
+                    Ok(reply) => match reply.get("credential").and_then(|value| value.as_str()) {
+                        Some(credential) => {
+                            panel.created = Some(pairing_url(&target.origin, credential));
+                            panel.label.update(cx, |label, cx| label.set_draft("", cx));
+                        }
+                        None => panel.error = Some("The server returned no pairing credential.".into()),
+                    },
+                    Err(error) => panel.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn revoke_link(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(target) = self.target(cx) else {
+            return;
+        };
+        self.error = None;
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = post_json(&target, "/api/auth/pairing-links/revoke", &json!({"id": id})).await;
+            let _ = this.update(cx, |panel, cx| {
+                if let Err(error) = result {
+                    panel.error = Some(error);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn link_row(&self, link: &PairingLink, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = link.id.clone();
+        let title = link.label.clone().unwrap_or_else(|| "Pairing link".to_owned());
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_8()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.foreground)).child(title))
+                    .child(
+                        div()
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.muted_foreground))
+                            .child(format!("Expires {}", link.expires_at)),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("revoke-link-{id}")))
+                    .cursor_pointer()
+                    .child(widgets::button(theme, "Revoke", false))
+                    .on_click(cx.listener(move |panel, _, _, cx| panel.revoke_link(id.clone(), cx))),
+            )
+            .into_any_element()
     }
 
     fn client_row(&self, client: &ClientSession, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -237,6 +330,60 @@ impl Render for ConnectionsPanel {
         rows.extend(clients);
         let authorized =
             widgets::settings_section(theme, "Authorized clients", rows).into_any_element();
-        widgets::settings_page(theme, vec![this_app, authorized])
+        let mut link_rows = vec![
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .child(div().flex_1().child(self.label.clone()))
+                .child(
+                    div()
+                        .id("create-pairing-link")
+                        .cursor_pointer()
+                        .child(widgets::button(theme, "Create pairing link", true))
+                        .on_click(cx.listener(|panel, _, _, cx| panel.create_link(cx))),
+                )
+                .into_any_element(),
+        ];
+        if let Some(url) = self.created.clone() {
+            let copy = url.clone();
+            link_rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.foreground))
+                            .child(url),
+                    )
+                    .child(
+                        div()
+                            .id("copy-pairing-link")
+                            .cursor_pointer()
+                            .child(widgets::button(theme, "Copy", false))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let links: Vec<AnyElement> = self
+            .access
+            .sorted_links()
+            .into_iter()
+            .map(|link| self.link_row(link, theme, cx))
+            .collect();
+        link_rows.extend(links);
+        let pairing = widgets::settings_section(theme, "Pairing links", link_rows).into_any_element();
+        widgets::settings_page(theme, vec![this_app, authorized, pairing])
     }
 }

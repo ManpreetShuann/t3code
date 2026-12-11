@@ -194,6 +194,61 @@ pub(crate) fn enable_payload(settings: &Value, instance_id: &str, driver: &str, 
     })
 }
 
+/// Drivers the original can add an instance of; a server's own providers add theirs.
+pub(crate) const DRIVERS: [&str; 5] = ["codex", "claudeAgent", "cursor", "opencode", "acpRegistry"];
+
+/// An id for a new instance of `driver` that no existing instance uses: `codex-2`, `codex-3`, ...
+pub(crate) fn new_instance_id(driver: &str, existing: &[&str]) -> String {
+    (2..)
+        .map(|n| format!("{driver}-{n}"))
+        .find(|id| !existing.contains(&id.as_str()))
+        .unwrap_or_default()
+}
+
+/// The default instance of a driver has the driver's own id; only the others can be removed.
+pub(crate) fn is_removable(instance_id: &str, driver: &str) -> bool {
+    instance_id != driver
+}
+
+fn mutation(operation: &str, instance_id: &str, instance: Option<Value>) -> Value {
+    let mut body = serde_json::json!({"operation": operation, "instanceId": instance_id});
+    if let Some(instance) = instance {
+        body["instance"] = instance;
+    }
+    serde_json::json!({"patch": {}, "providerInstanceMutation": body})
+}
+
+/// Adds an instance. A blank name leaves the driver's default label.
+pub(crate) fn create_payload(instance_id: &str, driver: &str, display_name: &str) -> Value {
+    let mut instance = serde_json::json!({"driver": driver, "enabled": true});
+    let name = display_name.trim();
+    if !name.is_empty() {
+        instance["displayName"] = Value::String(name.to_owned());
+    }
+    mutation("create", instance_id, Some(instance))
+}
+
+pub(crate) fn remove_payload(instance_id: &str) -> Value {
+    mutation("remove", instance_id, None)
+}
+
+/// Renames an instance, keeping the rest as the settings hold it; a blank name clears it.
+pub(crate) fn rename_payload(settings: &Value, instance_id: &str, driver: &str, display_name: &str) -> Value {
+    let mut instance = settings
+        .get("providerInstances")
+        .and_then(|instances| instances.get(instance_id))
+        .filter(|instance| instance.is_object())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({"driver": driver}));
+    let name = display_name.trim();
+    if name.is_empty() {
+        instance.as_object_mut().map(|map| map.remove("displayName"));
+    } else {
+        instance["displayName"] = Value::String(name.to_owned());
+    }
+    mutation("upsert", instance_id, Some(instance))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +302,23 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn instance_edits_use_the_operation_tagged_mutations() {
+        let settings = serde_json::json!({"providerInstances": {"codex-2": {"driver": "codex", "enabled": false, "displayName": "Old"}}});
+        let created = create_payload("codex-2", "codex", "  Work  ");
+        assert_eq!(
+            created["providerInstanceMutation"],
+            serde_json::json!({"operation": "create", "instanceId": "codex-2", "instance": {"driver": "codex", "enabled": true, "displayName": "Work"}})
+        );
+        assert!(create_payload("a", "codex", " ")["providerInstanceMutation"]["instance"].get("displayName").is_none());
+        assert_eq!(remove_payload("codex-2")["providerInstanceMutation"], serde_json::json!({"operation": "remove", "instanceId": "codex-2"}));
+        let renamed = rename_payload(&settings, "codex-2", "codex", "New");
+        assert_eq!(renamed["providerInstanceMutation"]["instance"], serde_json::json!({"driver": "codex", "enabled": false, "displayName": "New"}));
+        let cleared = rename_payload(&settings, "codex-2", "codex", "");
+        assert!(cleared["providerInstanceMutation"]["instance"].get("displayName").is_none());
+        assert_eq!(new_instance_id("codex", &["codex", "codex-2"]), "codex-3");
+        assert!(is_removable("codex-2", "codex") && !is_removable("codex", "codex"));
     }
 }

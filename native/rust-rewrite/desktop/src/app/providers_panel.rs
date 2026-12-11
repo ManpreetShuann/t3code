@@ -1,8 +1,8 @@
 //! The Providers settings page over a live server, after `ProviderSettingsPanel.tsx`: each
 //! provider instance with its status line, version, models and an on/off switch, and a refresh
-//! that re-checks them. What the status says is `logic::provider_status`. Not ported: adding,
-//! removing or editing instances, sign-in, updates, custom models, project overrides. Nothing
-//! here has been seen on a screen.
+//! that re-checks them, plus adding, renaming and removing instances. What the status says is
+//! `logic::provider_status`. Not ported: sign-in, updates, custom models, project overrides.
+//! Nothing here has been seen on a screen.
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div,
@@ -10,11 +10,15 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use crate::live::store::{LiveStore, Status};
+use crate::{
+    composer::Composer,
+    live::store::{LiveStore, Status},
+};
 
 use super::{
     logic::provider_status::{
-        StatusKey, enable_payload, provider_summary, status_key, version_label,
+        DRIVERS, StatusKey, create_payload, enable_payload, is_removable, new_instance_id,
+        provider_summary, remove_payload, rename_payload, status_key, version_label,
     },
     theme::{METRICS, Theme, current},
     widgets,
@@ -27,6 +31,8 @@ pub(crate) struct ProvidersPanel {
     loaded: bool,
     refreshing: bool,
     error: Option<String>,
+    driver: usize,
+    name: Entity<Composer>,
     task: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -38,6 +44,7 @@ impl ProvidersPanel {
                 panel.reload(cx);
             }
         });
+        let name = cx.new(|cx| Composer::with_placeholder("Name (optional)", true, cx));
         let mut panel = Self {
             store,
             providers: Vec::new(),
@@ -45,6 +52,8 @@ impl ProvidersPanel {
             loaded: false,
             refreshing: false,
             error: None,
+            driver: 0,
+            name,
             task: None,
             _subscription: subscription,
         };
@@ -132,6 +141,46 @@ impl ProvidersPanel {
         }));
     }
 
+    fn edit(&mut self, payload: Value, clear_name: bool, cx: &mut Context<Self>) {
+        let Some(client) = self.store.read(cx).client() else {
+            return;
+        };
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let reply = client.request("server.updateSettings", payload).recv().await;
+            let _ = this.update(cx, |panel, cx| match reply {
+                Ok(_) => {
+                    if clear_name {
+                        panel.name.update(cx, |name, cx| name.set_draft("", cx));
+                    }
+                    panel.error = None;
+                    panel.reload(cx);
+                }
+                Err(error) => {
+                    panel.error = Some(error.message());
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let driver = DRIVERS[self.driver % DRIVERS.len()];
+        let existing: Vec<String> = self
+            .providers
+            .iter()
+            .filter_map(|provider| provider.get("instanceId").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
+        let id = new_instance_id(driver, &existing);
+        let name = self.name.read(cx).draft().to_owned();
+        self.edit(create_payload(&id, driver, &name), true, cx);
+    }
+
+    fn rename(&mut self, instance_id: &str, driver: &str, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).draft().to_owned();
+        self.edit(rename_payload(&self.settings, instance_id, driver, &name), true, cx);
+    }
+
     fn dot(key: StatusKey, theme: Theme) -> u32 {
         match key {
             StatusKey::Ready => theme.success,
@@ -159,6 +208,8 @@ impl ProvidersPanel {
             facts.push(format!("{models} model{}", if models == 1 { "" } else { "s" }));
         }
         let toggle_instance = instance_id.clone();
+        let (rename_id, rename_driver, remove_id) = (instance_id.clone(), driver.clone(), instance_id.clone());
+        let removable = is_removable(&instance_id, &driver);
         let control = div()
             .id(SharedString::from(format!("provider-toggle-{index}")))
             .cursor_pointer()
@@ -206,7 +257,33 @@ impl ProvidersPanel {
                             .child(detail)
                     })),
             )
-            .child(control)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("provider-rename-{index}")))
+                            .cursor_pointer()
+                            .child(widgets::button(theme, "Rename", false))
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.rename(&rename_id, &rename_driver, cx);
+                            })),
+                    )
+                    .when(removable, |actions| {
+                        actions.child(
+                            div()
+                                .id(SharedString::from(format!("provider-remove-{index}")))
+                                .cursor_pointer()
+                                .child(widgets::button(theme, "Remove", false))
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.edit(remove_payload(&remove_id), false, cx);
+                                })),
+                        )
+                    })
+                    .child(control),
+            )
             .into_any_element()
     }
 }
@@ -247,7 +324,33 @@ impl Render for ProvidersPanel {
                     .on_click(cx.listener(|panel, _, _, cx| panel.refresh(cx))),
             )
             .into_any_element();
-        let mut section = vec![header];
+        let driver = DRIVERS[self.driver % DRIVERS.len()];
+        let add_row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .id("provider-driver")
+                    .cursor_pointer()
+                    .child(widgets::select(theme, driver, 160.))
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.driver = (panel.driver + 1) % DRIVERS.len();
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1().child(self.name.clone()))
+            .child(
+                div()
+                    .id("provider-add")
+                    .cursor_pointer()
+                    .child(widgets::button(theme, "Add instance", true))
+                    .on_click(cx.listener(|panel, _, _, cx| panel.add(cx))),
+            )
+            .into_any_element();
+        let mut section = vec![header, add_row];
         section.extend(rows);
         widgets::settings_page(
             theme,

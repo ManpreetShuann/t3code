@@ -198,6 +198,21 @@ impl Access {
     }
 }
 
+/// The link a new device opens or pastes: `<origin>/pair#token=<credential>`.
+pub(crate) fn pairing_url(origin: &str, credential: &str) -> String {
+    format!("{}/pair#token={credential}", origin.trim_end_matches('/'))
+}
+
+/// The `POST /api/auth/pairing-token` body; a blank label is left off.
+pub(crate) fn create_link_body(label: &str) -> Value {
+    let label = label.trim();
+    if label.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({"label": label})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +292,12 @@ mod tests {
         ));
         assert_eq!(access.summary(), "1 client · 2 pairing links");
         assert_eq!(access.sorted_links()[0].id, "l2");
+    }
+
+    #[test]
+    fn a_new_link_is_the_pair_route_with_the_token_in_the_hash() {
+        assert_eq!(pairing_url("http://host:3773/", "abc"), "http://host:3773/pair#token=abc");
+        assert_eq!(create_link_body("  "), serde_json::json!({}));
+        assert_eq!(create_link_body(" Tablet "), serde_json::json!({"label": "Tablet"}));
     }
 }

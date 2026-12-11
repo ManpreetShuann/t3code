@@ -27,7 +27,7 @@ fn read_bytes(source: &Source) -> Result<Vec<u8>, String> {
     }
 }
 
-fn post(target: &UploadTarget, relative_url: &str, mime: &str, bytes: Vec<u8>) -> Result<(), String> {
+fn post_body(target: &UploadTarget, relative_url: &str, mime: &str, bytes: Vec<u8>) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(UPLOAD_TIMEOUT))
         .http_status_as_error(false)
@@ -42,10 +42,17 @@ fn post(target: &UploadTarget, relative_url: &str, mime: &str, bytes: Vec<u8>) -
         .map_err(|error| format!("Upload failed: {error}"))?;
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
-        Ok(())
+        response
+            .into_body()
+            .read_to_string()
+            .map_err(|error| format!("Upload failed: {error}"))
     } else {
         Err(format!("Upload rejected ({status})"))
     }
+}
+
+fn post(target: &UploadTarget, relative_url: &str, mime: &str, bytes: Vec<u8>) -> Result<(), String> {
+    post_body(target, relative_url, mime, bytes).map(|_| ())
 }
 
 /// Uploads each attachment and returns the `ChatAttachment` values for the message.
@@ -82,6 +89,19 @@ pub(crate) async fn post_json(target: &UploadTarget, path: &str, body: &Value) -
     let (target, path, body) = (target.clone(), path.to_owned(), body.to_string());
     std::thread::spawn(move || {
         let _ = sender.send_blocking(post(&target, &path, "application/json", body.into_bytes()));
+    });
+    receiver.recv().await.map_err(|_| "The request stopped.".to_owned())?
+}
+
+/// Like [`post_json`], returning the JSON the route answers with.
+pub(crate) async fn post_json_reply(target: &UploadTarget, path: &str, body: &Value) -> Result<Value, String> {
+    let (sender, receiver) = async_channel::bounded(1);
+    let (target, path, body) = (target.clone(), path.to_owned(), body.to_string());
+    std::thread::spawn(move || {
+        let reply = post_body(&target, &path, "application/json", body.into_bytes());
+        let _ = sender.send_blocking(reply.and_then(|text| {
+            serde_json::from_str(&text).map_err(|error| format!("The server's reply was not JSON: {error}"))
+        }));
     });
     receiver.recv().await.map_err(|_| "The request stopped.".to_owned())?
 }
