@@ -490,6 +490,39 @@ impl RealAuth {
         Ok(revoked.len())
     }
 
+    /// `approveConnectDevice`.
+    pub(super) fn approve_connect_device(
+        &self,
+        principal: &Principal,
+        pairing_link_id: &str,
+    ) -> Result<bool, Failure> {
+        if !principal.holds("access:write") {
+            return Err(Failure::ScopeRequired("access:write"));
+        }
+        Ok(pairing::approve_connect_request(
+            self.db().connection(),
+            pairing_link_id,
+            now_ms(),
+        )?)
+    }
+
+    /// `revokeConnectDevice`: stops trusting the key and ends the sessions it holds.
+    pub(super) fn revoke_connect_device(
+        &self,
+        principal: &Principal,
+        proof_key_thumbprint: &str,
+    ) -> Result<bool, Failure> {
+        if !principal.holds("access:write") {
+            return Err(Failure::ScopeRequired("access:write"));
+        }
+        let now = now_ms();
+        let db = self.db();
+        let removed = pairing::revoke_connect_device(db.connection(), proof_key_thumbprint, now)?;
+        let revoked_sessions =
+            sessions::revoke_by_proof_key(db.connection(), proof_key_thumbprint, now)?;
+        Ok(removed || revoked_sessions > 0)
+    }
+
     /// `markConnected`: the first open socket stamps `last_connected_at`.
     pub(super) fn mark_connected(&self, session_id: &str) {
         if self.connected.open(session_id) {

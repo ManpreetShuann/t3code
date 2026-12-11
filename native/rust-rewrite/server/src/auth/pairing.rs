@@ -298,3 +298,50 @@ pub(super) fn revoke(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<
         params![id, iso(now)],
     )? > 0)
 }
+
+/// `PairingGrantStore.approveConnectRequest`: trusts the proof key of an
+/// unspent link that was waiting for approval. A link that is spent, expired,
+/// revoked, unbound or never needed approval answers `false`.
+pub(super) fn approve_connect_request(
+    conn: &Connection,
+    pairing_link_id: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let waiting: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT proof_key_thumbprint, requested_client_json FROM auth_pairing_links \
+             WHERE id = ?1 AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > ?2 \
+               AND requires_connect_approval = 1 AND proof_key_thumbprint IS NOT NULL",
+            params![pairing_link_id, iso(now)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((proof_key_thumbprint, client)) = waiting else {
+        return Ok(false);
+    };
+    conn.execute(
+        "INSERT INTO auth_connect_devices (proof_key_thumbprint, client_json, approved_at) \
+         VALUES (?1, ?2, ?3) ON CONFLICT (proof_key_thumbprint) DO UPDATE \
+         SET client_json = COALESCE(excluded.client_json, auth_connect_devices.client_json)",
+        params![proof_key_thumbprint, client, iso(now)],
+    )?;
+    Ok(true)
+}
+
+/// `PairingGrantStore.revokeConnectDevice`: the device's unspent credentials
+/// die with its trust, or exchanging one would trust the key again.
+pub(super) fn revoke_connect_device(
+    conn: &Connection,
+    proof_key_thumbprint: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    conn.execute(
+        "UPDATE auth_pairing_links SET revoked_at = ?2 WHERE revoked_at IS NULL \
+           AND consumed_at IS NULL AND proof_key_thumbprint = ?1",
+        params![proof_key_thumbprint, iso(now)],
+    )?;
+    Ok(conn.execute(
+        "DELETE FROM auth_connect_devices WHERE proof_key_thumbprint = ?1",
+        params![proof_key_thumbprint],
+    )? > 0)
+}

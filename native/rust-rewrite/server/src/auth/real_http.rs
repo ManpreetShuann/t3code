@@ -55,9 +55,17 @@ pub(super) fn routes() -> Router<BrowserAuth> {
             "/api/auth/clients/revoke-others",
             post(revoke_other_clients),
         )
+        .route(
+            "/api/auth/connect-devices/approve",
+            post(approve_connect_device),
+        )
+        .route(
+            "/api/auth/connect-devices/revoke",
+            post(revoke_connect_device),
+        )
 }
 
-fn trace_id() -> String {
+pub(super) fn trace_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
@@ -72,7 +80,7 @@ fn credential_headers<T: IntoResponse>(body: T) -> Response {
         .into_response()
 }
 
-fn tagged(status: StatusCode, tag: &str, code: &str, extra: Value) -> Response {
+pub(super) fn tagged(status: StatusCode, tag: &str, code: &str, extra: Value) -> Response {
     let mut body = json!({"_tag": tag, "code": code, "traceId": trace_id()});
     if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
         body.extend(extra.clone());
@@ -159,7 +167,7 @@ pub(super) fn failure_response(failure: Failure, internal_reason: &str) -> Respo
 }
 
 /// A payload that does not decode: the original answers `HttpApiDecodeError`.
-fn decode_error() -> Response {
+pub(super) fn decode_error() -> Response {
     super::no_store((
         StatusCode::BAD_REQUEST,
         Json(json!({
@@ -191,7 +199,10 @@ pub(super) fn descriptor(real: &RealAuth) -> AuthDescriptor {
 }
 
 /// Who a request is, or the response to refuse it with.
-fn local(auth: &BrowserAuth, headers: &HeaderMap) -> Result<std::sync::Arc<RealAuth>, Response> {
+pub(super) fn local(
+    auth: &BrowserAuth,
+    headers: &HeaderMap,
+) -> Result<std::sync::Arc<RealAuth>, Response> {
     if !auth.local_request(headers) {
         return Err(super::no_store(StatusCode::FORBIDDEN));
     }
@@ -200,7 +211,7 @@ fn local(auth: &BrowserAuth, headers: &HeaderMap) -> Result<std::sync::Arc<RealA
         .ok_or_else(|| super::no_store(StatusCode::SERVICE_UNAVAILABLE))
 }
 
-fn authenticated(
+pub(super) fn authenticated(
     real: &RealAuth,
     headers: &HeaderMap,
     internal_reason: &str,
@@ -209,7 +220,7 @@ fn authenticated(
         .map_err(|failure| failure_response(failure, internal_reason))
 }
 
-fn parse_json(body: &Bytes) -> Result<Value, Response> {
+pub(super) fn parse_json(body: &Bytes) -> Result<Value, Response> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(json!({}));
     }
@@ -217,7 +228,7 @@ fn parse_json(body: &Bytes) -> Result<Value, Response> {
 }
 
 /// A string field the original declares as `TrimmedNonEmptyString`.
-fn trimmed(value: &Value) -> Option<&str> {
+pub(super) fn trimmed(value: &Value) -> Option<&str> {
     value
         .as_str()
         .map(str::trim)
@@ -573,6 +584,58 @@ async fn revoke_client(
     match real.revoke_client(&principal, &target) {
         Ok(revoked) => super::no_store(Json(json!({"revoked": revoked}))),
         Err(failure) => failure_response(failure, "client_session_revoke_failed"),
+    }
+}
+
+async fn approve_connect_device(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let real = match local(&auth, &headers) {
+        Ok(real) => real,
+        Err(response) => return response,
+    };
+    let principal = match authenticated(&real, &headers, "internal_error") {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    let Some(id) = parse_json(&body).ok().and_then(|body| {
+        body.get("pairingLinkId")
+            .and_then(trimmed)
+            .map(str::to_owned)
+    }) else {
+        return decode_error();
+    };
+    match real.approve_connect_device(&principal, &id) {
+        Ok(approved) => super::no_store(Json(json!({"approved": approved}))),
+        Err(failure) => failure_response(failure, "connect_device_approve_failed"),
+    }
+}
+
+async fn revoke_connect_device(
+    State(auth): State<BrowserAuth>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let real = match local(&auth, &headers) {
+        Ok(real) => real,
+        Err(response) => return response,
+    };
+    let principal = match authenticated(&real, &headers, "internal_error") {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    let Some(thumbprint) = parse_json(&body).ok().and_then(|body| {
+        body.get("proofKeyThumbprint")
+            .and_then(trimmed)
+            .map(str::to_owned)
+    }) else {
+        return decode_error();
+    };
+    match real.revoke_connect_device(&principal, &thumbprint) {
+        Ok(revoked) => super::no_store(Json(json!({"revoked": revoked}))),
+        Err(failure) => failure_response(failure, "connect_device_revoke_failed"),
     }
 }
 

@@ -43,8 +43,18 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         )
 }
 
-/// Local-owner cookie sessions only, as the other workspace-lane routes.
+/// With the persisted authority, a cookie or bearer session as
+/// `EnvironmentAuthenticatedAuth` takes it; otherwise local-owner cookie
+/// sessions only, as the other workspace-lane routes.
 fn authorize(auth: &BrowserAuth, headers: &HeaderMap) -> Result<ServiceContext, Response> {
+    if auth.real.is_some() {
+        let lane = auth
+            .workspace_services
+            .as_ref()
+            .ok_or_else(|| no_store(StatusCode::NOT_FOUND))?;
+        let caller = super::real_routes::caller(auth, headers)?;
+        return Ok(lane.context(&caller.principal.scopes));
+    }
     if !auth.local_request(headers)
         || match unique_header(headers, header::ORIGIN) {
             Some(Some(origin)) => origin != auth.shared.origin,

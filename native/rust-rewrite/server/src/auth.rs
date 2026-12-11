@@ -17,6 +17,7 @@ mod original_projects;
 mod pairing;
 mod real;
 mod real_http;
+mod real_routes;
 #[cfg(all(test, target_os = "linux"))]
 mod persisted_project_navigation_fixture;
 #[cfg(unix)]
@@ -1959,6 +1960,11 @@ pub fn routes(state: BrowserAuth) -> Router {
             .merge(voice_credential_status_http::routes(cfg!(unix)))
             .merge(voice_cloud_http::routes())
             .merge(original_projects::workspace_snapshot_routes())
+    } else {
+        router
+    };
+    let router = if state.real.is_some() && state.workspace_services.is_some() {
+        router.merge(real_routes::routes())
     } else {
         router
     };
