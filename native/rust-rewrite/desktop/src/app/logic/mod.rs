@@ -32,4 +32,5 @@ pub(crate) mod trace_diagnostics;
 pub(crate) mod tools;
 pub(crate) mod voice_input;
 pub(crate) mod window_state;
+pub(crate) mod work_detail;
 pub(crate) mod work_lists;

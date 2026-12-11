@@ -4,9 +4,13 @@
 //!
 //! Each route reads through the server's real methods (`issues.list`,
 //! `pullRequests.list`, `workflows.subscribe`, `server.getUsageSummary`) and
-//! shows the rows the originals' lists lead with. Gaps: no filters beyond the
-//! state, no detail views, no create or review actions, no charts or limits
-//! tab on Usage, and listings stop at one page of 50.
+//! shows the rows the originals' lists lead with. Issues and pull requests
+//! open a detail view (`work/detail.rs`) with comments, issue state changes,
+//! pull request actions and reviews. Gaps: no filters beyond the state, no
+//! create actions, no charts or limits tab on Usage, and listings stop at one
+//! page of 50.
+
+mod detail;
 
 use gpui::{
     AnyElement, Context, IntoElement, Render, SharedString, Task, Window, div, prelude::*, px, rgba,
@@ -44,6 +48,8 @@ pub(crate) struct View {
     rows: Load<Vec<Row>>,
     usage: Load<UsageTotals>,
     fetch: Option<Task<()>>,
+    open: Option<detail::Open>,
+    jobs: Vec<Task<()>>,
 }
 
 impl Screen for View {
@@ -59,6 +65,8 @@ impl Screen for View {
             rows: Load::Idle,
             usage: Load::Idle,
             fetch: None,
+            open: None,
+            jobs: Vec::new(),
         };
         view.refresh(cx);
         view
@@ -69,6 +77,7 @@ impl View {
     fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
         self.route = route;
         self.state = "open";
+        self.open = None;
         self.refresh(cx);
     }
 
@@ -211,6 +220,7 @@ impl View {
             Load::Ready(rows) => {
                 let items = rows.iter().cloned().map(|row| {
                     let url = row.url.clone();
+                    let opened = row.clone();
                     let control = div().flex().items_center().gap_2().children(row.badge.clone().map(|badge| {
                         div()
                             .px_2()
@@ -224,7 +234,11 @@ impl View {
                     div()
                         .id(SharedString::from(format!("work-row-{}", row.id)))
                         .when(url.is_some(), |element| element.cursor_pointer())
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let route = view.route;
+                            if view.open_detail(route, &opened, cx) {
+                                return;
+                            }
                             if let Some(url) = &url {
                                 cx.open_url(url);
                             }
@@ -294,7 +308,13 @@ fn text(theme: Theme, message: &str) -> AnyElement {
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
-        let body = if self.route == "usage" { self.usage_page(theme) } else { self.list(theme, cx) };
+        let body = if self.open.is_some() {
+            self.detail_page(theme, cx)
+        } else if self.route == "usage" {
+            self.usage_page(theme)
+        } else {
+            self.list(theme, cx)
+        };
         let title = NAV.iter().find(|(route, _)| *route == self.route).map_or("", |(_, title)| *title);
         let nav = NAV.iter().map(|(route, title)| {
             let route: &'static str = route;
@@ -312,7 +332,7 @@ impl Render for View {
                 .on_click(cx.listener(move |view, _, _, cx| view.go(route, cx)))
                 .child(*title)
         }).collect::<Vec<_>>();
-        let chips = self.chips(theme, cx);
+        let chips = if self.open.is_some() { div().into_any_element() } else { self.chips(theme, cx) };
         div()
             .flex()
             .flex_1()

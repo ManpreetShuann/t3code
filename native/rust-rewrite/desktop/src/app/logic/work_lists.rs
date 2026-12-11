@@ -17,6 +17,8 @@ pub(crate) struct Row {
     pub(crate) meta: String,
     pub(crate) badge: Option<String>,
     pub(crate) url: Option<String>,
+    /// The wire entry the row came from, which a detail view builds its ref from.
+    pub(crate) raw: Value,
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -78,6 +80,7 @@ pub(crate) fn parse_issues(reply: &Value, now_ms: i64) -> Vec<Row> {
                 ]),
                 badge: issue.get("state").and_then(|state| text(state, "name")).map(str::to_owned),
                 url: text(issue, "url").map(str::to_owned),
+                raw: issue.clone(),
             })
         })
         .collect()
@@ -131,6 +134,7 @@ pub(crate) fn parse_pull_requests(reply: &Value, now_ms: i64) -> Vec<Row> {
                 ]),
                 badge: Some(badge),
                 url: text(pull, "url").map(str::to_owned),
+                raw: pull.clone(),
             })
         })
         .collect()
@@ -155,6 +159,7 @@ pub(crate) fn parse_workflow_runs(update: &Value, now_ms: i64) -> Option<Vec<Row
                     ]),
                     badge: Some(status[..1].to_uppercase() + &status[1..]),
                     url: run.get("subject").and_then(|subject| text(subject, "url")).map(str::to_owned),
+                    raw: Value::Null,
                 })
             })
             .collect(),
