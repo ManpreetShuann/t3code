@@ -15,6 +15,8 @@ pub mod peer_links;
 pub mod preview;
 pub mod provider_instances;
 pub mod provider_management;
+pub mod provider_refresh;
+pub mod provider_snapshots;
 pub mod pull_request_keys;
 pub mod pull_request_poller;
 pub mod pull_requests;
@@ -196,6 +198,9 @@ pub async fn route(
         return Some(reply);
     }
     if let Some(reply) = provider_management::dispatch(ctx, tag, payload).await {
+        return Some(reply);
+    }
+    if let Some(reply) = provider_refresh::dispatch(ctx, tag, payload).await {
         return Some(reply);
     }
     if let Some(reply) = orchestration::dispatch(ctx, tag, payload).await {

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use super::instance_mutation::{self, Mutation};
 use super::{json_schema, patch, store};
 use store::SettingsError;
 
@@ -36,7 +37,7 @@ const TRIMMED_KEYS: [&str; 6] = [
 
 pub struct Request {
     pub patch: Map<String, Value>,
-    pub has_mutation: bool,
+    pub mutation: Option<Mutation>,
 }
 
 fn values(value: Option<&Value>) -> impl Iterator<Item = &Value> {
@@ -97,7 +98,7 @@ pub fn required_scopes(patch: &Map<String, Value>) -> Vec<&'static str> {
 /// `providers:manage`, alone when the patch is empty.
 pub fn required_scopes_for_request(request: &Request) -> Vec<&'static str> {
     let mut scopes = required_scopes(&request.patch);
-    if request.has_mutation {
+    if request.mutation.is_some() {
         if request.patch.is_empty() {
             scopes = vec![PROVIDERS_MANAGE];
         } else if !scopes.contains(&PROVIDERS_MANAGE) {
@@ -173,17 +174,8 @@ pub fn decode(payload: &Value) -> Result<Request, String> {
     let Value::Object(patch) = json_schema::project(store::patch_schema(), &raw) else {
         return Err("patch: expected an object".into());
     };
-    let has_mutation = match payload.get("providerInstanceMutation") {
-        None => false,
-        Some(Value::Object(mutation)) if mutation.get("type").is_some_and(Value::is_string) => true,
-        Some(_) => {
-            return Err("providerInstanceMutation: expected a provider instance mutation".into());
-        }
-    };
-    Ok(Request {
-        patch,
-        has_mutation,
-    })
+    let mutation = instance_mutation::decode(payload)?;
+    Ok(Request { patch, mutation })
 }
 
 fn unsupported(what: &str) -> SettingsError {
@@ -198,9 +190,6 @@ pub async fn update(
     state_dir: &Path,
     request: &Request,
 ) -> Result<Map<String, Value>, SettingsError> {
-    if request.has_mutation {
-        return Err(unsupported("providerInstanceMutation"));
-    }
     if let Some(key) = patch::UNSUPPORTED_KEYS
         .iter()
         .find(|key| request.patch.contains_key(**key))
@@ -222,7 +211,13 @@ pub async fn update(
         ));
     }
     let current = loaded.settings;
-    let applied = patch::apply(&current, &request.patch, store::project_override_keys());
+    if let Some(mutation) = &request.mutation {
+        instance_mutation::ensure_allowed(&current, mutation)?;
+    }
+    let mut applied = patch::apply(&current, &request.patch, store::project_override_keys());
+    if let Some(mutation) = &request.mutation {
+        instance_mutation::apply(&mut applied, mutation);
+    }
     let next = normalize(applied)?;
     let next = normalize(store::persist_voice_secrets(state_dir, &current, next)?)?;
     store::write_file(state_dir, &next)?;
@@ -275,7 +270,7 @@ mod tests {
         );
         let request = Request {
             patch: Map::new(),
-            has_mutation: true,
+            mutation: Some(Mutation::Remove { id: "x".into() }),
         };
         assert_eq!(
             required_scopes_for_request(&request),

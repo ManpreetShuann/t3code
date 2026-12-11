@@ -8,6 +8,7 @@
 
 mod background;
 mod host;
+mod instance_mutation;
 mod json_schema;
 mod keybindings;
 pub(crate) use keybindings::{
@@ -48,7 +49,7 @@ pub(crate) async fn set_cloud_speech_credential(
         state_dir,
         &update::Request {
             patch,
-            has_mutation: false,
+            mutation: None,
         },
     )
     .await

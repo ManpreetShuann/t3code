@@ -8,6 +8,7 @@
 //! checked before its payload is decoded, except `assets.createUrl`, whose
 //! scope the resource tag decides.
 
+pub mod access;
 pub mod activity;
 pub mod assets;
 pub mod attachments;

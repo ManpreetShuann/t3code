@@ -1,0 +1,297 @@
+[
+  {
+    "payload": {
+      "clientSessions": [
+        {
+          "client": {
+            "deviceType": "unknown",
+            "ipAddress": "127.0.0.1"
+          },
+          "connected": true,
+          "current": true,
+          "expiresAt": "2027-01-10T13:43:32.000Z",
+          "issuedAt": "2026-12-11T13:43:32.000Z",
+          "lastConnectedAt": "2026-12-11T13:43:32.014Z",
+          "method": "browser-session-cookie",
+          "permissions": [
+            "orchestration:read",
+            "orchestration:operate",
+            "settings:write",
+            "providers:manage",
+            "environment:maintain",
+            "preview:operate",
+            "diagnostics:read",
+            "terminal:read",
+            "terminal:operate",
+            "source-control:write",
+            "filesystem:read",
+            "filesystem:write",
+            "relay:read",
+            "access:read",
+            "access:write",
+            "relay:write",
+            "relay:configure"
+          ],
+          "scopes": [
+            "orchestration:read",
+            "orchestration:operate",
+            "terminal:operate",
+            "relay:read",
+            "access:read",
+            "access:write",
+            "relay:write"
+          ],
+          "sessionId": "87d07a4e-6c1a-4df8-b300-45f033b79e53",
+          "subject": "administrative-bootstrap"
+        }
+      ],
+      "connectDevices": [],
+      "pairingLinks": []
+    },
+    "revision": 1,
+    "type": "snapshot",
+    "version": 1
+  },
+  {
+    "payload": {
+      "createdAt": "2026-12-11T13:43:32.019Z",
+      "expiresAt": "2026-12-11T13:48:32.019Z",
+      "id": "43ce78e8-f22c-4bf1-b4a8-43131e36eb71",
+      "label": "Tablet",
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "source-control:write",
+        "filesystem:read",
+        "filesystem:write",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "subject": "one-time-token"
+    },
+    "revision": 2,
+    "type": "pairingLinkUpserted",
+    "version": 1
+  },
+  {
+    "payload": {
+      "id": "43ce78e8-f22c-4bf1-b4a8-43131e36eb71"
+    },
+    "revision": 3,
+    "type": "pairingLinkRemoved",
+    "version": 1
+  },
+  {
+    "payload": {
+      "client": {
+        "deviceType": "unknown",
+        "ipAddress": "127.0.0.1",
+        "label": "Tablet"
+      },
+      "connected": false,
+      "current": false,
+      "expiresAt": "2027-01-10T13:43:32.023Z",
+      "issuedAt": "2026-12-11T13:43:32.023Z",
+      "lastConnectedAt": null,
+      "method": "bearer-access-token",
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "source-control:write",
+        "filesystem:read",
+        "filesystem:write",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "sessionId": "34755ea6-a4b5-42ca-a2cb-016b85a6e351",
+      "subject": "one-time-token"
+    },
+    "revision": 4,
+    "type": "clientUpserted",
+    "version": 1
+  },
+  {
+    "payload": {
+      "client": {
+        "deviceType": "unknown",
+        "ipAddress": "127.0.0.1",
+        "label": "Tablet"
+      },
+      "connected": true,
+      "current": false,
+      "expiresAt": "2027-01-10T13:43:32.023Z",
+      "issuedAt": "2026-12-11T13:43:32.023Z",
+      "lastConnectedAt": "2026-12-11T13:43:32.031Z",
+      "method": "bearer-access-token",
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "source-control:write",
+        "filesystem:read",
+        "filesystem:write",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "sessionId": "34755ea6-a4b5-42ca-a2cb-016b85a6e351",
+      "subject": "one-time-token"
+    },
+    "revision": 5,
+    "type": "clientUpserted",
+    "version": 1
+  },
+  {
+    "payload": {
+      "client": {
+        "deviceType": "unknown",
+        "ipAddress": "127.0.0.1",
+        "label": "Tablet"
+      },
+      "connected": false,
+      "current": false,
+      "expiresAt": "2027-01-10T13:43:32.023Z",
+      "issuedAt": "2026-12-11T13:43:32.023Z",
+      "lastConnectedAt": "2026-12-11T13:43:32.032Z",
+      "method": "bearer-access-token",
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "source-control:write",
+        "filesystem:read",
+        "filesystem:write",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "sessionId": "34755ea6-a4b5-42ca-a2cb-016b85a6e351",
+      "subject": "one-time-token"
+    },
+    "revision": 6,
+    "type": "clientUpserted",
+    "version": 1
+  },
+  {
+    "payload": {
+      "sessionId": "34755ea6-a4b5-42ca-a2cb-016b85a6e351"
+    },
+    "revision": 7,
+    "type": "clientRemoved",
+    "version": 1
+  },
+  {
+    "payload": {
+      "createdAt": "2026-12-11T13:43:32.039Z",
+      "expiresAt": "2026-12-11T13:48:32.039Z",
+      "id": "aa21594f-8e58-4c0d-a634-b02e8b470adb",
+      "permissions": [
+        "orchestration:read",
+        "orchestration:operate",
+        "settings:write",
+        "providers:manage",
+        "environment:maintain",
+        "preview:operate",
+        "diagnostics:read",
+        "terminal:read",
+        "terminal:operate",
+        "source-control:write",
+        "filesystem:read",
+        "filesystem:write",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "scopes": [
+        "orchestration:read",
+        "orchestration:operate",
+        "terminal:operate",
+        "relay:read",
+        "access:read",
+        "access:write",
+        "relay:write"
+      ],
+      "subject": "one-time-token"
+    },
+    "revision": 8,
+    "type": "pairingLinkUpserted",
+    "version": 1
+  },
+  {
+    "payload": {
+      "id": "aa21594f-8e58-4c0d-a634-b02e8b470adb"
+    },
+    "revision": 9,
+    "type": "pairingLinkRemoved",
+    "version": 1
+  }
+]

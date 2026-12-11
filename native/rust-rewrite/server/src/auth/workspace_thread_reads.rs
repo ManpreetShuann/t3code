@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{FromRequestParts, Path, Request, State},
+    extract::{FromRequestParts, Path, Query, Request, State},
     http::{HeaderMap, HeaderName, Method, StatusCode, header},
     response::Response,
     routing::get,
@@ -14,6 +14,7 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
+use super::thread_fixture::{HistoryError, HistoryQuery, history_page};
 use super::{BrowserAuth, authenticated_session, denied, no_store, unique_header};
 use crate::services::orchestration::workspace_thread_reads::{
     WorkspaceThreadReadError, WorkspaceThreadView, read_workspace_thread,
@@ -32,6 +33,10 @@ pub(super) fn routes() -> Router<BrowserAuth> {
         .route(
             "/api/orchestration/threads/{threadId}/transcript",
             get(transcript),
+        )
+        .route(
+            "/api/orchestration/threads/{threadId}/history",
+            get(history),
         )
 }
 
@@ -78,14 +83,24 @@ fn authorize(auth: &BrowserAuth, headers: &HeaderMap) -> Result<Owner, Box<Respo
 }
 
 async fn detail(State(auth): State<BrowserAuth>, request: Request) -> Response {
-    read(auth, request, WorkspaceThreadView::Detail).await
+    read(auth, request, WorkspaceThreadView::Detail, false).await
 }
 
 async fn transcript(State(auth): State<BrowserAuth>, request: Request) -> Response {
-    read(auth, request, WorkspaceThreadView::Transcript).await
+    read(auth, request, WorkspaceThreadView::Transcript, false).await
 }
 
-async fn read(auth: BrowserAuth, request: Request, view: WorkspaceThreadView) -> Response {
+/// `threadHistoryPage`: a page of the thread's conversation before the cursor.
+async fn history(State(auth): State<BrowserAuth>, request: Request) -> Response {
+    read(auth, request, WorkspaceThreadView::Detail, true).await
+}
+
+async fn read(
+    auth: BrowserAuth,
+    request: Request,
+    view: WorkspaceThreadView,
+    paged: bool,
+) -> Response {
     let Some(lane) = auth.workspace_services.as_ref() else {
         return no_store(StatusCode::NOT_FOUND);
     };
@@ -109,7 +124,15 @@ async fn read(auth: BrowserAuth, request: Request, view: WorkspaceThreadView) ->
             })),
         ));
     }
-    if request.uri().query().is_some() {
+    let page_query = if paged {
+        match Query::<HistoryQuery>::try_from_uri(request.uri()) {
+            Ok(Query(query)) => Some(query),
+            Err(_) => return invalid_cursor(),
+        }
+    } else {
+        None
+    };
+    if !paged && request.uri().query().is_some() {
         return no_store(StatusCode::BAD_REQUEST);
     }
     if request.uri().path().len() > MAX_PATH_BYTES {
@@ -141,10 +164,24 @@ async fn read(auth: BrowserAuth, request: Request, view: WorkspaceThreadView) ->
     if !matches!(authorize(&auth, &parts.headers), Ok(current) if current == before) {
         return denied();
     }
+    let result = match (result, page_query) {
+        (Ok(detail), Some(query)) => history_page_of(&id, &detail, &query),
+        (result, _) => result.map_err(HistoryOutcome::Read),
+    };
     match result {
         Ok(value) => no_store(Json(value)),
-        Err(WorkspaceThreadReadError::MissingThread) => missing(),
-        Err(WorkspaceThreadReadError::TranscriptTooLarge) => no_store((
+        Err(HistoryOutcome::InvalidCursor) => invalid_cursor(),
+        Err(HistoryOutcome::Failed) => no_store((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "_tag":"EnvironmentInternalError",
+                "code":"internal_error",
+                "reason":"orchestration_thread_history_failed",
+                "traceId":Uuid::new_v4().to_string(),
+            })),
+        )),
+        Err(HistoryOutcome::Read(WorkspaceThreadReadError::MissingThread)) => missing(),
+        Err(HistoryOutcome::Read(WorkspaceThreadReadError::TranscriptTooLarge)) => no_store((
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "_tag":"EnvironmentRequestInvalidError",
@@ -153,8 +190,46 @@ async fn read(auth: BrowserAuth, request: Request, view: WorkspaceThreadView) ->
                 "traceId":Uuid::new_v4().to_string(),
             })),
         )),
-        Err(WorkspaceThreadReadError::Storage) => storage(),
+        Err(HistoryOutcome::Read(WorkspaceThreadReadError::Storage)) => storage(),
     }
+}
+
+enum HistoryOutcome {
+    Read(WorkspaceThreadReadError),
+    InvalidCursor,
+    Failed,
+}
+
+fn history_page_of(
+    id: &str,
+    detail: &serde_json::Value,
+    query: &HistoryQuery,
+) -> Result<serde_json::Value, HistoryOutcome> {
+    let items = detail["projection"]["turnItems"]
+        .as_array()
+        .ok_or(HistoryOutcome::Failed)?;
+    let sequence = detail["snapshotSequence"]
+        .as_u64()
+        .ok_or(HistoryOutcome::Failed)?;
+    history_page(id, items, sequence, query).map_err(|error| match error {
+        HistoryError::InvalidCursor => HistoryOutcome::InvalidCursor,
+        HistoryError::MissingThread => {
+            HistoryOutcome::Read(WorkspaceThreadReadError::MissingThread)
+        }
+        HistoryError::Storage => HistoryOutcome::Failed,
+    })
+}
+
+fn invalid_cursor() -> Response {
+    no_store((
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "_tag":"EnvironmentRequestInvalidError",
+            "code":"invalid_request",
+            "reason":"invalid_history_cursor",
+            "traceId":Uuid::new_v4().to_string(),
+        })),
+    ))
 }
 
 fn allowed_id(id: &str) -> bool {
@@ -416,7 +491,7 @@ mod tests {
             store
                 .connection()
                 .execute(
-                    "INSERT INTO projection_projects
+                    "INSERT OR IGNORE INTO projection_projects
                  (project_id,title,workspace_root,scripts_json,created_at,updated_at)
                  VALUES(?1,'Fixture project',?2,'[]',?3,?3)",
                     params![project, workspace.to_str().unwrap(), DATE],
@@ -530,6 +605,63 @@ mod tests {
             transcript["items"]
         );
         assert_eq!(transcript["items"].as_array().unwrap().len(), 2);
+        {
+            use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+            let items = detail["projection"]["turnItems"].as_array().unwrap();
+            let cursor = |index: usize| {
+                URL_SAFE_NO_PAD.encode(
+                    json!({"v":1,"seq":items.len(),"st":LOCAL,"si":items[index]["id"],"p":index})
+                        .to_string(),
+                )
+            };
+            let page = value(
+                get(
+                    &router,
+                    &format!("{PREFIX}/{LOCAL}/history?cursor={}", cursor(1)),
+                    &headers,
+                )
+                .await,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(page["snapshotSequence"], expected_sequence);
+            assert_eq!(page["hasMoreHistory"], false);
+            assert_eq!(page["nextCursor"], serde_json::Value::Null);
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(page["items"][0]["position"], 0);
+            assert_eq!(page["items"][0]["sourceThreadId"], LOCAL);
+            assert_eq!(page["items"][0]["item"]["id"], items[0]["id"]);
+            let invalid = value(
+                get(
+                    &router,
+                    &format!("{PREFIX}/{LOCAL}/history?cursor=%25"),
+                    &headers,
+                )
+                .await,
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+            assert_eq!(invalid["reason"], "invalid_history_cursor");
+            let no_cursor = value(
+                get(&router, &format!("{PREFIX}/{LOCAL}/history"), &headers).await,
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+            assert_eq!(no_cursor["reason"], "invalid_history_cursor");
+            assert_eq!(
+                value(
+                    get(
+                        &router,
+                        &format!("{PREFIX}/{FOREIGN}/history?cursor={}", cursor(1)),
+                        &headers,
+                    )
+                    .await,
+                    StatusCode::NOT_FOUND,
+                )
+                .await["reason"],
+                "thread_not_found",
+            );
+        }
         assert_eq!(transcript["items"][0]["item"]["text"], PROMPT);
         assert_eq!(
             transcript["items"][0]["item"]["id"],
@@ -556,7 +688,7 @@ mod tests {
             workspace::dispatch(
                 &ctx,
                 "projects.mutate",
-                &json!({"type":"project.delete","commandId":"delete-route-test","projectId":PROJECT}),
+                &json!({"type":"project.delete","commandId":"delete-route-test","projectId":PROJECT,"force":true}),
             )
             .await,
             Some(Dispatch::Success(_)),

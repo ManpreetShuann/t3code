@@ -288,6 +288,59 @@ pub(super) fn consume(
     }
 }
 
+/// An unspent link as `subscribeAuthAccess` lists it (`toPairingLink`).
+pub(super) struct ActiveLink {
+    pub id: String,
+    pub scopes: Vec<&'static str>,
+    pub subject: String,
+    pub label: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// `PairingGrantStore.listActive` as `EnvironmentAuth.listPairingLinks` filters it:
+/// unspent and unexpired, newest first, without the startup credential and the
+/// MCP approval codes. A link that waits for a T3 Connect device is not served
+/// by this module, so it is left out.
+pub(super) fn list_active(conn: &Connection, now: i64) -> rusqlite::Result<Vec<ActiveLink>> {
+    let mut statement = conn.prepare(
+        "SELECT id, scopes, subject, label, created_at, expires_at FROM auth_pairing_links \
+         WHERE revoked_at IS NULL AND consumed_at IS NULL AND expires_at > ?1 \
+           AND requires_connect_approval = 0 AND subject != ?2 AND subject NOT LIKE ?3 \
+         ORDER BY created_at DESC, id DESC",
+    )?;
+    let rows = statement.query_map(
+        params![
+            iso(now),
+            SUBJECT_ADMINISTRATIVE_BOOTSTRAP,
+            format!("{MCP_APPROVAL_SUBJECT_PREFIX}%"),
+        ],
+        |row| {
+            let scopes: String = row.get(1)?;
+            let (id, subject, label, created_at, expires_at) = (
+                row.get(0)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            );
+            Ok(decode_link_scopes(&scopes).map(|scopes| ActiveLink {
+                id,
+                scopes,
+                subject,
+                label,
+                created_at,
+                expires_at,
+            }))
+        },
+    )?;
+    Ok(rows
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
 /// `AuthPairingLinkRepository.revoke`.
 pub(super) fn revoke(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
     Ok(conn.execute(

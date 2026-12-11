@@ -49,6 +49,7 @@ pub struct SettingsError {
     pub cause: Option<String>,
     /// Normalizing reports `<memory>` as its path, as the original does.
     pub in_memory: bool,
+    pub provider_instance_id: Option<String>,
 }
 
 impl SettingsError {
@@ -57,6 +58,7 @@ impl SettingsError {
             operation,
             cause: Some(cause.into()),
             in_memory: false,
+            provider_instance_id: None,
         }
     }
 
@@ -66,6 +68,9 @@ impl SettingsError {
             "settingsPath": if self.in_memory { "<memory>".into() } else { settings_path.to_string_lossy() },
             "operation": self.operation,
         });
+        if let Some(id) = &self.provider_instance_id {
+            error["providerInstanceId"] = json!(id);
+        }
         if let Some(cause) = &self.cause {
             error["cause"] = json!({"name": "Error", "message": cause});
         }

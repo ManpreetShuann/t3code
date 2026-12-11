@@ -585,8 +585,8 @@ impl Cursor {
         Ok(cursor)
     }
 
-    fn end(&self, items: &[Value]) -> usize {
-        if self.st == THREAD {
+    fn end(&self, thread_id: &str, items: &[Value]) -> usize {
+        if self.st == thread_id {
             if let Some(pos) = items.iter().position(|item| item["id"] == self.si) {
                 return pos + usize::from(self.inclusive == Some(true));
             }
@@ -616,14 +616,18 @@ impl Cursor {
 }
 
 fn page_cursor(launch: &LaunchThread, start: usize) -> Option<String> {
+    page_cursor_for(THREAD, &launch.turn_items, start)
+}
+
+fn page_cursor_for(thread_id: &str, items: &[Value], start: usize) -> Option<String> {
     if start == 0 {
         return None;
     }
-    let oldest = &launch.turn_items[start];
+    let oldest = &items[start];
     let cursor = Cursor {
         v: 1,
-        seq: launch.turn_items.len() as u64,
-        st: THREAD.into(),
+        seq: items.len() as u64,
+        st: thread_id.into(),
         si: oldest["id"].as_str()?.to_owned(),
         p: start,
         o: oldest["ordinal"].as_u64(),
@@ -778,38 +782,56 @@ impl FixtureStore {
     }
 
     pub(super) fn history(&self, thread: &str, query: HistoryQuery) -> Result<Value, HistoryError> {
-        let cursor = Cursor::decode(&query.cursor)?;
+        Cursor::decode(&query.cursor)?;
         if thread.trim() != THREAD {
             return Err(HistoryError::MissingThread);
         }
         let launch = self.read().map_err(|_| HistoryError::Storage)?;
-        let before = &launch.turn_items[..cursor.end(&launch.turn_items)];
-        let target = query.through_entry_id.as_deref().map(str::trim);
-        // Only conversation items exist. The fixture cap is also below the detached-jump threshold.
-        if matches!(query.view, Some(HistoryView::Work)) {
-            if !before.iter().any(|item| item["id"].as_str() == target) {
-                return Err(HistoryError::Storage);
-            }
-            return Ok(json!({
-                "snapshotSequence": launch.turn_items.len(), "items": [],
-                "nextCursor": null, "hasMoreHistory": false,
-            }));
-        }
-        let requested_turns = target
-            .and_then(|target| {
-                let pos = before.iter().position(|item| {
-                    item["messageId"].as_str().or_else(|| item["id"].as_str()) == Some(target)
-                })?;
-                let turns = before[pos..].iter().filter(|item| user_turn(item)).count();
-                Some((turns + usize::from(!user_turn(&before[pos]))).max(1))
-            })
-            .unwrap_or(20);
-        let start = projection_start(before, requested_turns);
-        Ok(json!({
-            "snapshotSequence": launch.turn_items.len(), "items": projected_items(&before[start..]),
-            "nextCursor": page_cursor(&launch, start), "hasMoreHistory": start > 0,
-        }))
+        history_page(
+            THREAD,
+            &launch.turn_items,
+            launch.turn_items.len() as u64,
+            &query,
+        )
     }
+}
+
+/// The history page of `thread_id`'s turn items before `cursor`, as
+/// `selectHistoryPage` (`orchestration-v2/threadHistoryPaging.ts`) cuts it.
+pub(super) fn history_page(
+    thread_id: &str,
+    items: &[Value],
+    snapshot_sequence: u64,
+    query: &HistoryQuery,
+) -> Result<Value, HistoryError> {
+    let cursor = Cursor::decode(&query.cursor)?;
+    let before = &items[..cursor.end(thread_id, items)];
+    let target = query.through_entry_id.as_deref().map(str::trim);
+    // Only conversation items exist. The fixture cap is also below the detached-jump threshold.
+    if matches!(query.view, Some(HistoryView::Work)) {
+        if !before.iter().any(|item| item["id"].as_str() == target) {
+            return Err(HistoryError::Storage);
+        }
+        return Ok(json!({
+            "snapshotSequence": snapshot_sequence, "items": [],
+            "nextCursor": null, "hasMoreHistory": false,
+        }));
+    }
+    let requested_turns = target
+        .and_then(|target| {
+            let pos = before.iter().position(|item| {
+                item["messageId"].as_str().or_else(|| item["id"].as_str()) == Some(target)
+            })?;
+            let turns = before[pos..].iter().filter(|item| user_turn(item)).count();
+            Some((turns + usize::from(!user_turn(&before[pos]))).max(1))
+        })
+        .unwrap_or(20);
+    let start = projection_start(before, requested_turns);
+    Ok(json!({
+        "snapshotSequence": snapshot_sequence,
+        "items": projected_items_of(thread_id, &before[start..]),
+        "nextCursor": page_cursor_for(thread_id, items, start), "hasMoreHistory": start > 0,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1116,12 +1138,16 @@ fn timestamp(value: &str) -> bool {
 }
 
 fn projected_items(items: &[Value]) -> Vec<Value> {
+    projected_items_of(THREAD, items)
+}
+
+fn projected_items_of(thread_id: &str, items: &[Value]) -> Vec<Value> {
     items
         .iter()
         .enumerate()
         .map(|(position, item)| {
             json!({
-                "position": position, "visibility": "local", "sourceThreadId": THREAD,
+                "position": position, "visibility": "local", "sourceThreadId": thread_id,
                 "sourceItemId": item["id"], "item": item,
             })
         })

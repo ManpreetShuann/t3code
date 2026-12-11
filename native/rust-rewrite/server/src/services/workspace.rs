@@ -16,6 +16,7 @@ mod git;
 mod layout;
 mod named;
 mod paths;
+mod projection;
 mod store;
 mod t3file;
 mod worktree_container;
@@ -430,6 +431,7 @@ enum Mutation {
     Delete {
         command_id: String,
         project_id: String,
+        force: bool,
     },
 }
 
@@ -546,11 +548,11 @@ fn decode_mutation(payload: &Value) -> Decoded<Mutation> {
             archived: fields.flag("archived")?,
         })),
         _ => {
-            // `force` is accepted and changes nothing: a project here has no child threads.
-            fields.flag("force")?;
+            let force = fields.flag("force")?.unwrap_or(false);
             Ok(Mutation::Delete {
                 command_id,
                 project_id,
+                force,
             })
         }
     }
@@ -966,8 +968,9 @@ async fn apply_mutation(
         Mutation::Delete {
             command_id,
             project_id,
+            force,
         } => {
-            let deleted = store::delete(state_dir, command_id, project_id).await;
+            let deleted = store::delete(state_dir, command_id, project_id, *force).await;
             // A disconnect after the deletion commits must not leave the clone record behind.
             if deleted.is_ok() {
                 clone::lane(state_dir).discard(project_id).await;
@@ -1038,6 +1041,7 @@ pub(crate) async fn http_project_mutation(
         .map_err(|error| match error {
             ProjectError::NotFound
             | ProjectError::Conflict { .. }
+            | ProjectError::NotEmpty { .. }
             | ProjectError::Invalid { .. } => Error::InvalidCommand,
             ProjectError::Operation { .. } => Error::Internal,
         })

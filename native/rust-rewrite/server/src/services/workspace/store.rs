@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::folders::{self, TRACKED_FOLDERS_MAX, TrackedFolder};
 use super::paths::{display, is_within_root, now_iso, real_path, resolve};
+use super::projection;
 use super::worktree_container;
 
 /// One project row, as the original's `ProjectRow` holds it.
@@ -111,17 +112,19 @@ pub enum ProjectError {
     Conflict { conflicting_project_id: String },
     /// `ProjectInvalidError`: the change itself is wrong, and its detail reaches the user.
     Invalid { detail: String },
+    /// `ProjectNotEmptyError`: a project with threads is not deleted without `force`.
+    NotEmpty { project_id: String },
     /// `ProjectOperationError`: something failed, and the user is told nothing more.
     Operation { detail: String },
 }
 
 impl ProjectError {
-    /// The message `projects.mutate` reports: only a refused change speaks for itself, as
-    /// `ws.ts` has it. (The original also reports `ProjectNotEmptyError` here; a project in this
-    /// port holds no threads, so a delete never finds one to refuse.)
+    /// The message `projects.mutate` reports: a refused change and `ProjectNotEmptyError` speak
+    /// for themselves, as `ws.ts` has it.
     pub fn mutation_message(&self) -> String {
         match self {
             Self::Invalid { detail } => detail.clone(),
+            Self::NotEmpty { project_id } => format!("Project {project_id} is not empty."),
             _ => "Failed to mutate project.".to_owned(),
         }
     }
@@ -661,8 +664,18 @@ fn from_rejection(rejection: Rejection) -> ProjectError {
     }
 }
 
-/// `ProjectService.create`.
+/// `ProjectService.create`: the catalog row, then the orchestration store's event and fold.
 pub async fn create(
+    state_dir: &Path,
+    base: &Path,
+    input: &CreateInput,
+) -> Result<ProjectRow, ProjectError> {
+    let row = create_in_catalog(state_dir, base, input).await?;
+    projection::record_created(state_dir, input, &row)?;
+    Ok(row)
+}
+
+async fn create_in_catalog(
     state_dir: &Path,
     base: &Path,
     input: &CreateInput,
@@ -758,8 +771,18 @@ fn read_committed(contents: &Contents, project_id: &str) -> Result<ProjectRow, P
         })
 }
 
-/// `ProjectService.update`.
+/// `ProjectService.update`: the catalog row, then the orchestration store's event and fold.
 pub async fn update(
+    state_dir: &Path,
+    base: &Path,
+    input: &UpdateInput,
+) -> Result<ProjectRow, ProjectError> {
+    let row = update_in_catalog(state_dir, base, input).await?;
+    projection::record_updated(state_dir, input, &row)?;
+    Ok(row)
+}
+
+async fn update_in_catalog(
     state_dir: &Path,
     base: &Path,
     input: &UpdateInput,
@@ -967,9 +990,45 @@ fn is_script_id(id: &str) -> bool {
         && letters.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
-/// `ProjectService.delete`. Child threads are the orchestration store's, which this port does
-/// not keep, so a project here is always empty and `force` changes nothing.
+/// `ProjectService.delete`: the first delete of a project removes its threads when `force` is set
+/// (`deleteChildThreads`) and refuses with `ProjectNotEmptyError` when it is not; the catalog row
+/// and the orchestration store's event follow.
 pub async fn delete(
+    state_dir: &Path,
+    command_id: &str,
+    project_id: &str,
+    force: bool,
+) -> Result<ProjectRow, ProjectError> {
+    let first_delete = get(state_dir, project_id)
+        .await
+        .is_some_and(|row| row.deleted_at.is_none());
+    if first_delete {
+        delete_child_threads(state_dir, command_id, project_id, force).await?;
+    }
+    let row = delete_in_catalog(state_dir, command_id, project_id).await?;
+    projection::record_deleted(state_dir, command_id, &row)?;
+    Ok(row)
+}
+
+async fn delete_child_threads(
+    state_dir: &Path,
+    command_id: &str,
+    project_id: &str,
+    force: bool,
+) -> Result<(), ProjectError> {
+    let threads = projection::live_threads(state_dir, project_id)?;
+    if threads.is_empty() {
+        return Ok(());
+    }
+    if !force {
+        return Err(ProjectError::NotEmpty {
+            project_id: project_id.to_owned(),
+        });
+    }
+    projection::delete_threads(state_dir, command_id, &threads).await
+}
+
+async fn delete_in_catalog(
     state_dir: &Path,
     command_id: &str,
     project_id: &str,

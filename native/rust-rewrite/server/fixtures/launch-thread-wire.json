@@ -1,0 +1,211 @@
+{
+  "reply": {
+    "projection": {
+      "attempts": [
+        {
+          "attemptOrdinal": 1,
+          "completedAt": null,
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:attempt:1",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "runId": "run:thread:thread%3Awire:ordinal:1",
+          "startedAt": null,
+          "status": "pending"
+        }
+      ],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "messages": [
+        {
+          "attachments": [],
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:wire:first",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "role": "user",
+          "runId": "run:thread:thread%3Awire:ordinal:1",
+          "streaming": false,
+          "text": "first",
+          "threadId": "thread:wire",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "nodes": [
+        {
+          "checkpointScopeId": null,
+          "completedAt": null,
+          "countsForRun": true,
+          "id": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "nativeItemRef": null,
+          "parentNodeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "providerTurnId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "runId": "run:thread:thread%3Awire:ordinal:1",
+          "runtimeRequestId": null,
+          "startedAt": null,
+          "status": "pending",
+          "threadId": "thread:wire"
+        }
+      ],
+      "plans": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "appThreadId": "thread:wire",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "driver": "codex",
+          "firstRunOrdinal": 1,
+          "forkedFrom": null,
+          "handoffIds": [],
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "lastRunOrdinal": 1,
+          "nativeConversationHeadRef": null,
+          "nativeThreadRef": null,
+          "ownerNodeId": null,
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "status": "not_loaded",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runs": [
+        {
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:attempt:1",
+          "checkpointId": null,
+          "completedAt": null,
+          "contextHandoffId": null,
+          "id": "run:thread:thread%3Awire:ordinal:1",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "queuePosition": null,
+          "requestedAt": "2026-01-01T00:00:00.000Z",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "startedAt": null,
+          "status": "preparing",
+          "threadId": "thread:wire",
+          "userMessageId": "message:thread:wire:first",
+          "workspacePreparation": {
+            "type": "root"
+          }
+        }
+      ],
+      "runtimeRequests": [],
+      "subagents": [],
+      "thread": {
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+        "archivedAt": null,
+        "branch": null,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "createdBy": "user",
+        "creationSource": "web",
+        "deletedAt": null,
+        "forkedFrom": null,
+        "id": "thread:wire",
+        "interactionMode": "default",
+        "lastVisitedAt": "2026-01-01T00:00:00.000Z",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wire"
+        },
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "projectId": "5f8e2f0c-3d0e-4e56-8d31-0b6a5c2f7a10",
+        "providerInstanceId": "codex",
+        "pullRequests": [],
+        "runtimeMode": "full-access",
+        "settledAt": null,
+        "settledOverride": null,
+        "snoozedAt": null,
+        "snoozedUntil": null,
+        "title": "First look",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "worktreePath": null
+      },
+      "turnItems": [
+        {
+          "attachments": [],
+          "completedAt": "2026-01-01T00:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "turn-item:message:message%3Athread%3Awire%3Afirst",
+          "inputIntent": "turn_start",
+          "messageId": "message:thread:wire:first",
+          "nativeItemRef": null,
+          "nodeId": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "ordinal": 1000001,
+          "parentItemId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "providerTurnId": null,
+          "runId": "run:thread:thread%3Awire:ordinal:1",
+          "startedAt": "2026-01-01T00:00:00.000Z",
+          "status": "completed",
+          "text": "first",
+          "threadId": "thread:wire",
+          "title": null,
+          "type": "user_message",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "completedAt": null,
+          "id": "turn-item:provider:codex:native-item:workspace-preparation%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "input": "Preparing workspace",
+          "nativeItemRef": null,
+          "nodeId": "node:run:run%3Athread%3Athread%253Awire%3Aordinal%3A1:root",
+          "ordinal": 1000002,
+          "parentItemId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awire%3Aordinal%3A1",
+          "providerTurnId": null,
+          "runId": "run:thread:thread%3Awire:ordinal:1",
+          "startedAt": "2026-01-01T00:00:00.000Z",
+          "status": "running",
+          "threadId": "thread:wire",
+          "title": "Preparing workspace",
+          "type": "command_execution",
+          "updatedAt": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "visibleTurnItems": []
+    },
+    "resumed": false,
+    "sequence": 10,
+    "threadId": "thread:wire"
+  },
+  "request": {
+    "commandId": "launch-1",
+    "initialMessage": {
+      "attachments": [],
+      "messageId": "message:thread:wire:first",
+      "text": "first"
+    },
+    "interactionMode": "default",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-5.1-codex"
+    },
+    "projectId": "5f8e2f0c-3d0e-4e56-8d31-0b6a5c2f7a10",
+    "runtimeMode": "full-access",
+    "threadId": "thread:wire",
+    "title": "First look",
+    "workspaceStrategy": {
+      "type": "root"
+    }
+  }
+}

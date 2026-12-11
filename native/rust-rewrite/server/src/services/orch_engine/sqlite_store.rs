@@ -75,6 +75,12 @@ impl SqliteEngineStore {
         Ok(read(&store)?)
     }
 
+    /// Runs `write` on the engine's connection, serialized with its commits. The caller owns
+    /// the transaction.
+    pub fn write<T>(&self, write: impl FnOnce(&Connection) -> DbStored<T>) -> Stored<T> {
+        self.with(|store| write(store.connection()))
+    }
+
     /// Runs `read` against the same connection the engine writes through.
     pub fn read<T>(&self, read: impl FnOnce(&Connection) -> DbStored<T>) -> Stored<T> {
         self.with(|store| read(store.connection()))
