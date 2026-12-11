@@ -15,3 +15,4 @@ pub(crate) mod widgets;
 pub(crate) mod history;
 pub(crate) mod diff;
 pub(crate) mod diff_panel;
+pub(crate) mod transcript;
