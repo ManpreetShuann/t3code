@@ -10,6 +10,7 @@
 //! create actions, no charts or limits tab on Usage, and listings stop at one
 //! page of 50.
 
+use serde_json::Value;
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div, prelude::*, px, rgba,
 };
@@ -45,6 +46,8 @@ pub(crate) struct View {
     involvement: &'static str,
     days: u32,
     rows: Load<Vec<Row>>,
+    cursors: Option<Value>,
+    paging: bool,
     usage: Load<UsageTotals>,
     fetch: Option<Task<()>>,
     open: Option<(Entity<ItemDetail>, Subscription)>,
@@ -62,6 +65,8 @@ impl Screen for View {
             involvement: "all",
             days: 30,
             rows: Load::Idle,
+            cursors: None,
+            paging: false,
             usage: Load::Idle,
             fetch: None,
             open: None,
@@ -156,6 +161,8 @@ impl View {
             }
             _ => {
                 self.rows = Load::Loading;
+                self.cursors = None;
+                self.paging = false;
                 let (tag, payload) = if route == "issues" {
                     work_lists::issues_request(self.state, self.involvement)
                 } else {
@@ -168,6 +175,7 @@ impl View {
                         if view.route != route {
                             return;
                         }
+                        view.cursors = answer.as_ref().ok().and_then(work_lists::next_cursors);
                         view.rows = match answer {
                             Ok(reply) => Load::Ready(if route == "issues" {
                                 work_lists::parse_issues(&reply, time::now_ms())
@@ -181,6 +189,43 @@ impl View {
                 }));
             }
         }
+        cx.notify();
+    }
+
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        let (Some(client), Some(cursors)) = (self.client.clone(), self.cursors.clone()) else { return };
+        if self.paging {
+            return;
+        }
+        let route = self.route;
+        let request = if route == "issues" {
+            work_lists::issues_request(self.state, self.involvement)
+        } else {
+            work_lists::pull_requests_request(self.state, self.involvement)
+        };
+        let (tag, payload) = work_lists::continued(request, &cursors);
+        let call = client.request(tag, payload);
+        self.paging = true;
+        self.fetch = Some(cx.spawn(async move |view, cx| {
+            let answer = call.recv().await;
+            let _ = view.update(cx, |view, cx| {
+                if view.route != route {
+                    return;
+                }
+                view.paging = false;
+                match answer {
+                    Ok(reply) => {
+                        view.cursors = work_lists::next_cursors(&reply);
+                        let page = if route == "issues" { work_lists::parse_issues(&reply, time::now_ms()) } else { work_lists::parse_pull_requests(&reply, time::now_ms()) };
+                        if let Load::Ready(rows) = &mut view.rows {
+                            work_lists::append_page(rows, page);
+                        }
+                    }
+                    Err(error) => view.rows = Load::Failed(error.message()),
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -268,7 +313,22 @@ impl View {
                         .child(widgets::settings_row(theme, &row.title, &row.meta, control))
                         .into_any_element()
                 });
-                widgets::settings_section(theme, "", items.collect()).into_any_element()
+                let more = self.cursors.is_some().then(|| {
+                    div()
+                        .id("work-load-more")
+                        .flex()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, _, cx| view.load_more(cx)))
+                        .child(widgets::button(theme, if self.paging { "Loading\u{2026}" } else { "Load more" }, false))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(widgets::settings_section(theme, "", items.collect()))
+                    .children(more)
+                    .into_any_element()
             }
         }
     }
