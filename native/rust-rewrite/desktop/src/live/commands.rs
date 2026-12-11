@@ -15,6 +15,8 @@
 //! - `interruptThreadTurn`     -> `thread.stop` (servers that advertise `threadStop`)
 
 use serde_json::{Map, Value, json};
+
+use crate::app::logic::attachments::Delivery;
 use uuid::Uuid;
 
 pub(crate) const DISPATCH_COMMAND: &str = "orchestration.dispatchCommand";
@@ -137,6 +139,29 @@ pub(crate) fn message_dispatch(
     title_seed: Option<&str>,
     model_selection: Option<&Value>,
 ) -> Value {
+    message_dispatch_with(
+        command_id,
+        thread_id,
+        message_id,
+        text,
+        title_seed,
+        model_selection,
+        &[],
+        Delivery::Auto,
+    )
+}
+
+/// `message.dispatch` with uploaded attachments and the chosen follow-up delivery.
+pub(crate) fn message_dispatch_with(
+    command_id: &str,
+    thread_id: &str,
+    message_id: &str,
+    text: &str,
+    title_seed: Option<&str>,
+    model_selection: Option<&Value>,
+    attachments: &[Value],
+    delivery: Delivery,
+) -> Value {
     let mut command = Map::new();
     command.insert("type".into(), json!("message.dispatch"));
     command.insert("commandId".into(), json!(command_id));
@@ -145,15 +170,18 @@ pub(crate) fn message_dispatch(
     command.insert("threadId".into(), json!(thread_id));
     command.insert("messageId".into(), json!(message_id));
     command.insert("text".into(), json!(text));
-    command.insert("attachments".into(), json!([]));
+    command.insert("attachments".into(), json!(attachments));
     if let Some(seed) = title_seed {
         command.insert("titleSeed".into(), json!(seed));
     }
     if let Some(selection) = model_selection {
         command.insert("modelSelection".into(), selection.clone());
     }
-    command.insert("deliveryIntent".into(), json!("auto"));
-    command.insert("dispatchMode".into(), json!({"type": "start_immediately"}));
+    let (mode, intent) = delivery.wire();
+    if let Some(intent) = intent {
+        command.insert("deliveryIntent".into(), json!(intent));
+    }
+    command.insert("dispatchMode".into(), mode);
     Value::Object(command)
 }
 
@@ -198,6 +226,26 @@ pub(crate) fn thread_action(action: ThreadAction, command_id: &str, thread_id: &
         "type": action.command_type(),
         "commandId": command_id,
         "threadId": thread_id,
+    })
+}
+
+/// `thread.snooze` with an ISO wake time.
+pub(crate) fn thread_snooze(command_id: &str, thread_id: &str, snoozed_until: &str) -> Value {
+    json!({
+        "type": "thread.snooze",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "snoozedUntil": snoozed_until,
+    })
+}
+
+/// `thread.unsnooze`; the contract requires the reason.
+pub(crate) fn thread_unsnooze(command_id: &str, thread_id: &str) -> Value {
+    json!({
+        "type": "thread.unsnooze",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "reason": "user",
     })
 }
 

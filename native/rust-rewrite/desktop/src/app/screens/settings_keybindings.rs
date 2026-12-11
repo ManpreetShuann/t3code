@@ -218,6 +218,7 @@ pub(crate) struct View {
     save_focus: FocusHandle,
     cancel_focus: FocusHandle,
     remove_focus: FocusHandle,
+    live_editor: Option<Entity<crate::app::keybinding_editor::KeybindingEditor>>,
 }
 impl Screen for View {
     const ID: &'static str = "settings-keybindings";
@@ -258,6 +259,9 @@ impl Screen for View {
             save_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             remove_focus: cx.focus_handle(),
+            live_editor: app.live.clone().map(|store| {
+                cx.new(|cx| crate::app::keybinding_editor::KeybindingEditor::new(store, cx))
+            }),
         };
         view.request(Intent::Read, json!({}), cx);
         view
@@ -557,6 +561,9 @@ fn action(
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = &self.live_editor {
+            return editor.clone().into_any_element();
+        }
         let theme = theme::current(cx);
         let toolbar = div().flex().flex_col().gap_2().px_4().py_3()
             .child(self.input.clone())
@@ -596,7 +603,7 @@ impl Render for View {
         if self.scratch_client.is_some() {
             sections.insert(0, self.scratch_editor(theme, window, cx));
         }
-        widgets::settings_page(theme, sections)
+        widgets::settings_page(theme, sections).into_any_element()
     }
 }
 

@@ -115,4 +115,22 @@ pub trait Store: Send + Sync {
 
     /// Every event this process commits, for the subscriptions to fan out.
     fn subscribe_committed(&self) -> broadcast::Receiver<std::sync::Arc<StoredEvent>>;
+
+    /// `EventSink.writeWithEffects`: events no command raised (the queue drain
+    /// starting the next run) appended, projected and queued with their effects
+    /// in one transaction. A store that takes none refuses.
+    fn write_system<'a>(
+        &'a self,
+        _thread: &'a ThreadId,
+        _events: Vec<DomainEvent>,
+        _effects: &'a [PendingEffect],
+    ) -> BoxFut<'a, Stored<Vec<StoredEvent>>> {
+        Box::pin(async { Err(StoreError("this store takes no system writes".into())) })
+    }
+
+    /// Whether the outbox holds `effect` pending or running
+    /// (`EffectOutbox.get` with a `pending` or `running` status).
+    fn effect_unsettled<'a>(&'a self, _effect: &'a str) -> BoxFut<'a, Stored<bool>> {
+        Box::pin(async { Ok(false) })
+    }
 }

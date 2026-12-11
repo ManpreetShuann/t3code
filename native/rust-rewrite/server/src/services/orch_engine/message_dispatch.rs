@@ -1,7 +1,8 @@
 //! `message.dispatch`: a message someone sends to a thread.
 //!
 //! Ported from `Orchestrator.ts`: the queue drain `dispatch` runs before a send
-//! (`requeueUnreadSteers`, `startNextQueuedRun`), the `message.dispatch` case of
+//! (`startNextQueuedRun`, in [`super::queue_drain`]; `requeueUnreadSteers` is
+//! not ported), the `message.dispatch` case of
 //! `dispatchOnce` (`refuseNativeSubagentMessage`, `refuseMovedThread`,
 //! `emitGuestMessageSent`, `withoutGuestAttribution`), `dispatchMessage` through
 //! its queue and start paths, and `refuseAboveRuntimeModeCeiling`. The intake
@@ -10,10 +11,13 @@
 //!
 //! What needs a live provider runtime or a seam this server lacks is refused as
 //! not yet available: steering or restarting a live turn, continuations,
-//! notifications, delegated completions, goal commands, plan references,
+//! notifications, delegated completions, goal commands beside a live run,
+//! plan references,
 //! output schemas, subagent follow-ups, provider switches, fork and merge-back
 //! transfers, sessions a fresh context would detach, deferred starts, legacy
-//! imports, and starting a queue the send would wait behind.
+//! imports, and a send behind a queue whose drain this server cannot run.
+
+use std::cmp::Ordering;
 
 use serde_json::{Map, Value, json};
 
@@ -51,10 +55,12 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
     }
     let mode = body.get("dispatchMode").ok_or_else(|| rejected(&input))?;
     let mut mode = Mode::parse(mode).ok_or_else(|| rejected(&input))?;
-    // `dispatch` drains the queue first; starting a queued run is not ported.
+    // `dispatch` drains the queue first (`queue_drain`); what it could not
+    // start is still waiting here.
     if !has("restartContinuationOfRunId")
         && !has("steerFollowUpOfRunId")
         && matches!(mode, Mode::Start | Mode::Queue | Mode::Defer)
+        && !policy.queue_drain_settled
         && queue_drain_pending(state)
     {
         return Err(unported());
@@ -165,7 +171,6 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         || matches!(mode, Mode::Defer)
         || relationship == Some("subagent")
         || field(stored_thread, "historyOrigin") == Some("v1_import")
-        || is_goal_command(text, command.field("attachments"))
     {
         return Err(unported());
     }
@@ -312,13 +317,39 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         .clone()
         .or_else(|| thread.get("modelSelection").cloned())
         .ok_or_else(|| rejected(&input))?;
-    mode = resolve_message_dispatch(
-        state,
-        mode,
-        command.field("deliveryIntent"),
-        text,
-        &attachments,
-    );
+    // Native goal commands must not steer an existing turn. Running one beside
+    // a live run stops or queues it, which this server does not carry out.
+    let goal = parse_goal_command(text, Some(&attachments));
+    let goal_native = match goal {
+        None => false,
+        Some(_) => match goal_driver(
+            &input,
+            &policy.provider_instances,
+            field(&model_selection, "instanceId").unwrap_or_default(),
+        )? {
+            GoalDriver::Native => true,
+            GoalDriver::None => false,
+            GoalDriver::Unported => return Err(unported()),
+        },
+    };
+    if goal_native && state.runs.iter().any(is_active_run) {
+        return Err(unported());
+    }
+    mode = if goal_native {
+        resolve_delivery_intent(
+            state,
+            mode,
+            command.field("deliveryIntent").and_then(Value::as_str),
+        )
+    } else {
+        resolve_message_dispatch(
+            state,
+            mode,
+            command.field("deliveryIntent"),
+            text,
+            &attachments,
+        )
+    };
     if let Mode::Steer(target) | Mode::Restart(target) = &mode {
         let restart = matches!(mode, Mode::Restart(_));
         if let Some(target) = by_id(&state.runs, target)
@@ -366,7 +397,22 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
             return Err(rejected(&input)
                 .caused("Notifications must be server- or provider-created queued messages."));
         }
-        return Err(unported());
+        // A task wake can steer the turn that spawned it, and so can a command or
+        // pull request notice on a running goal; this server does not steer.
+        let kind = notification
+            .and_then(|notice| notice.get("source"))
+            .and_then(notification_source_kind);
+        let goal_notice = creation_source == "server"
+            && (kind == Some("command")
+                || (kind == Some("monitor")
+                    && notification
+                        .and_then(|notice| notice.pointer("/source/pullRequest"))
+                        .is_some()));
+        if kind == Some("delegated_task")
+            || (goal_notice && state.runs.iter().any(|run| status(run) == Some("running")))
+        {
+            return Err(unported());
+        }
     }
     if command.field("delegatedCompletion").is_some() {
         if created_by != "agent" || creation_source != "server" || !matches!(mode, Mode::Queue) {
@@ -420,14 +466,31 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         })
         .collect();
     let should_queue = queue_behind_run.is_some();
-    let follows_thread_selection =
-        requested_selection.is_none() && (scheduled_task_id.is_some() || should_queue);
-    if should_queue && requested_selection.is_none() {
+    // Monitor notices and buffered provider wakes never pick a model.
+    let incoming = json!({
+        "createdBy": created_by, "creationSource": creation_source,
+        "notification": command.field("notification"),
+    });
+    let incoming = match incoming {
+        Value::Object(mut incoming) => {
+            if notification.is_none() {
+                incoming.remove("notification");
+            }
+            Value::Object(incoming)
+        }
+        other => other,
+    };
+    let picks_no_model = follows_current_conversation(Some(&incoming))
+        || super::super::decide_run::run_state::is_buffered_notification(&incoming);
+    let follows_thread_selection = requested_selection.is_none()
+        && (scheduled_task_id.is_some() || (should_queue && !picks_no_model));
+    if should_queue && requested_selection.is_none() && !picks_no_model {
         model_selection = queue_tail_model_selection(state, &thread);
     }
     let instance_id = field(&model_selection, "instanceId")
         .unwrap_or_default()
         .to_owned();
+    ensure_goal_command_supported(&input, goal, &instance_id)?;
     let worktree_setup_unresolved = worktree_setup_pending(state, &thread);
     let sent_by_user_from_client = created_by == "user"
         && matches!(creation_source, "web" | "mobile")
@@ -466,6 +529,9 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
             &["scheduledTaskId", "senderThreadId"],
         );
         copy_optional(&mut message, command.body(), &["linkedSender"]);
+        if let Some(notice) = notification {
+            message.insert("notification".into(), encode_notification(notice));
+        }
         if follows_thread_selection {
             message.insert("followsThreadSelection".into(), json!(true));
         }
@@ -485,6 +551,8 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         Value::Object(message)
     };
     let ids = RunIds::new(command.thread_id().as_str(), next_run_ordinal(state));
+    // `wakeWorkStartedAt`: a wake continues the work of the run that last started.
+    let work_started_at = notification.and_then(|_| wake_work_started_at(state));
     let run_record = |provider_thread_id: &str, status: &str, queue: Option<(u64, bool)>| {
         let mut run = Map::new();
         run.insert("id".into(), json!(ids.run));
@@ -516,6 +584,9 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
         run.insert("contextHandoffId".into(), Value::Null);
         if let Some(task) = &continued_task_id {
             run.insert("delegatedTaskId".into(), task.clone());
+        }
+        if let Some(started) = &work_started_at {
+            run.insert("workStartedAt".into(), started.clone());
         }
         if fresh_context {
             run.insert("freshContext".into(), json!(true));
@@ -882,6 +953,10 @@ pub(super) fn decide(mut input: DecideInput<'_>) -> Decided {
     );
     let message = message_for(&ids.run, &ids.root, text);
     push(&mut plan, &mut input, "message.updated", at_run, message);
+    let item = match notification {
+        Some(notice) => notification_turn_item(item, &encode_notification(notice)),
+        None => item,
+    };
     push(
         &mut plan,
         &mut input,
@@ -947,7 +1022,10 @@ pub(crate) async fn intake(
             return Ok((stamped, None));
         }
         // `RuntimePolicy.resolve` reads the project's root for the run's cwd.
-        "prepared-run.release" => {
+        "prepared-run.release"
+        | "queue.resume"
+        | "queued-run.start"
+        | "thread.pull-request-watch.sync" => {
             let root = store
                 .read(|connection| {
                     Ok(connection
@@ -1333,16 +1411,95 @@ fn is_slash_command(text: &str, attachments: &Value) -> bool {
 
 /// `parseGoalCommand` (`packages/contracts/src/orchestrationV2.ts`) finds a
 /// command: `/^\/goal(?:\s+([\s\S]*))?$/u` on the trimmed text.
-fn is_goal_command(text: &str, attachments: Option<&Value>) -> bool {
+pub(super) fn is_goal_command(text: &str, attachments: Option<&Value>) -> bool {
+    parse_goal_command(text, attachments).is_some()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Goal {
+    Show,
+    Clear,
+    Pause,
+    Resume,
+    Set,
+}
+
+/// `parseGoalCommand`: the argument of `/goal`, read by its first word.
+pub(super) fn parse_goal_command(text: &str, attachments: Option<&Value>) -> Option<Goal> {
     if attachments
         .and_then(Value::as_array)
         .is_some_and(|items| !items.is_empty())
     {
-        return false;
+        return None;
     }
-    js_trim(text)
-        .strip_prefix("/goal")
-        .is_some_and(|rest| rest.chars().next().is_none_or(is_js_whitespace))
+    let trimmed = js_trim(text);
+    let rest = trimmed.strip_prefix("/goal")?;
+    if !rest.chars().next().is_none_or(is_js_whitespace) {
+        return None;
+    }
+    Some(match js_trim(rest).to_lowercase().as_str() {
+        "" | "edit" => Goal::Show,
+        "clear" => Goal::Clear,
+        "pause" => Goal::Pause,
+        "resume" => Goal::Resume,
+        _ => Goal::Set,
+    })
+}
+
+enum GoalDriver {
+    /// The provider runs `/goal` itself.
+    Native,
+    None,
+    /// Whether it does depends on capabilities this server does not read.
+    Unported,
+}
+
+/// `goalDriverFor`.
+fn goal_driver(
+    input: &DecideInput<'_>,
+    instances: &ProviderInstances,
+    instance_id: &str,
+) -> Result<GoalDriver, Rejection> {
+    Ok(
+        match adapter_driver(input, instances, instance_id, AdapterMiss::Dispatch)?.as_str() {
+            "codex" | "claudeAgent" => GoalDriver::Native,
+            "opencode" | "antigravity" => GoalDriver::Unported,
+            _ => GoalDriver::None,
+        },
+    )
+}
+
+/// `ensureGoalCommandSupported`: a goal control a native provider cannot take
+/// would otherwise become a new objective.
+fn ensure_goal_command_supported(
+    input: &DecideInput<'_>,
+    goal: Option<Goal>,
+    instance_id: &str,
+) -> Result<(), Rejection> {
+    let Some(goal) = goal.filter(|goal| *goal != Goal::Set) else {
+        return Ok(());
+    };
+    let driver = match goal_driver(input, &input.policy.provider_instances, instance_id)? {
+        GoalDriver::Unported => {
+            return Err(Rejection::unported(
+                input.command.command_id(),
+                input.command.type_tag(),
+            ));
+        }
+        GoalDriver::None => return Ok(()),
+        GoalDriver::Native => adapter_driver(
+            input,
+            &input.policy.provider_instances,
+            instance_id,
+            AdapterMiss::Dispatch,
+        )?,
+    };
+    if driver == "claudeAgent" && matches!(goal, Goal::Pause | Goal::Resume) {
+        return Err(rejected(input).caused(
+            "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal.",
+        ));
+    }
+    Ok(())
 }
 
 fn is_js_whitespace(c: char) -> bool {
@@ -1447,7 +1604,7 @@ fn only_maintenance_history(state: &ThreadState) -> bool {
 }
 
 /// `nextRunOrdinal`.
-fn next_run_ordinal(state: &ThreadState) -> u64 {
+pub(super) fn next_run_ordinal(state: &ThreadState) -> u64 {
     state
         .runs
         .iter()
@@ -1486,7 +1643,7 @@ fn provider_thread_id(driver: &str, run_id: &str) -> String {
 }
 
 /// `encodeURIComponent`, as `joinId` applies it to each part.
-fn encode(value: &str) -> String {
+pub(super) fn encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
@@ -1600,7 +1757,7 @@ fn adapter_driver(
 
 /// Each adapter's `capabilities.sessions.supportsMultipleProviderThreadsPerSession`;
 /// `None` where the adapter decides at runtime or this port has not checked it.
-fn multiple_threads_per_session(driver: &str) -> Option<bool> {
+pub(super) fn multiple_threads_per_session(driver: &str) -> Option<bool> {
     match driver {
         "codex" => Some(true),
         "claudeAgent" | "cursor" | "pi" | "muse" | "fx" | "kiro" | "acpRegistry" => Some(false),
@@ -1645,23 +1802,7 @@ fn sessions_released_by_fresh_context(
 /// `requeueUnreadSteers` has a steer to place, or `startNextQueuedRun` has a
 /// run to start (or a wake to cancel).
 fn queue_drain_pending(state: &ThreadState) -> bool {
-    let unread_steer = state.turn_items.iter().any(|item| {
-        field(item, "type") == Some("user_message")
-            && status(item) == Some("pending")
-            && matches!(
-                field(item, "inputIntent"),
-                Some("steer" | "promoted_queued_to_steer")
-            )
-            && field(item, "runId")
-                .and_then(|id| by_id(&state.runs, id))
-                .is_some_and(|run| {
-                    !is_active_run(run)
-                        && field(item, "messageId")
-                            .and_then(|id| by_id(&state.messages, id))
-                            .is_some_and(|message| message.get("runId") == item.get("runId"))
-                })
-    });
-    if unread_steer {
+    if has_unread_steer(state) {
         return true;
     }
     let Some(thread) = state.thread.as_ref() else {
@@ -1682,8 +1823,28 @@ fn queue_drain_pending(state: &ThreadState) -> bool {
     })
 }
 
+/// A steer its run ended without reading, which `requeueUnreadSteers` places.
+pub(super) fn has_unread_steer(state: &ThreadState) -> bool {
+    state.turn_items.iter().any(|item| {
+        field(item, "type") == Some("user_message")
+            && status(item) == Some("pending")
+            && matches!(
+                field(item, "inputIntent"),
+                Some("steer" | "promoted_queued_to_steer")
+            )
+            && field(item, "runId")
+                .and_then(|id| by_id(&state.runs, id))
+                .is_some_and(|run| {
+                    !is_active_run(run)
+                        && field(item, "messageId")
+                            .and_then(|id| by_id(&state.messages, id))
+                            .is_some_and(|message| message.get("runId") == item.get("runId"))
+                })
+    })
+}
+
 /// `worktreeSetupPending`.
-fn worktree_setup_pending(state: &ThreadState, thread: &Value) -> bool {
+pub(super) fn worktree_setup_pending(state: &ThreadState, thread: &Value) -> bool {
     thread.get("worktreePath") == Some(&Value::Null)
         && state.runs.iter().any(|run| {
             matches!(status(run), Some("failed" | "interrupted"))
@@ -1695,8 +1856,93 @@ fn worktree_setup_pending(state: &ThreadState, thread: &Value) -> bool {
         })
 }
 
+/// `wakeWorkStartedAt` for a wake: the work clock of the run that started last.
+pub(super) fn wake_work_started_at(state: &ThreadState) -> Option<Value> {
+    state
+        .runs
+        .iter()
+        .filter_map(|run| Some((field(run, "startedAt")?, run)))
+        .max_by(|(left, a), (right, b)| {
+            left.cmp(right).then_with(|| {
+                let ordinal = |run: &Value| run.get("ordinal").and_then(Value::as_f64);
+                ordinal(a)
+                    .partial_cmp(&ordinal(b))
+                    .unwrap_or(Ordering::Equal)
+            })
+        })
+        .and_then(|(_, run)| {
+            ["workStartedAt", "startedAt", "requestedAt"]
+                .into_iter()
+                .find_map(|name| run.get(name).filter(|value| !value.is_null()))
+                .cloned()
+        })
+}
+
+/// The kind a notification source means: the schema decodes the legacy
+/// `background_command` and `background_task` + `work: "subagent"` shapes
+/// to `command` and `subagent`.
+pub(super) fn notification_source_kind(source: &Value) -> Option<&str> {
+    match field(source, "kind") {
+        Some("background_command") => Some("command"),
+        Some("background_task") if field(source, "work") == Some("subagent") => Some("subagent"),
+        kind => kind,
+    }
+}
+
+/// A notification as events carry it: the schema encodes a command and a
+/// subagent source in the legacy shapes older clients decode.
+pub(super) fn encode_notification(notification: &Value) -> Value {
+    let mut notification = notification.clone();
+    let Some(source) = notification.get("source").cloned() else {
+        return notification;
+    };
+    let encoded = match notification_source_kind(&source) {
+        Some("command") => Some(json!({"kind": "background_command"})),
+        Some("subagent") => {
+            let mut encoded = json!({"kind": "background_task", "work": "subagent"});
+            if let Some(child) = source.get("childThreadId") {
+                encoded["childThreadId"] = child.clone();
+            }
+            Some(encoded)
+        }
+        _ => None,
+    };
+    if let Some(encoded) = encoded {
+        notification["source"] = encoded;
+    }
+    notification
+}
+
+/// `notificationTurnItem` for a message without a delegated completion: the
+/// user message's item becomes the notice, minus what only a prompt carries.
+pub(super) fn notification_turn_item(
+    mut item: Map<String, Value>,
+    notification: &Value,
+) -> Map<String, Value> {
+    for name in [
+        "type",
+        "messageId",
+        "inputIntent",
+        "text",
+        "attachments",
+        "createdBy",
+        "creationSource",
+        "scheduledTaskId",
+        "modelSwitch",
+    ] {
+        item.remove(name);
+    }
+    item.insert("type".into(), json!("notification"));
+    if let Some(notice) = notification.as_object() {
+        for (name, value) in notice {
+            item.insert(name.clone(), value.clone());
+        }
+    }
+    item
+}
+
 /// `followsCurrentConversation`.
-fn follows_current_conversation(message: Option<&Value>) -> bool {
+pub(super) fn follows_current_conversation(message: Option<&Value>) -> bool {
     message.is_some_and(|message| {
         message.get("delegatedCompletion").is_some()
             || message.get("followsThreadSelection") == Some(&Value::Bool(true))
@@ -1743,7 +1989,7 @@ fn queue_tail_model_selection(state: &ThreadState, thread: &Value) -> Value {
 }
 
 /// `cancelledBeforeStart` (`RestartBackgroundNote.ts`).
-fn cancelled_before_start(run: &Value) -> bool {
+pub(super) fn cancelled_before_start(run: &Value) -> bool {
     status(run) == Some("cancelled")
         && run.get("startedAt") == Some(&Value::Null)
         && run.get("restartContinuationOfRunId").is_none()
@@ -1777,7 +2023,7 @@ fn is_scheduled_fresh_run(run: &Value, items: &[Value]) -> bool {
 }
 
 /// `contextBoundaryOrdinal`.
-fn context_boundary_ordinal(state: &ThreadState) -> u64 {
+pub(super) fn context_boundary_ordinal(state: &ThreadState) -> u64 {
     state
         .runs
         .iter()
@@ -1793,7 +2039,7 @@ fn context_boundary_ordinal(state: &ThreadState) -> u64 {
 }
 
 /// `providerThreadPredatesBoundary`.
-fn predates_boundary(provider_thread: &Value, boundary: u64) -> bool {
+pub(super) fn predates_boundary(provider_thread: &Value, boundary: u64) -> bool {
     boundary > 0
         && provider_thread
             .get("firstRunOrdinal")
@@ -1803,7 +2049,10 @@ fn predates_boundary(provider_thread: &Value, boundary: u64) -> bool {
 
 /// `conversationProviderThread`: the thread's active provider thread unless a
 /// context boundary or a fresh-session schedule left it behind.
-fn conversation_provider_thread<'a>(state: &'a ThreadState, thread: &Value) -> Option<&'a Value> {
+pub(super) fn conversation_provider_thread<'a>(
+    state: &'a ThreadState,
+    thread: &Value,
+) -> Option<&'a Value> {
     let items = &state.turn_items;
     let fresh_schedule_ids: Vec<&Value> = state
         .runs
@@ -1855,7 +2104,7 @@ fn conversation_provider_thread<'a>(state: &'a ThreadState, thread: &Value) -> O
 }
 
 /// `rootProviderThreadsForProvider`, newest first.
-fn root_provider_threads_for_provider<'a>(
+pub(super) fn root_provider_threads_for_provider<'a>(
     state: &'a ThreadState,
     thread: &Value,
     instance_id: &str,
@@ -1892,7 +2141,7 @@ fn root_provider_threads_for_provider<'a>(
 
 /// `modelSwitchSince` (`modelSwitch.ts`): the selection of the latest run the
 /// timeline shows, when it differs from `to`.
-fn model_switch_from(state: &ThreadState, to: &Value) -> Option<Value> {
+pub(super) fn model_switch_from(state: &ThreadState, to: &Value) -> Option<Value> {
     let shown: Vec<&str> = state
         .turn_items
         .iter()

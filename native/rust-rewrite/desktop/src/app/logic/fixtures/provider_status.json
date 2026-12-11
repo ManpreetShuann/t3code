@@ -1,0 +1,379 @@
+{
+ "providers": [
+  {
+   "provider": null,
+   "key": "warning",
+   "summary": {
+    "headline": "Checking provider status",
+    "detail": "Waiting for the server to report installation and authentication details."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Authenticated",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "authenticated",
+     "type": "chatgpt",
+     "label": "ChatGPT Plus"
+    }
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Authenticated · ChatGPT Plus",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "authenticated",
+     "type": "customEndpoint"
+    }
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Authenticated · Custom API endpoint",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "unauthenticated",
+     "type": "apiKey"
+    }
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Not authenticated · apiKey",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "unauthenticated"
+    },
+    "message": "Run login"
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Not authenticated",
+    "detail": "Run login"
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": false,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "disabled",
+   "summary": {
+    "headline": "Disabled",
+    "detail": "This provider is installed but disabled for new sessions in T3 Code."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": false,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "authenticated"
+    },
+    "message": "Turned off in settings"
+   },
+   "key": "disabled",
+   "summary": {
+    "headline": "Disabled",
+    "detail": "Turned off in settings"
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "disabled",
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "disabled",
+   "summary": {
+    "headline": "Disabled",
+    "detail": "This provider is installed but disabled for new sessions in T3 Code."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": false,
+    "status": "error",
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "error",
+   "summary": {
+    "headline": "Not found",
+    "detail": "CLI not detected on PATH."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": false,
+    "status": "ready",
+    "auth": {
+     "status": "authenticated"
+    },
+    "message": "claude not on PATH"
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Not found",
+    "detail": "claude not on PATH"
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "warning",
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "warning",
+   "summary": {
+    "headline": "Needs attention",
+    "detail": "The provider is installed, but the server could not fully verify it."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "warning",
+    "auth": {
+     "status": "authenticated"
+    },
+    "message": "Slow startup"
+   },
+   "key": "warning",
+   "summary": {
+    "headline": "Needs attention",
+    "detail": "Slow startup"
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "error",
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "error",
+   "summary": {
+    "headline": "Unavailable",
+    "detail": "The provider failed its startup checks."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "error",
+    "auth": {
+     "status": "authenticated"
+    },
+    "message": "Crashed"
+   },
+   "key": "error",
+   "summary": {
+    "headline": "Unavailable",
+    "detail": "Crashed"
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "status": "ready",
+    "auth": {
+     "status": "unknown"
+    }
+   },
+   "key": "ready",
+   "summary": {
+    "headline": "Available",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "antigravity",
+    "enabled": true,
+    "installed": true,
+    "status": "warning",
+    "auth": {
+     "status": "unknown"
+    }
+   },
+   "key": "neutral",
+   "summary": {
+    "headline": "Installed · Sign-in not checked",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "antigravity",
+    "enabled": true,
+    "installed": true,
+    "status": "warning",
+    "auth": {
+     "status": "unknown",
+     "type": "oauth-personal"
+    }
+   },
+   "key": "neutral",
+   "summary": {
+    "headline": "Installed · Sign-in not checked",
+    "detail": null
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "antigravity",
+    "enabled": true,
+    "installed": true,
+    "status": "warning",
+    "auth": {
+     "status": "unknown",
+     "type": "apiKey"
+    }
+   },
+   "key": "warning",
+   "summary": {
+    "headline": "Needs attention",
+    "detail": "The provider is installed, but the server could not fully verify it."
+   }
+  },
+  {
+   "provider": {
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "installed": true,
+    "auth": {
+     "status": "authenticated"
+    }
+   },
+   "key": "warning",
+   "summary": {
+    "headline": "Authenticated",
+    "detail": null
+   }
+  }
+ ],
+ "versions": [
+  {
+   "version": null,
+   "label": null
+  },
+  {
+   "version": null,
+   "label": null
+  },
+  {
+   "version": "",
+   "label": null
+  },
+  {
+   "version": "1.2.3",
+   "label": "v1.2.3"
+  },
+  {
+   "version": "v2.0",
+   "label": "v2.0"
+  },
+  {
+   "version": "nightly",
+   "label": "nightly"
+  },
+  {
+   "version": "agy_acp_server_20260105_3",
+   "label": "2026-01-05"
+  },
+  {
+   "version": "agy_acp_server_20260105_3_rc1",
+   "label": "2026-01-05 rc1"
+  }
+ ]
+}

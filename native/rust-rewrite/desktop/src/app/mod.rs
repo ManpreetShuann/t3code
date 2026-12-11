@@ -10,13 +10,26 @@
 //! screen never waits on a sign-in to draw. A server that refuses leaves the
 //! screens with no client, and each shows its own unreachable state.
 
+mod branch_picker;
+mod chat;
+mod command_palette;
+mod composer_bar;
+mod connections_panel;
+mod icons;
+mod icons_data;
+mod key_event;
+mod keybinding_editor;
 mod keybindings_fixture_check;
 mod live;
+pub(crate) mod logic;
+mod project_picker;
+mod providers_panel;
 pub(crate) mod registry;
 pub(crate) mod sample_attachment_fixture_check;
 pub(crate) mod sample_terminal_fixture_check;
 mod screens;
 mod shell;
+mod sidebar_list;
 pub(crate) mod theme;
 mod widgets;
 
@@ -148,7 +161,7 @@ pub(crate) fn run(
     };
     let server_slot = LiveStore::new_server_slot();
     let window_slot = server_slot.clone();
-    Application::new().run(move |cx| {
+    Application::new().with_assets(icons::Assets).run(move |cx| {
         crate::appearance::install(cx, appearance);
         crate::composer::bind(cx);
         // Until a window exists, System resolves the way the rest of the

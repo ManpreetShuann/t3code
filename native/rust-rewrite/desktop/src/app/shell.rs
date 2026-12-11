@@ -15,7 +15,8 @@ use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
-    live::LiveMain,
+    live::{LiveMain, OpenSettingsRequested},
+    sidebar_list::{self, SidebarList},
     registry::OpenScreen,
     screens,
     theme::{self, METRICS, Theme},
@@ -30,6 +31,10 @@ enum SettingsPage {
     SourceControl,
     Worktrees,
     Maintenance,
+    Providers,
+    Connections,
+    More,
+    Work,
 }
 
 impl SettingsPage {
@@ -41,6 +46,10 @@ impl SettingsPage {
             Self::SourceControl,
             Self::Worktrees,
             Self::Maintenance,
+            Self::Providers,
+            Self::Connections,
+            Self::More,
+            Self::Work,
         ]
         .into_iter()
         .find(|page| page.screen_id() == id)
@@ -54,6 +63,10 @@ impl SettingsPage {
             Self::SourceControl => screens::settings_source_control::View::ID,
             Self::Worktrees => screens::settings_worktrees::View::ID,
             Self::Maintenance => screens::settings_maintenance::View::ID,
+            Self::Providers => screens::settings_providers::View::ID,
+            Self::Connections => screens::settings_connections::View::ID,
+            Self::More => screens::settings_more::View::ID,
+            Self::Work => screens::work::View::ID,
         }
     }
 
@@ -65,6 +78,10 @@ impl SettingsPage {
             Self::SourceControl => "Source control",
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
+            Self::Providers => "Providers",
+            Self::Connections => "Environments",
+            Self::More => "More settings",
+            Self::Work => "Work",
         }
     }
 
@@ -76,6 +93,10 @@ impl SettingsPage {
             Self::SourceControl => "sidebar-source-control",
             Self::Worktrees => "sidebar-worktrees",
             Self::Maintenance => "sidebar-maintenance",
+            Self::Providers => "sidebar-providers",
+            Self::Connections => "sidebar-connections",
+            Self::More => "sidebar-more-settings",
+            Self::Work => "sidebar-work",
         }
     }
 }
@@ -118,6 +139,10 @@ pub(crate) struct Shell {
     source_control_screen: Option<OpenScreen>,
     worktrees_screen: Option<OpenScreen>,
     maintenance_screen: Option<OpenScreen>,
+    providers_screen: Option<OpenScreen>,
+    connections_screen: Option<OpenScreen>,
+    more_screen: Option<OpenScreen>,
+    work_screen: Option<OpenScreen>,
     sample_screen: Option<OpenScreen>,
     appearance_focus: FocusHandle,
     general_focus: FocusHandle,
@@ -125,9 +150,14 @@ pub(crate) struct Shell {
     source_control_focus: FocusHandle,
     worktrees_focus: FocusHandle,
     maintenance_focus: FocusHandle,
+    providers_focus: FocusHandle,
+    connections_focus: FocusHandle,
+    more_focus: FocusHandle,
+    work_focus: FocusHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     live_main: Option<Entity<LiveMain>>,
+    sidebar_list: Option<Entity<SidebarList>>,
     _live_observer: Option<Subscription>,
     screen: Option<OpenScreen>,
     unknown: Option<String>,
@@ -174,6 +204,10 @@ impl Shell {
         let mut source_control_screen = None;
         let mut worktrees_screen = None;
         let mut maintenance_screen = None;
+        let mut providers_screen = None;
+        let mut connections_screen = None;
+        let mut more_screen = None;
+        let mut work_screen = None;
         if let Some(page) = navigation.settings {
             let entry = screens::open(page.screen_id(), app, window, cx);
             match page {
@@ -183,6 +217,10 @@ impl Shell {
                 SettingsPage::SourceControl => source_control_screen = entry,
                 SettingsPage::Worktrees => worktrees_screen = entry,
                 SettingsPage::Maintenance => maintenance_screen = entry,
+                SettingsPage::Providers => providers_screen = entry,
+                SettingsPage::Connections => connections_screen = entry,
+                SettingsPage::More => more_screen = entry,
+                SettingsPage::Work => work_screen = entry,
             }
         }
         let observer = cx.observe_window_appearance(window, |_, window, cx| {
@@ -198,6 +236,10 @@ impl Shell {
         let source_control_focus = cx.focus_handle();
         let worktrees_focus = cx.focus_handle();
         let maintenance_focus = cx.focus_handle();
+        let providers_focus = cx.focus_handle();
+        let connections_focus = cx.focus_handle();
+        let more_focus = cx.focus_handle();
+        let work_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
         window.focus(match navigation.settings {
             Some(SettingsPage::General) => &general_focus,
@@ -206,9 +248,41 @@ impl Shell {
             Some(SettingsPage::SourceControl) => &source_control_focus,
             Some(SettingsPage::Worktrees) => &worktrees_focus,
             Some(SettingsPage::Maintenance) => &maintenance_focus,
+            Some(SettingsPage::Providers) => &providers_focus,
+            Some(SettingsPage::Connections) => &connections_focus,
+            Some(SettingsPage::More) => &more_focus,
+            Some(SettingsPage::Work) => &work_focus,
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
         });
+
+        let sidebar_list = app.live.as_ref().map(|store| {
+            let list = cx.new(|cx| SidebarList::new(store.clone(), cx));
+            cx.subscribe(&list, |shell, _, event: &sidebar_list::Open, cx| {
+                shell.open_thread(event.0.clone(), cx);
+            })
+            .detach();
+            cx.subscribe(&list, |shell, _, event: &sidebar_list::NewThread, cx| {
+                shell.new_thread_in(Some(event.0.clone()), cx);
+            })
+            .detach();
+            list
+        });
+
+        if let Some(main) = &live_main {
+            cx.subscribe_in(
+                main,
+                window,
+                |shell, _, event: &OpenSettingsRequested, window, cx| {
+                    if let Some(page) = SettingsPage::from_id(&event.0)
+                        && shell.navigation.settings != Some(page)
+                    {
+                        shell.toggle_settings(page, window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
 
         Self {
             app: app.clone(),
@@ -221,6 +295,10 @@ impl Shell {
             source_control_screen,
             worktrees_screen,
             maintenance_screen,
+            providers_screen,
+            connections_screen,
+            more_screen,
+            work_screen,
             sample_screen,
             appearance_focus,
             general_focus,
@@ -228,9 +306,14 @@ impl Shell {
             source_control_focus,
             worktrees_focus,
             maintenance_focus,
+            providers_focus,
+            connections_focus,
+            more_focus,
+            work_focus,
             sample_focus,
             _appearance_observer: observer,
             live_main,
+            sidebar_list,
             _live_observer: live_observer,
             sans,
         }
@@ -252,6 +335,10 @@ impl Shell {
             Some(SettingsPage::SourceControl) => self.source_control_screen.as_ref(),
             Some(SettingsPage::Worktrees) => self.worktrees_screen.as_ref(),
             Some(SettingsPage::Maintenance) => self.maintenance_screen.as_ref(),
+            Some(SettingsPage::Providers) => self.providers_screen.as_ref(),
+            Some(SettingsPage::Connections) => self.connections_screen.as_ref(),
+            Some(SettingsPage::More) => self.more_screen.as_ref(),
+            Some(SettingsPage::Work) => self.work_screen.as_ref(),
             None => self.base(),
         }
     }
@@ -264,6 +351,10 @@ impl Shell {
             SettingsPage::SourceControl => &self.source_control_focus,
             SettingsPage::Worktrees => &self.worktrees_focus,
             SettingsPage::Maintenance => &self.maintenance_focus,
+            SettingsPage::Providers => &self.providers_focus,
+            SettingsPage::Connections => &self.connections_focus,
+            SettingsPage::More => &self.more_focus,
+            SettingsPage::Work => &self.work_focus,
         }
     }
 
@@ -292,6 +383,10 @@ impl Shell {
             SettingsPage::SourceControl => &mut self.source_control_screen,
             SettingsPage::Worktrees => &mut self.worktrees_screen,
             SettingsPage::Maintenance => &mut self.maintenance_screen,
+            SettingsPage::Providers => &mut self.providers_screen,
+            SettingsPage::Connections => &mut self.connections_screen,
+            SettingsPage::More => &mut self.more_screen,
+            SettingsPage::Work => &mut self.work_screen,
         };
         if entry.is_none() || reconnect {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
@@ -368,109 +463,10 @@ impl Shell {
     }
 
     /// The sidebar's projects and their threads, from the live shell stream.
-    fn live_threads(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(store) = &self.app.live else {
-            return div().into_any_element();
-        };
-        let (groups, selected) = {
-            let store = store.read(cx);
-            let groups: Vec<_> = store
-                .shell
-                .sidebar()
-                .into_iter()
-                .map(|group| {
-                    let threads: Vec<_> = group
-                        .threads
-                        .iter()
-                        .map(|thread| {
-                            (
-                                thread.id.clone(),
-                                thread.title.clone(),
-                                thread.is_pinned(),
-                                thread.is_running(),
-                            )
-                        })
-                        .collect();
-                    (
-                        group.project.id.clone(),
-                        group.project.title.clone(),
-                        threads,
-                    )
-                })
-                .collect();
-            (groups, store.selected.clone())
-        };
-        let empty = groups.is_empty();
-        let list = div()
-            .id("live-sidebar")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_1()
-            .children(groups.into_iter().map(|(project_id, title, threads)| {
-                let new_id = project_id.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px(px(LAYOUT.sidebar_row_inset))
-                            .h(px(28.))
-                            .text_size(px(METRICS.text_xs))
-                            .text_color(rgba(theme.sidebar_muted_foreground))
-                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("new-thread-{project_id}")))
-                                    .cursor_pointer()
-                                    .px_1()
-                                    .hover(|style| style.text_color(rgba(theme.sidebar_foreground)))
-                                    .child("+")
-                                    .on_click(cx.listener(move |shell, _, _, cx| {
-                                        shell.new_thread_in(Some(new_id.clone()), cx);
-                                    })),
-                            ),
-                    )
-                    .children(threads.into_iter().map(|(id, title, pinned, running)| {
-                        let open = id.clone();
-                        let active = selected.as_deref() == Some(id.as_str())
-                            && self.navigation.settings.is_none();
-                        div()
-                            .id(SharedString::from(format!("thread-{id}")))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px(px(LAYOUT.sidebar_row_inset))
-                            .h(px(32.))
-                            .rounded(px(METRICS.radius_md))
-                            .text_size(px(METRICS.text_sm))
-                            .cursor_pointer()
-                            .when(active, |row| row.bg(rgba(theme.sidebar_row_selected)))
-                            .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
-                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
-                            .when(pinned, |row| row.child(div().text_xs().child("★")))
-                            .when(running, |row| row.child(div().text_xs().child("●")))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.open_thread(open.clone(), cx);
-                            }))
-                    }))
-            }));
-        if empty {
-            list.child(
-                div()
-                    .px(px(LAYOUT.sidebar_row_inset))
-                    .py_2()
-                    .text_size(px(METRICS.text_xs))
-                    .text_color(rgba(theme.sidebar_muted_foreground))
-                    .child("No projects yet"),
-            )
-            .into_any_element()
-        } else {
-            list.into_any_element()
+    fn live_threads(&self) -> AnyElement {
+        match &self.sidebar_list {
+            Some(list) => list.clone().into_any_element(),
+            None => div().into_any_element(),
         }
     }
 
@@ -506,6 +502,7 @@ impl Shell {
                     .p(px(LAYOUT.sidebar_inset))
                     .child(
                         div()
+                            .id("sidebar-search")
                             .flex()
                             .flex_1()
                             .min_w_0()
@@ -516,8 +513,15 @@ impl Shell {
                             .rounded(px(METRICS.radius_md))
                             .text_size(px(METRICS.text_sm))
                             .text_color(rgba(theme.sidebar_muted_foreground))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
                             .child(div().text_color(rgba(theme.sidebar_icon)).child("⌕"))
-                            .child("Search"),
+                            .child("Search")
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                if let Some(main) = shell.live_main.clone() {
+                                    main.update(cx, |main, cx| main.open_palette(window, cx));
+                                }
+                            })),
                     )
                     .child(icon_button("❑"))
                     .child(icon_button("✎")),
@@ -532,7 +536,7 @@ impl Shell {
                     .min_h_0()
                     .px(px(LAYOUT.sidebar_inset))
                     .child(if self.app.live.is_some() {
-                        self.live_threads(theme, cx)
+                        self.live_threads()
                     } else if self.app.fixture_preview {
                         div()
                             .id("sidebar-sample-thread")
@@ -586,11 +590,15 @@ impl Shell {
                     .flex_col()
                     .gap_1()
                     .child(self.settings_button(SettingsPage::General, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Providers, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Appearance, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Keybindings, theme, window, cx))
                     .child(self.settings_button(SettingsPage::SourceControl, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Worktrees, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx)),
+                    .child(self.settings_button(SettingsPage::Connections, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::More, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Work, theme, window, cx)),
             )
     }
 
@@ -638,14 +646,20 @@ impl Render for Shell {
             .bg(rgba(theme.background))
             .text_color(rgba(theme.foreground))
             .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if let Some(main) = shell.live_main.clone()
+                    && main.update(cx, |main, cx| main.handle_key(event, window, cx))
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 match key_intent(event) {
                     Some(KeyIntent::Next) => window.focus_next(),
                     Some(KeyIntent::Previous) => window.focus_prev(),
                     _ => return,
                 }
                 cx.stop_propagation();
-            })
+            }))
             .child(self.sidebar(theme, window, cx))
             .child(
                 div()
@@ -690,8 +704,8 @@ mod tests {
 
     #[test]
     fn settings_switching_preserves_the_primary_route() {
-        let (primary, mut nav) = Navigation::initial("settings-providers", false);
-        assert_eq!(primary, "settings-providers");
+        let (primary, mut nav) = Navigation::initial("settings-secrets", false);
+        assert_eq!(primary, "settings-secrets");
         assert_eq!(nav.settings, None);
         nav.toggle_settings(SettingsPage::General);
         assert_eq!(nav.settings, Some(SettingsPage::General));
@@ -708,7 +722,9 @@ mod tests {
             SettingsPage::General,
             SettingsPage::Appearance,
             SettingsPage::SourceControl,
+            SettingsPage::Providers,
             SettingsPage::Worktrees,
+            SettingsPage::Connections,
             SettingsPage::Maintenance,
         ] {
             let (primary, mut nav) = Navigation::initial(page.screen_id(), false);

@@ -10,6 +10,8 @@
 
 use serde_json::Value;
 
+use crate::app::logic::pin_order::compare_pinned;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectEntry {
     pub(crate) id: String,
@@ -30,6 +32,7 @@ pub(crate) struct ThreadEntry {
     /// The shell's `status`: idle, starting, running, waiting, error, and so on.
     pub(crate) status: String,
     pub(crate) pinned_at: Option<String>,
+    pub(crate) pin_order_key: Option<String>,
     pub(crate) archived_at: Option<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
@@ -69,6 +72,7 @@ impl ThreadEntry {
             title: text(value, "title").unwrap_or_default(),
             status: text(value, "status").unwrap_or_else(|| "idle".into()),
             pinned_at: text(value, "pinnedAt"),
+            pin_order_key: text(value, "pinOrderKey"),
             archived_at: text(value, "archivedAt"),
             created_at: text(value, "createdAt").unwrap_or_default(),
             updated_at: text(value, "updatedAt").unwrap_or_default(),
@@ -165,6 +169,13 @@ impl ShellModel {
                         .cmp(&a.is_pinned())
                         .then_with(|| b.updated_at.cmp(&a.updated_at))
                         .then_with(|| a.id.cmp(&b.id))
+                });
+                let pinned = threads.iter().take_while(|thread| thread.is_pinned()).count();
+                threads[..pinned].sort_by(|a, b| {
+                    compare_pinned(
+                        (&a.id, a.pin_order_key.as_deref(), &a.created_at),
+                        (&b.id, b.pin_order_key.as_deref(), &b.created_at),
+                    )
                 });
                 SidebarProject { project, threads }
             })
@@ -459,6 +470,27 @@ mod tests {
             model.apply(&json!({"kind": "snapshot-required"})),
             ShellUpdate::Resubscribe
         );
+    }
+
+    #[test]
+    fn pinned_threads_follow_their_order_keys() {
+        let mut model = ShellModel::default();
+        let keyed = |id: &str, key: Option<&str>, created: &str| {
+            let mut value = thread(id, "p1", id, "2026-01-01T00:00:00.000Z");
+            value["pinnedAt"] = json!("2026-01-01T00:00:00.000Z");
+            value["pinOrderKey"] = json!(key);
+            value["createdAt"] = json!(created);
+            value
+        };
+        let threads = vec![
+            keyed("a", Some("m"), "2026-01-01T00:00:00.000Z"),
+            keyed("b", None, "2026-01-03T00:00:00.000Z"),
+            keyed("c", Some("b"), "2026-01-02T00:00:00.000Z"),
+            keyed("d", None, "2026-01-04T00:00:00.000Z"),
+        ];
+        model.apply(&json!({"kind": "snapshot", "snapshot": {"snapshotSequence": 2, "projects": [project("p1", "P")], "threads": threads, "archivedThreads": []}}));
+        let order: Vec<&str> = model.sidebar()[0].threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(order, ["c", "a", "d", "b"]);
     }
 
     #[test]

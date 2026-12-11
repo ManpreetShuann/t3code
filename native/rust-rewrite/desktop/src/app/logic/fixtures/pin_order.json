@@ -1,0 +1,2364 @@
+{
+ "between": [
+  {
+   "before": null,
+   "after": null,
+   "key": "n"
+  },
+  {
+   "before": null,
+   "after": "n",
+   "key": "h"
+  },
+  {
+   "before": null,
+   "after": "nn",
+   "key": "h"
+  },
+  {
+   "before": null,
+   "after": "b",
+   "key": "an"
+  },
+  {
+   "before": null,
+   "after": "ab",
+   "key": "aan"
+  },
+  {
+   "before": null,
+   "after": "0b",
+   "key": "0an"
+  },
+  {
+   "before": null,
+   "after": "0nn",
+   "key": "0h"
+  },
+  {
+   "before": null,
+   "after": "t",
+   "key": "k"
+  },
+  {
+   "before": null,
+   "after": "zz",
+   "key": "n"
+  },
+  {
+   "before": null,
+   "after": "mmm",
+   "key": "g"
+  },
+  {
+   "before": null,
+   "after": "c",
+   "key": "b"
+  },
+  {
+   "before": null,
+   "after": "d",
+   "key": "c"
+  },
+  {
+   "before": null,
+   "after": "bn",
+   "key": "b"
+  },
+  {
+   "before": null,
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": null,
+   "key": "u"
+  },
+  {
+   "before": "n",
+   "after": "n",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "nn",
+   "key": "nh"
+  },
+  {
+   "before": "n",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "t",
+   "key": "q"
+  },
+  {
+   "before": "n",
+   "after": "zz",
+   "key": "t"
+  },
+  {
+   "before": "n",
+   "after": "mmm",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "n",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": null,
+   "key": "u"
+  },
+  {
+   "before": "nn",
+   "after": "n",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "nn",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "t",
+   "key": "q"
+  },
+  {
+   "before": "nn",
+   "after": "zz",
+   "key": "t"
+  },
+  {
+   "before": "nn",
+   "after": "mmm",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "nn",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "b",
+   "after": null,
+   "key": "o"
+  },
+  {
+   "before": "b",
+   "after": "n",
+   "key": "h"
+  },
+  {
+   "before": "b",
+   "after": "nn",
+   "key": "h"
+  },
+  {
+   "before": "b",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "b",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "b",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "b",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "b",
+   "after": "t",
+   "key": "k"
+  },
+  {
+   "before": "b",
+   "after": "zz",
+   "key": "n"
+  },
+  {
+   "before": "b",
+   "after": "mmm",
+   "key": "h"
+  },
+  {
+   "before": "b",
+   "after": "c",
+   "key": "bn"
+  },
+  {
+   "before": "b",
+   "after": "d",
+   "key": "c"
+  },
+  {
+   "before": "b",
+   "after": "bn",
+   "key": "bh"
+  },
+  {
+   "before": "b",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "ab",
+   "after": null,
+   "key": "n"
+  },
+  {
+   "before": "ab",
+   "after": "n",
+   "key": "h"
+  },
+  {
+   "before": "ab",
+   "after": "nn",
+   "key": "h"
+  },
+  {
+   "before": "ab",
+   "after": "b",
+   "key": "ao"
+  },
+  {
+   "before": "ab",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "ab",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "ab",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "ab",
+   "after": "t",
+   "key": "k"
+  },
+  {
+   "before": "ab",
+   "after": "zz",
+   "key": "n"
+  },
+  {
+   "before": "ab",
+   "after": "mmm",
+   "key": "g"
+  },
+  {
+   "before": "ab",
+   "after": "c",
+   "key": "b"
+  },
+  {
+   "before": "ab",
+   "after": "d",
+   "key": "c"
+  },
+  {
+   "before": "ab",
+   "after": "bn",
+   "key": "b"
+  },
+  {
+   "before": "ab",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "0b",
+   "after": null,
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "n",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "nn",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "b",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "ab",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "0b",
+   "after": "0nn",
+   "key": "0h"
+  },
+  {
+   "before": "0b",
+   "after": "t",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "zz",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "mmm",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "c",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "d",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "bn",
+   "key": "0o"
+  },
+  {
+   "before": "0b",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "0nn",
+   "after": null,
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "n",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "nn",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "b",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "ab",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "0nn",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "0nn",
+   "after": "t",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "zz",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "mmm",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "c",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "d",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "bn",
+   "key": "0u"
+  },
+  {
+   "before": "0nn",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": null,
+   "key": "x"
+  },
+  {
+   "before": "t",
+   "after": "n",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "nn",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "t",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "zz",
+   "key": "w"
+  },
+  {
+   "before": "t",
+   "after": "mmm",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "t",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": null,
+   "key": "zzn"
+  },
+  {
+   "before": "zz",
+   "after": "n",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "nn",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "t",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "zz",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "mmm",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "zz",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": null,
+   "key": "t"
+  },
+  {
+   "before": "mmm",
+   "after": "n",
+   "key": "mt"
+  },
+  {
+   "before": "mmm",
+   "after": "nn",
+   "key": "n"
+  },
+  {
+   "before": "mmm",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "t",
+   "key": "q"
+  },
+  {
+   "before": "mmm",
+   "after": "zz",
+   "key": "t"
+  },
+  {
+   "before": "mmm",
+   "after": "mmm",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "mmm",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": null,
+   "key": "o"
+  },
+  {
+   "before": "c",
+   "after": "n",
+   "key": "i"
+  },
+  {
+   "before": "c",
+   "after": "nn",
+   "key": "i"
+  },
+  {
+   "before": "c",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": "t",
+   "key": "l"
+  },
+  {
+   "before": "c",
+   "after": "zz",
+   "key": "o"
+  },
+  {
+   "before": "c",
+   "after": "mmm",
+   "key": "h"
+  },
+  {
+   "before": "c",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": "d",
+   "key": "cn"
+  },
+  {
+   "before": "c",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "c",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": null,
+   "key": "p"
+  },
+  {
+   "before": "d",
+   "after": "n",
+   "key": "i"
+  },
+  {
+   "before": "d",
+   "after": "nn",
+   "key": "i"
+  },
+  {
+   "before": "d",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "t",
+   "key": "l"
+  },
+  {
+   "before": "d",
+   "after": "zz",
+   "key": "o"
+  },
+  {
+   "before": "d",
+   "after": "mmm",
+   "key": "i"
+  },
+  {
+   "before": "d",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "d",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "bn",
+   "after": null,
+   "key": "o"
+  },
+  {
+   "before": "bn",
+   "after": "n",
+   "key": "h"
+  },
+  {
+   "before": "bn",
+   "after": "nn",
+   "key": "h"
+  },
+  {
+   "before": "bn",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "bn",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "bn",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "bn",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "bn",
+   "after": "t",
+   "key": "k"
+  },
+  {
+   "before": "bn",
+   "after": "zz",
+   "key": "n"
+  },
+  {
+   "before": "bn",
+   "after": "mmm",
+   "key": "h"
+  },
+  {
+   "before": "bn",
+   "after": "c",
+   "key": "bu"
+  },
+  {
+   "before": "bn",
+   "after": "d",
+   "key": "c"
+  },
+  {
+   "before": "bn",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "bn",
+   "after": "n!",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": null,
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "n",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "nn",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "b",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "ab",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "0b",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "0nn",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "t",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "zz",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "mmm",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "c",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "d",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "bn",
+   "key": null
+  },
+  {
+   "before": "n!",
+   "after": "n!",
+   "key": null
+  }
+ ],
+ "spread": [
+  {
+   "count": 0,
+   "keys": []
+  },
+  {
+   "count": 1,
+   "keys": [
+    "nb"
+   ]
+  },
+  {
+   "count": 2,
+   "keys": [
+    "ir",
+    "rj"
+   ]
+  },
+  {
+   "count": 3,
+   "keys": [
+    "gn",
+    "nb",
+    "tn"
+   ]
+  },
+  {
+   "count": 5,
+   "keys": [
+    "ej",
+    "ir",
+    "nb",
+    "rj",
+    "vr"
+   ]
+  },
+  {
+   "count": 10,
+   "keys": [
+    "cj",
+    "et",
+    "hc",
+    "jm",
+    "lv",
+    "of",
+    "qo",
+    "sy",
+    "vh",
+    "xr"
+   ]
+  },
+  {
+   "count": 25,
+   "keys": [
+    "bb",
+    "cb",
+    "db",
+    "eb",
+    "fb",
+    "gb",
+    "hb",
+    "ib",
+    "jb",
+    "kb",
+    "lb",
+    "mb",
+    "nb",
+    "ob",
+    "pb",
+    "qb",
+    "rb",
+    "sb",
+    "tb",
+    "ub",
+    "vb",
+    "wb",
+    "xb",
+    "yb",
+    "zb"
+   ]
+  },
+  {
+   "count": 26,
+   "keys": [
+    "az",
+    "by",
+    "cx",
+    "dw",
+    "ev",
+    "fu",
+    "gt",
+    "hs",
+    "ir",
+    "jq",
+    "kp",
+    "lo",
+    "mn",
+    "nn",
+    "om",
+    "pl",
+    "qk",
+    "rj",
+    "si",
+    "th",
+    "ug",
+    "vf",
+    "we",
+    "xd",
+    "yc",
+    "zb"
+   ]
+  },
+  {
+   "count": 27,
+   "keys": [
+    "ay",
+    "bw",
+    "cu",
+    "dt",
+    "er",
+    "fp",
+    "gn",
+    "hl",
+    "ij",
+    "jh",
+    "kg",
+    "le",
+    "mc",
+    "nb",
+    "ny",
+    "ow",
+    "pu",
+    "qt",
+    "rr",
+    "sp",
+    "tn",
+    "ul",
+    "vj",
+    "wh",
+    "xg",
+    "ye",
+    "zc"
+   ]
+  },
+  {
+   "count": 30,
+   "keys": [
+    "aw",
+    "bs",
+    "cn",
+    "dj",
+    "ef",
+    "fb",
+    "fx",
+    "gs",
+    "ho",
+    "ik",
+    "jg",
+    "kc",
+    "kx",
+    "lt",
+    "mp",
+    "nl",
+    "oh",
+    "pd",
+    "py",
+    "qu",
+    "rq",
+    "sm",
+    "ti",
+    "ud",
+    "uz",
+    "vv",
+    "wr",
+    "xn",
+    "yi",
+    "ze"
+   ]
+  },
+  {
+   "count": 100,
+   "keys": [
+    "ah",
+    "an",
+    "au",
+    "bb",
+    "bh",
+    "bo",
+    "bv",
+    "cc",
+    "ci",
+    "cp",
+    "cw",
+    "dc",
+    "dj",
+    "dq",
+    "dw",
+    "ed",
+    "ek",
+    "eq",
+    "ex",
+    "fe",
+    "fl",
+    "fr",
+    "fy",
+    "gf",
+    "gl",
+    "gs",
+    "gz",
+    "hf",
+    "hm",
+    "ht",
+    "hz",
+    "ig",
+    "in",
+    "iu",
+    "jb",
+    "jh",
+    "jo",
+    "ju",
+    "kb",
+    "ki",
+    "ko",
+    "kv",
+    "lc",
+    "li",
+    "lp",
+    "lw",
+    "md",
+    "mj",
+    "mq",
+    "mx",
+    "nd",
+    "nk",
+    "nr",
+    "nx",
+    "oe",
+    "ol",
+    "os",
+    "oy",
+    "pf",
+    "pm",
+    "ps",
+    "pz",
+    "qg",
+    "qm",
+    "qt",
+    "rb",
+    "rg",
+    "rn",
+    "ru",
+    "sb",
+    "sh",
+    "so",
+    "sv",
+    "tb",
+    "ti",
+    "tp",
+    "tv",
+    "uc",
+    "uj",
+    "up",
+    "uw",
+    "vd",
+    "vk",
+    "vq",
+    "vx",
+    "we",
+    "wk",
+    "wr",
+    "wy",
+    "xe",
+    "xl",
+    "xs",
+    "xy",
+    "yf",
+    "ym",
+    "yt",
+    "yz",
+    "zg",
+    "zn",
+    "zt"
+   ]
+  }
+ ],
+ "active": [
+  {
+   "timestamp": 0,
+   "key": "0zzzzzzzzzzn"
+  },
+  {
+   "timestamp": 1,
+   "key": "0zzzzzzzzzyn"
+  },
+  {
+   "timestamp": 1700000000000,
+   "key": "0zrwiwyeepjn"
+  },
+  {
+   "timestamp": 1767225600000,
+   "key": "0zrnzgwmctjn"
+  },
+  {
+   "timestamp": 9000000000000000,
+   "key": "0aaaaaaaaaan"
+  }
+ ],
+ "reorders": [
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "a",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "c"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "b",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "d"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "c",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "f"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "d",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "d",
+     "orderKey": "q"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "a",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "0t"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "b",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "d"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "c",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "f"
+    }
+   ]
+  },
+  {
+   "name": "keyed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "b",
+    "b": "d",
+    "c": "f",
+    "d": "h"
+   },
+   "moved": "d",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "d",
+     "orderKey": "q"
+    }
+   ]
+  },
+  {
+   "name": "tight",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "n",
+    "b": "nb",
+    "c": "o"
+   },
+   "moved": "a",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "h"
+    }
+   ]
+  },
+  {
+   "name": "tight",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "n",
+    "b": "nb",
+    "c": "o"
+   },
+   "moved": "b",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "nn"
+    }
+   ]
+  },
+  {
+   "name": "tight",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "n",
+    "b": "nb",
+    "c": "o"
+   },
+   "moved": "c",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "u"
+    }
+   ]
+  },
+  {
+   "name": "tight",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "n",
+    "b": "nb",
+    "c": "o"
+   },
+   "moved": "a",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "0t"
+    }
+   ]
+  },
+  {
+   "name": "tight",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "n",
+    "b": "nb",
+    "c": "o"
+   },
+   "moved": "b",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "nn"
+    }
+   ]
+  },
+  {
+   "name": "tight",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "n",
+    "b": "nb",
+    "c": "o"
+   },
+   "moved": "c",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "u"
+    }
+   ]
+  },
+  {
+   "name": "keyless",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {},
+   "moved": "a",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "gn"
+    },
+    {
+     "id": "b",
+     "orderKey": "nb"
+    },
+    {
+     "id": "c",
+     "orderKey": "tn"
+    }
+   ]
+  },
+  {
+   "name": "keyless",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {},
+   "moved": "b",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "gn"
+    },
+    {
+     "id": "b",
+     "orderKey": "nb"
+    },
+    {
+     "id": "c",
+     "orderKey": "tn"
+    }
+   ]
+  },
+  {
+   "name": "keyless",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {},
+   "moved": "c",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "gn"
+    },
+    {
+     "id": "b",
+     "orderKey": "nb"
+    },
+    {
+     "id": "c",
+     "orderKey": "tn"
+    }
+   ]
+  },
+  {
+   "name": "keyless",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {},
+   "moved": "a",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "gn"
+    },
+    {
+     "id": "b",
+     "orderKey": "nb"
+    },
+    {
+     "id": "c",
+     "orderKey": "tn"
+    }
+   ]
+  },
+  {
+   "name": "keyless",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {},
+   "moved": "b",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "gn"
+    },
+    {
+     "id": "b",
+     "orderKey": "nb"
+    },
+    {
+     "id": "c",
+     "orderKey": "tn"
+    }
+   ]
+  },
+  {
+   "name": "keyless",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {},
+   "moved": "c",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "gn"
+    },
+    {
+     "id": "b",
+     "orderKey": "nb"
+    },
+    {
+     "id": "c",
+     "orderKey": "tn"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "a",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "ff"
+    },
+    {
+     "id": "b",
+     "orderKey": "kk"
+    },
+    {
+     "id": "c",
+     "orderKey": "pq"
+    },
+    {
+     "id": "d",
+     "orderKey": "uv"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "b",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "h"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "c",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "ff"
+    },
+    {
+     "id": "b",
+     "orderKey": "kk"
+    },
+    {
+     "id": "c",
+     "orderKey": "pq"
+    },
+    {
+     "id": "d",
+     "orderKey": "uv"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "d",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "d",
+     "orderKey": "t"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "a",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "ff"
+    },
+    {
+     "id": "b",
+     "orderKey": "kk"
+    },
+    {
+     "id": "c",
+     "orderKey": "pq"
+    },
+    {
+     "id": "d",
+     "orderKey": "uv"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "b",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "h"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "c",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "ff"
+    },
+    {
+     "id": "b",
+     "orderKey": "kk"
+    },
+    {
+     "id": "c",
+     "orderKey": "pq"
+    },
+    {
+     "id": "d",
+     "orderKey": "uv"
+    }
+   ]
+  },
+  {
+   "name": "mixed",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "c",
+    "b": null,
+    "c": "m",
+    "d": null
+   },
+   "moved": "d",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "d",
+     "orderKey": "t"
+    }
+   ]
+  },
+  {
+   "name": "hidden",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "c",
+    "b": "k",
+    "c": "q",
+    "hidden1": "h",
+    "hidden2": "n"
+   },
+   "moved": "a",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "f"
+    }
+   ]
+  },
+  {
+   "name": "hidden",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "c",
+    "b": "k",
+    "c": "q",
+    "hidden1": "h",
+    "hidden2": "n"
+   },
+   "moved": "b",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "j"
+    }
+   ]
+  },
+  {
+   "name": "hidden",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "c",
+    "b": "k",
+    "c": "q",
+    "hidden1": "h",
+    "hidden2": "n"
+   },
+   "moved": "c",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "s"
+    }
+   ]
+  },
+  {
+   "name": "hidden",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "c",
+    "b": "k",
+    "c": "q",
+    "hidden1": "h",
+    "hidden2": "n"
+   },
+   "moved": "a",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "0t"
+    }
+   ]
+  },
+  {
+   "name": "hidden",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "c",
+    "b": "k",
+    "c": "q",
+    "hidden1": "h",
+    "hidden2": "n"
+   },
+   "moved": "b",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "b",
+     "orderKey": "j"
+    }
+   ]
+  },
+  {
+   "name": "hidden",
+   "ordered": [
+    "a",
+    "b",
+    "c"
+   ],
+   "keys": {
+    "a": "c",
+    "b": "k",
+    "c": "q",
+    "hidden1": "h",
+    "hidden2": "n"
+   },
+   "moved": "c",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "s"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "a",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "g"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "b",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "ff"
+    },
+    {
+     "id": "b",
+     "orderKey": "kk"
+    },
+    {
+     "id": "c",
+     "orderKey": "pq"
+    },
+    {
+     "id": "d",
+     "orderKey": "uv"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "c",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "t"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "d",
+   "topKey": null,
+   "assignments": [
+    {
+     "id": "d",
+     "orderKey": "t"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "a",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "0t"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "b",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "a",
+     "orderKey": "ff"
+    },
+    {
+     "id": "b",
+     "orderKey": "kk"
+    },
+    {
+     "id": "c",
+     "orderKey": "pq"
+    },
+    {
+     "id": "d",
+     "orderKey": "uv"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "c",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "c",
+     "orderKey": "t"
+    }
+   ]
+  },
+  {
+   "name": "dupes",
+   "ordered": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "keys": {
+    "a": "m",
+    "b": "m",
+    "c": "m",
+    "d": "z"
+   },
+   "moved": "d",
+   "topKey": "0mm",
+   "assignments": [
+    {
+     "id": "d",
+     "orderKey": "t"
+    }
+   ]
+  }
+ ],
+ "threads": [
+  {
+   "id": "t1",
+   "createdAt": "2026-01-01T00:00:00.000Z",
+   "pinOrderKey": "m"
+  },
+  {
+   "id": "t2",
+   "createdAt": "2026-01-03T00:00:00.000Z",
+   "pinOrderKey": null
+  },
+  {
+   "id": "t3",
+   "createdAt": "2026-01-02T00:00:00.000Z",
+   "pinOrderKey": "b"
+  },
+  {
+   "id": "t4",
+   "createdAt": "2026-01-05T00:00:00.000Z"
+  },
+  {
+   "id": "t5",
+   "createdAt": "2026-01-04T00:00:00.000Z",
+   "pinOrderKey": "m"
+  }
+ ],
+ "sorted": [
+  "t3",
+  "t1",
+  "t5",
+  "t4",
+  "t2"
+ ]
+}

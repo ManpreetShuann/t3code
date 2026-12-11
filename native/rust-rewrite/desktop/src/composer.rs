@@ -70,8 +70,8 @@ pub fn bind(cx: &mut App) {
             NewLine,
             Some("MultilineComposer && !ProjectSendShortcut"),
         ),
-        KeyBinding::new("up", Up, Some("MultilineComposer")),
-        KeyBinding::new("down", Down, Some("MultilineComposer")),
+        KeyBinding::new("up", Up, Some("MultilineComposer && !MenuOpen")),
+        KeyBinding::new("down", Down, Some("MultilineComposer && !MenuOpen")),
         KeyBinding::new("shift-up", SelectUp, Some("MultilineComposer")),
         KeyBinding::new("shift-down", SelectDown, Some("MultilineComposer")),
         KeyBinding::new("left", Left, Some("TestComposer")),
@@ -156,6 +156,31 @@ pub fn bind(cx: &mut App) {
 }
 
 pub struct SendRequested;
+
+/// A key the open mention/slash menu takes before the editor does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MenuKey {
+    Next,
+    Previous,
+    Accept,
+    Dismiss,
+}
+
+impl MenuKey {
+    fn from_event(event: &KeyDownEvent) -> Option<Self> {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.number_of_modifiers() != 0 {
+            return None;
+        }
+        match event.keystroke.key.as_str() {
+            "down" => Some(Self::Next),
+            "up" => Some(Self::Previous),
+            "enter" | "tab" => Some(Self::Accept),
+            "escape" => Some(Self::Dismiss),
+            _ => None,
+        }
+    }
+}
 
 /// A plain arrow on the current opt-in chat editor's visual boundary.
 /// The consumer rechecks this exact target before changing local input.
@@ -271,10 +296,22 @@ pub struct Composer {
     vertical_column: Option<VerticalColumn>,
     pointer_selecting: bool,
     locked: bool,
+    menu_keys: bool,
+    paste_attachments: bool,
     prompt_history_epoch: Option<u64>,
 }
 
 impl EventEmitter<SendRequested> for Composer {}
+impl EventEmitter<MenuKey> for Composer {}
+
+/// Clipboard content the composer hands to its owner as an attachment instead of inserting it.
+#[derive(Clone, Debug)]
+pub enum PastedContent {
+    Image { mime: &'static str, bytes: Vec<u8> },
+    Text(String),
+}
+
+impl EventEmitter<PastedContent> for Composer {}
 impl EventEmitter<HistoryRequested> for Composer {}
 
 impl Composer {
@@ -329,6 +366,8 @@ impl Composer {
             vertical_column: None,
             pointer_selecting: false,
             locked: false,
+            menu_keys: false,
+            paste_attachments: false,
             prompt_history_epoch: None,
         }
     }
@@ -343,6 +382,26 @@ impl Composer {
 
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
+    }
+
+    /// While true, Up, Down, Enter, Tab and Escape go to the menu as `MenuKey` events.
+    pub fn set_menu_keys(&mut self, active: bool) {
+        self.menu_keys = active;
+    }
+
+    pub fn set_paste_attachments(&mut self, active: bool) {
+        self.paste_attachments = active;
+    }
+
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// Replace a byte range with the caret after it, as one undoable edit.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if !self.locked && self.marked.is_none() && range.end <= self.text.len() {
+            self.replace(range, text, cx);
+        }
     }
 
     pub fn draft(&self) -> &str {
@@ -1307,7 +1366,9 @@ impl Render for Composer {
         let extra_height = window.line_height() * (self.display_rows - 1);
         div()
             .id("test-composer")
-            .key_context(if self.send_shortcut.is_some() {
+            .key_context(if self.send_shortcut.is_some() && self.menu_keys {
+                "TestComposer MultilineComposer ProjectSendShortcut MenuOpen"
+            } else if self.send_shortcut.is_some() {
                 "TestComposer MultilineComposer ProjectSendShortcut"
             } else if self.multiline {
                 "TestComposer MultilineComposer"
@@ -1355,6 +1416,16 @@ impl Render for Composer {
                 }),
             )
             .on_key_down(cx.listener(|input, event: &KeyDownEvent, window, cx| {
+                if input.menu_keys
+                    && !input.is_composing()
+                    && !event.is_held
+                    && input.is_focused(window)
+                    && let Some(key) = MenuKey::from_event(event)
+                {
+                    cx.emit(key);
+                    cx.stop_propagation();
+                    return;
+                }
                 let Some(shortcut) = input.send_shortcut else {
                     return;
                 };
@@ -1445,6 +1516,32 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &Paste, window, cx| {
                 if !input.take_selection_shortcut(cx) {
                     return;
+                }
+                if input.paste_attachments
+                    && let Some(item) = cx.read_from_clipboard()
+                {
+                    let image = item.entries().iter().find_map(|entry| match entry {
+                        gpui::ClipboardEntry::Image(image) => {
+                            Some((image.format.mime_type(), image.bytes.clone()))
+                        }
+                        _ => None,
+                    });
+                    if let Some((mime, bytes)) = image {
+                        cx.emit(PastedContent::Image { mime, bytes });
+                        return;
+                    }
+                    if let Some(text) = item.text() {
+                        let selected = input.selection();
+                        let exceeds = input.text.chars().count() - input.text[selected].chars().count()
+                            + text.chars().count()
+                            > crate::app::logic::attachments::MAX_INPUT_CHARS;
+                        if crate::app::logic::attachments::pasted_text_disposition(&text, true, exceeds)
+                            == crate::app::logic::attachments::PasteDisposition::Attachment
+                        {
+                            cx.emit(PastedContent::Text(text));
+                            return;
+                        }
+                    }
                 }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
                     && let Some(text) = clipboard_text(&text, input.multiline)

@@ -12,10 +12,10 @@ use t3_native_server::services::orch_engine::{
     state::ThreadState,
 };
 
-const UNPORTED: [&str; 2] = [
-    "watch sync with a wake that would send a message",
-    "workspace move into a folder that is checked on disk",
-];
+const UNPORTED: [&str; 1] = ["workspace move into a folder that is checked on disk"];
+
+/// Covered by `orch_pr_wake`, which supplies the provider and project policy a wake needs.
+const NEEDS_POLICY: [&str; 1] = ["watch sync with a wake that would send a message"];
 
 fn projected(before: &Value) -> ThreadState {
     if before.is_null() {
@@ -106,6 +106,9 @@ fn pull_request_sync_and_workspace_plans_match_the_original_capture() {
                 matches!(decided, Err(Rejection::Dispatch { .. })),
                 "{label}: {decided:?}"
             );
+            continue;
+        }
+        if NEEDS_POLICY.contains(&label) {
             continue;
         }
         if UNPORTED.contains(&label) {

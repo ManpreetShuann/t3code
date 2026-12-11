@@ -1,0 +1,38 @@
+{
+  "dark": {
+    "background": "#0a0a0a",
+    "foreground": "#fafafa",
+    "comment": "#737373",
+    "string": "#5ecc71",
+    "number": "#68cdf2",
+    "constant": "#ffd452",
+    "language_constant": "#68cdf2",
+    "keyword": "#ff678d",
+    "storage": "#ff678d",
+    "function": "#9d6afb",
+    "type": "#d568ea",
+    "variable": "#ffa359",
+    "parameter": "#a3a3a3",
+    "operator": "#636363",
+    "punctuation": "#636363",
+    "decorator": "#69b1ff"
+  },
+  "light": {
+    "background": "#ffffff",
+    "foreground": "#0a0a0a",
+    "comment": "#5c5c5c",
+    "string": "#106a2b",
+    "number": "#0b5267",
+    "constant": "#735b02",
+    "language_constant": "#0b5267",
+    "keyword": "#b12251",
+    "storage": "#b12251",
+    "function": "#693acf",
+    "type": "#912ba7",
+    "variable": "#8f4e17",
+    "parameter": "#4b4b4b",
+    "operator": "#4b4b4b",
+    "punctuation": "#4b4b4b",
+    "decorator": "#0d4c7d"
+  }
+}

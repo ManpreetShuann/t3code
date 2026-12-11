@@ -183,8 +183,32 @@ impl LiveStore {
         self.client.clone()
     }
 
+    /// The saved bearer for this server, for the plain HTTP routes the RPC socket does not carry.
+    pub(crate) fn bearer(&self) -> Option<String> {
+        self.plan.config.load(&self.origin).map(|session| session.bearer)
+    }
+
+    /// Fold an older page into the open thread, if it is still the one the page was read for.
+    pub(crate) fn apply_history(
+        &mut self,
+        thread_id: &str,
+        items: &[Value],
+        cursor: Option<String>,
+        has_more: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = self.thread.as_mut().filter(|thread| thread.thread_id == thread_id) {
+            thread.prepend_history(items, cursor, has_more);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn actions(&self) -> Option<Actions> {
-        self.client.clone().map(Actions::new)
+        let actions = Actions::new(self.client.clone()?);
+        Some(match self.bearer() {
+            Some(bearer) => actions.with_upload(self.origin.clone(), bearer),
+            None => actions,
+        })
     }
 
     fn restart(&mut self, cx: &mut Context<Self>) {
@@ -312,7 +336,7 @@ impl LiveStore {
         }));
     }
 
-    fn finish<T>(&mut self, result: &Result<T, String>, cx: &mut Context<Self>) {
+    pub(crate) fn finish<T>(&mut self, result: &Result<T, String>, cx: &mut Context<Self>) {
         self.notice = result.as_ref().err().cloned();
         cx.notify();
     }
@@ -399,6 +423,25 @@ impl LiveStore {
         };
         cx.spawn(async move |this, cx| {
             let result = actions.thread_action(action, &thread_id).await.map(|_| ());
+            let _ = this.update(cx, |store, cx| store.finish(&result, cx));
+            result
+        })
+    }
+
+    pub(crate) fn snooze_thread(
+        &mut self,
+        thread_id: String,
+        snoozed_until: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let Some(actions) = self.actions() else {
+            return Self::not_connected();
+        };
+        cx.spawn(async move |this, cx| {
+            let result = actions
+                .snooze_thread(&thread_id, snoozed_until.as_deref())
+                .await
+                .map(|_| ());
             let _ = this.update(cx, |store, cx| store.finish(&result, cx));
             result
         })

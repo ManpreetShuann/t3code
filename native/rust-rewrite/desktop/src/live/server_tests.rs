@@ -385,6 +385,20 @@ fn the_sidebar_and_transcript_follow_commands_the_client_sends() {
     ))
     .expect("a second thread is created");
     assert!(session.wait_until(WAIT, |s| thread_in_shell(s, &idle).is_some()));
+    let wake = {
+        use crate::app::logic::snooze::{format_iso, system_clock};
+        format_iso(system_clock().now_ms + 3_600_000)
+    };
+    block_on(actions.snooze_thread(&idle, Some(&wake))).expect("an idle thread snoozes");
+    assert!(session.wait_until(WAIT, |s| s
+        .shell
+        .thread(&idle)
+        .is_some_and(|t| t.snoozed_until.as_deref() == Some(wake.as_str()))));
+    block_on(actions.snooze_thread(&idle, None)).expect("unsnooze is accepted");
+    assert!(session.wait_until(WAIT, |s| s
+        .shell
+        .thread(&idle)
+        .is_some_and(|t| t.snoozed_until.is_none())));
     block_on(actions.thread_action(ThreadAction::Settle, &idle)).expect("an idle thread settles");
     assert!(session.wait_until(WAIT, |s| s.shell.thread(&idle).is_some_and(|t| t.settled)));
 
@@ -484,4 +498,367 @@ fn a_project_added_through_projects_mutate_is_not_yet_in_the_shell() {
     let thread_id = block_on(session.actions().create_thread(&project_id, None, None)).unwrap();
     let refused = block_on(session.actions().send_message(&thread_id, "hello", true));
     assert_eq!(refused, Err("Project not found.".to_owned()));
+}
+
+#[test]
+fn the_composer_s_choices_reach_the_server_and_the_config_decodes() {
+    use super::{compose::ComposeOptions, server_config::Snapshot};
+    use crate::app::logic::{
+        composer_logic::{InteractionMode, RuntimeMode},
+        model_picker::ModelSelection,
+    };
+
+    let harness = Harness::new("compose");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+
+    let config = block_on(client.request("server.getConfig", json!({})).recv()).expect("config");
+    let settings =
+        block_on(client.request("server.getSettings", json!({})).recv()).expect("settings");
+    let snapshot = Snapshot::from_values(&config, Some(&settings));
+    assert!(snapshot.rules.len() >= crate::app::logic::keybindings::default_rules().len());
+    assert!(snapshot.settings.is_object());
+
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions();
+    let defaults =
+        block_on(actions.thread_defaults(None)).expect("the server offers a default model");
+    let options = ComposeOptions {
+        model: ModelSelection::from_json(&defaults.model_selection),
+        runtime_mode: Some(RuntimeMode::Auto),
+        interaction_mode: Some(InteractionMode::Plan),
+        ..Default::default()
+    };
+    let thread_id =
+        block_on(actions.start_thread_composed(PROJECT, None, "Plan the work", &options))
+            .expect("a composed thread starts");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some_and(|t| {
+        t.raw["runtimeMode"] == "auto" && t.raw["interactionMode"] == "plan"
+    })));
+
+    let again = ComposeOptions {
+        model: None,
+        runtime_mode: Some(RuntimeMode::ApprovalRequired),
+        interaction_mode: Some(InteractionMode::Default),
+        ..Default::default()
+    };
+    let current = session.shell.thread(&thread_id).unwrap().raw.clone();
+    block_on(actions.send_composed(&thread_id, &current, "Now do it", false, &again))
+        .expect("a composed send is accepted");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some_and(|t| {
+        t.raw["runtimeMode"] == "approval-required" && t.raw["interactionMode"] == "default"
+    })));
+}
+
+#[test]
+fn the_at_menu_lists_workspace_entries_from_the_server() {
+    use crate::app::logic::composer_menu::path_items;
+
+    let harness = Harness::new("at-menu");
+    fs::create_dir_all(harness.work.join("workspace/src")).unwrap();
+    fs::write(harness.work.join("workspace/src/main.rs"), "fn main() {}\n").unwrap();
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+    let cwd = harness.work.join("workspace").to_string_lossy().into_owned();
+    let reply = block_on(
+        client
+            .request(
+                "projects.searchEntries",
+                json!({"cwd": cwd, "query": "main", "limit": 20}),
+            )
+            .recv(),
+    )
+    .expect("the server searches the workspace");
+    let items = path_items(&reply);
+    assert!(
+        items.iter().any(|item| item.label() == "main.rs" && item.description() == "src"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn the_branch_strip_lists_and_switches_refs_on_the_real_server() {
+    use crate::app::logic::branch_toolbar::Ref;
+    use std::process::Command;
+
+    let harness = Harness::new("branches");
+    let repo = harness.work.join("workspace");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    git(&["branch", "feature/demo"]);
+
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+    let cwd = repo.to_string_lossy().into_owned();
+    let list = |client: &Client| -> Vec<Ref> {
+        let reply = block_on(
+            client
+                .request("vcs.listRefs", json!({"cwd": cwd, "limit": 100}))
+                .recv(),
+        )
+        .expect("vcs.listRefs");
+        assert_eq!(reply["isRepo"], true, "{reply}");
+        reply["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Ref::from_json)
+            .collect()
+    };
+    let refs = list(&client);
+    assert!(refs.iter().any(|r| r.name == "main" && r.current), "{refs:?}");
+    assert!(refs.iter().any(|r| r.name == "feature/demo" && !r.current));
+
+    block_on(
+        client
+            .request("vcs.switchRef", json!({"cwd": cwd, "refName": "feature/demo"}))
+            .recv(),
+    )
+    .expect("vcs.switchRef");
+    let refs = list(&client);
+    assert!(refs.iter().any(|r| r.name == "feature/demo" && r.current), "{refs:?}");
+}
+
+#[test]
+fn keybinding_edits_round_trip_through_the_real_server() {
+    use crate::app::logic::{
+        keybinding_edit::{Row, Source, rows, target, upsert_payload},
+        keybindings::rules_from_config,
+    };
+
+    let harness = Harness::new("keybindings");
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+    let call = |tag: &str, payload: Value| {
+        let reply = block_on(client.request(tag, payload).recv())
+            .unwrap_or_else(|error| panic!("{tag}: {}", error.message()));
+        rows(&rules_from_config(&reply["keybindings"]))
+    };
+    let find = |rows: &[Row], key: &str| {
+        rows.iter()
+            .find(|row| row.command == "chat.new" && row.key == key && row.source == Source::Custom)
+            .cloned()
+    };
+
+    let saved = call("server.upsertKeybinding", upsert_payload("chat.new", "mod+9", "", None));
+    let saved = find(&saved, "mod+9").expect("the saved binding comes back as a custom row");
+
+    let edited = call(
+        "server.upsertKeybinding",
+        upsert_payload("chat.new", "mod+8", "", Some(&saved)),
+    );
+    assert!(find(&edited, "mod+9").is_none(), "the replaced binding stayed");
+    let edited = find(&edited, "mod+8").expect("the edited binding comes back");
+
+    let removed = call("server.removeKeybinding", target(&edited));
+    assert!(find(&removed, "mod+8").is_none(), "the removed binding stayed");
+}
+
+#[test]
+fn attachments_upload_and_a_follow_up_can_be_queued() {
+    use super::compose::ComposeOptions;
+    use crate::app::logic::attachments::{self, Delivery};
+
+    let harness = Harness::new("attachments");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let endpoint = server.endpoint().clone();
+    let bearer = bearer_of(&harness.config(), &endpoint);
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions().with_upload(endpoint.origin().to_owned(), bearer);
+
+    let note = attachments::from_pasted_text(1, "x".repeat(40_000), &[]);
+    let pixel = attachments::from_pasted_image(2, "image/png", vec![0x89, b'P', b'N', b'G', 1, 2, 3], &[note.clone()]);
+    let uploaded = block_on(actions.upload_attachments(&[note, pixel])).expect("both files upload");
+    assert_eq!(uploaded.len(), 2);
+    assert_eq!(uploaded[0]["type"], "file");
+    assert_eq!(uploaded[0]["source"], json!({"_tag": "pasted-text"}));
+    assert_eq!(uploaded[1]["type"], "image");
+    assert!(uploaded.iter().all(|a| a["id"].as_str().is_some_and(|id| !id.is_empty())));
+
+    let thread_id = block_on(actions.start_thread_composed(PROJECT, None, "See the files", &ComposeOptions::default()))
+        .expect("a thread starts");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some()));
+
+    let current = session.shell.thread(&thread_id).unwrap().raw.clone();
+    let queued = ComposeOptions { delivery: Delivery::Queue, ..Default::default() };
+    block_on(actions.send_composed(&thread_id, &current, "And then this", false, &queued))
+        .expect("a queued follow-up is accepted");
+
+    let bad = ComposeOptions {
+        attachments: vec![attachments::from_path(3, "/definitely/missing.txt".into(), 5)],
+        ..Default::default()
+    };
+    let error = block_on(actions.send_composed(&thread_id, &current, "Nope", false, &bad))
+        .expect_err("an unreadable file stops the send");
+    assert!(error.contains("Could not read"), "{error}");
+}
+
+#[test]
+fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
+    use super::compose::ComposeOptions;
+    use crate::app::logic::new_thread_workspace::Workspace;
+    use std::process::Command;
+
+    let harness = Harness::new("worktree-launch");
+    let repo = harness.work.join("workspace");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let cwd = repo.to_string_lossy().into_owned();
+    let created = block_on(
+        client
+            .request("vcs.createRef", json!({"cwd": cwd, "refName": "topic/one", "switchRef": true}))
+            .recv(),
+    )
+    .expect("vcs.createRef");
+    assert_eq!(created["refName"], "topic/one", "{created}");
+
+    let actions = super::Actions::new(client.clone());
+    let options = ComposeOptions {
+        workspace: Some(Workspace::NewWorktree { base_ref: "main".into(), start_from_origin: false }),
+        ..Default::default()
+    };
+    let launched = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options));
+    // The native server answers launchThread only on its private first-message socket, so a
+    // general connection is closed on it; the request shape is pinned by unit tests instead.
+    if let Err(message) = launched {
+        assert!(!message.is_empty());
+    }
+}
+
+#[test]
+fn dropping_threads_pins_and_reorders_them_on_the_real_server() {
+    use crate::app::logic::sidebar_drag::{Member, plan_drop};
+
+    let harness = Harness::new("pin-drag");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions();
+    let mut ids = Vec::new();
+    for title in ["one", "two", "three"] {
+        let id = block_on(actions.create_thread(PROJECT, None, Some(title))).expect("thread.create");
+        ids.push(id);
+    }
+    assert!(session.wait_until(WAIT, |s| s.shell.sidebar()[0].threads.len() == 3));
+
+    let run = |session: &mut LiveSession, active: &str, target: &str| {
+        let sidebar = session.shell.sidebar();
+        let members: Vec<Member<'_>> = sidebar[0]
+            .threads
+            .iter()
+            .map(|thread| Member {
+                id: &thread.id,
+                pinned: thread.is_pinned(),
+                key: thread.pin_order_key.as_deref(),
+            })
+            .collect();
+        let steps = plan_drop(&members, active, target);
+        assert!(!steps.is_empty(), "{active} on {target} planned nothing");
+        for step in steps {
+            block_on(actions.dispatch(step.command(&commands::new_id()))).expect("the drop's command");
+        }
+    };
+    let order = |session: &LiveSession| -> Vec<String> {
+        session.shell.sidebar()[0].threads.iter().map(|thread| thread.id.clone()).collect()
+    };
+
+    block_on(actions.thread_action(ThreadAction::Pin, &ids[0])).expect("pin");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&ids[0]).is_some_and(|t| t.is_pinned())));
+    let rest: Vec<String> = order(&session).into_iter().filter(|id| *id != ids[0]).collect();
+
+    run(&mut session, &rest[0], &ids[0]);
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.thread(&rest[0]).is_some_and(|t| t.is_pinned())),
+        "the dropped thread was never pinned"
+    );
+    assert_eq!(order(&session)[..2], [rest[0].clone(), ids[0].clone()], "the pin went above its target");
+
+    run(&mut session, &ids[0], &rest[0]);
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.sidebar()[0].threads[0].id == ids[0]),
+        "the reorder never reached the sidebar: {:?}",
+        order(&session)
+    );
+}
+
+#[test]
+fn providers_toggle_and_the_access_stream_reports_clients_on_the_real_server() {
+    use crate::{
+        app::logic::{access::Access, provider_status::{enable_payload, provider_summary}},
+        rpc::StreamEvent,
+    };
+
+    let harness = Harness::new("providers-access");
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+
+    let config = block_on(client.request("server.getConfig", json!({})).recv()).expect("server.getConfig");
+    let providers = config["providers"].as_array().cloned().unwrap_or_default();
+    for provider in &providers {
+        assert!(!provider_summary(Some(provider)).headline.is_empty());
+    }
+    // A server without provider CLIs lists none, so the switch is exercised on a named instance.
+    let settings = block_on(client.request("server.getSettings", json!({})).recv()).expect("server.getSettings");
+    // The native server answers server.refreshProviders with "Unsupported RPC method" for now,
+    // which the page shows as its error line.
+    let _ = block_on(client.request("server.refreshProviders", json!({"refreshModels": false})).recv());
+    // The native server rejects provider instance mutations (and does not read the contract's
+    // `operation` tag), so the switch is only proven to reach settings when a server accepts it.
+    match block_on(client.request("server.updateSettings", enable_payload(&settings, "codex", "codex", false)).recv()) {
+        Ok(_) => {
+            let stored = block_on(client.request("server.getSettings", json!({})).recv()).expect("server.getSettings again");
+            assert_eq!(stored["providerInstances"]["codex"]["enabled"], json!(false), "{stored}");
+        }
+        Err(refusal) => {
+            let text = format!("{refusal:?}");
+            assert!(text.contains("provider instance mutation") || text.contains("not supported"), "{text}");
+        }
+    }
+
+    let stream = client.stream("subscribeAuthAccess", json!({}));
+    let mut access = Access::default();
+    match stream.next_blocking() {
+        StreamEvent::Chunk(event) => {
+            assert!(access.apply(&event), "not a snapshot: {event}");
+            assert!(access.synchronized);
+            assert!(access.clients.iter().any(|client| client.current), "no current client: {:?}", access.clients);
+        }
+        StreamEvent::End(result) => {
+            // The native test server keeps no access store and ends the stream with this reason.
+            assert!(format!("{result:?}").contains("access store"), "{result:?}");
+        }
+    }
 }

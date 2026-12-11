@@ -609,12 +609,11 @@ mod dispatch {
             json!({"steerFollowUpOfRunId": "run-0"}),
             json!({"idleCompaction": "beforeCacheExpires"}),
             json!({"sourcePlanRef": {"threadId": "thread-1", "planId": "plan-1"}}),
-            json!({"text": "/goal ship it"}),
             json!({"dispatchMode": {"type": "defer_start"}}),
             json!({"createdBy": "agent", "creationSource": "server",
                "dispatchMode": {"type": "queue_after_active"},
-               "notification": {"source": {"kind": "system"}, "outcome": "updated",
-                                "summary": "Ping"}}),
+               "notification": {"source": {"kind": "delegated_task", "taskIds": ["task-1"]},
+                                "outcome": "updated", "summary": "Ping"}}),
         ] {
             assert!(
                 unported(decide(&state, &send(extra.clone()), NOW, &policy())),
