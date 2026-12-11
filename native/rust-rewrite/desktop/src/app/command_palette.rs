@@ -49,6 +49,13 @@ pub(crate) struct CommandPalette {
     settings_pages: Vec<(&'static str, &'static str)>,
     open: bool,
     highlighted: usize,
+    message_query: String,
+    message_hits: Vec<palette::Item>,
+    message_task: Option<gpui::Task<()>>,
+    message_error: bool,
+    messages_only: bool,
+    scroll: gpui::ScrollHandle,
+    reveal: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -73,6 +80,8 @@ impl CommandPalette {
         let subscriptions = vec![
             cx.observe(&search, |palette, _, cx| {
                 palette.highlighted = 0;
+                palette.reveal = true;
+                palette.search_messages(cx);
                 cx.notify();
             }),
             cx.observe(&store, |palette, _, cx| {
@@ -89,6 +98,13 @@ impl CommandPalette {
             settings_pages,
             open: false,
             highlighted: 0,
+            message_query: String::new(),
+            message_hits: Vec::new(),
+            message_task: None,
+            message_error: false,
+            messages_only: false,
+            scroll: gpui::ScrollHandle::new(),
+            reveal: false,
             _subscriptions: subscriptions,
         }
     }
@@ -98,7 +114,8 @@ impl CommandPalette {
     }
 
     pub(crate) fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = !self.open;
+        if self.open { self.close(cx); return; }
+        self.open = true;
         if self.open {
             self.highlighted = 0;
             self.search.update(cx, |search, cx| {
@@ -111,7 +128,68 @@ impl CommandPalette {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.message_query.clear();
+        self.message_task = None;
+        self.message_error = false;
+        self.message_hits.clear();
+        self.messages_only = false;
         cx.notify();
+    }
+
+    pub(crate) fn toggle_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open && self.messages_only {
+            self.close(cx);
+            return;
+        }
+        if !self.open { self.toggle(window, cx); }
+        self.messages_only = true;
+        self.reveal = true;
+        self.highlighted = 0;
+        cx.notify();
+    }
+
+    fn search_messages(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).draft().trim().to_owned();
+        if !self.open || self.message_query == query { return; }
+        self.message_task = None;
+        self.message_hits.clear();
+        self.message_error = false;
+        self.message_query = query.clone();
+        if query.chars().count() < 2 { return; }
+        let Some(client) = self.store.read(cx).client() else {
+            self.message_error = true;
+            return;
+        };
+        self.message_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let result = client.request("orchestration.searchThreads",
+                serde_json::json!({"query": query, "limit": 20})).recv().await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.open || view.message_query != query { return; }
+                view.message_task = None;
+                view.message_error = result.is_err();
+                if let Ok(response) = result {
+                    let shell = &view.store.read(cx).shell;
+                    view.message_hits = response["matches"].as_array().into_iter().flatten()
+                        .filter_map(|hit| {
+                            let thread = shell.thread(hit["threadId"].as_str()?)?;
+                            let project = shell.project(&thread.project_id)?;
+                            if project.archived_at.is_some() || thread.archived_at.is_some() { return None; }
+                            let message = hit["messageId"].as_str()?;
+                            Some(palette::Item {
+                                value: format!("message-{}-{message}", thread.id),
+                                title: hit["snippet"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" "),
+                                description: Some(format!("{} · {}", project.title, thread.title)),
+                                action: Action::OpenMessage {
+                                    thread_id: thread.id.clone(), message_id: message.to_owned(), query: query.clone(),
+                                },
+                                search_terms: Vec::new(), secondary: false, shortcut_command: None,
+                            })
+                        }).collect();
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn data(&self, cx: &gpui::App) -> Data {
@@ -169,7 +247,7 @@ impl CommandPalette {
     fn groups(&self, cx: &gpui::App) -> Vec<Group> {
         let data = self.data(cx);
         let query = self.search.read(cx).draft().to_owned();
-        palette::filter_groups(
+        let mut groups = palette::filter_groups(
             &SearchInput {
                 root: &data.root,
                 projects: &data.projects,
@@ -177,7 +255,12 @@ impl CommandPalette {
                 settings: &data.settings,
             },
             &query,
-        )
+        );
+        if self.messages_only { groups.clear(); }
+        if !self.message_hits.is_empty() {
+            groups.push(Group { value: "messages".into(), label: "Messages".into(), items: self.message_hits.clone() });
+        }
+        groups
     }
 
     fn run_highlighted(&mut self, cx: &mut Context<Self>) {
@@ -234,8 +317,8 @@ impl CommandPalette {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .items_center()
-                            .gap_2()
+                            .when(matches!(&action, Action::OpenMessage { .. }), |row| row.flex_col().gap_1())
+                            .when(!matches!(&action, Action::OpenMessage { .. }), |row| row.items_center().gap_2())
                             .child(div().truncate().child(item.title.clone()))
                             .children(item.description.clone().map(|description| {
                                 div()
@@ -269,11 +352,21 @@ impl Render for CommandPalette {
         let theme = current(cx);
         let groups = self.groups(cx);
         let count = palette::item_count(&groups);
-        let rows: Vec<AnyElement> = palette::rows(&groups)
+        let rows = palette::rows(&groups);
+        if std::mem::take(&mut self.reveal) {
+            if let Some(index) = rows.iter().position(|row| matches!(row, Row::Item { item_index, .. } if *item_index == self.highlighted)) {
+                self.scroll.scroll_to_item(index);
+            }
+        }
+        let rows: Vec<AnyElement> = rows
             .into_iter()
             .map(|row| self.row(row, theme, cx))
             .collect();
         let empty = rows.is_empty();
+        let empty_text = if self.message_task.is_some() { "Searching messages…" }
+            else if self.message_error { "Message search unavailable." }
+            else if self.messages_only && self.message_query.chars().count() < 2 { "Type at least two characters to search messages." }
+            else { "No matches." };
         deferred(
             div()
                 .absolute()
@@ -291,11 +384,13 @@ impl Render for CommandPalette {
                             true
                         }
                         "down" => {
+                            palette.reveal = true;
                             palette.highlighted = palette::step(palette.highlighted, count, true);
                             cx.notify();
                             true
                         }
                         "up" => {
+                            palette.reveal = true;
                             palette.highlighted = palette::step(palette.highlighted, count, false);
                             cx.notify();
                             true
@@ -324,11 +419,14 @@ impl Render for CommandPalette {
                                 .py_2()
                                 .border_b_1()
                                 .border_color(rgba(theme.border))
+                                .when(self.messages_only, |row| row.child(div().text_size(px(METRICS.text_xs))
+                                    .text_color(rgba(theme.primary)).child("Search messages")))
                                 .child(self.search.clone()),
                         )
                         .child(
                             div()
                                 .id("palette-list")
+                                .track_scroll(&self.scroll)
                                 .flex()
                                 .flex_col()
                                 .max_h(px(LAYOUT.list_height))
@@ -343,7 +441,7 @@ impl Render for CommandPalette {
                                             .text_size(px(METRICS.text_sm))
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(rgba(theme.muted_foreground))
-                                            .child("No matches."),
+                                            .child(empty_text),
                                     )
                                 }),
                         ),

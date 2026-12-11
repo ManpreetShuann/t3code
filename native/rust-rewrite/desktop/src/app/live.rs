@@ -127,6 +127,11 @@ impl LiveMain {
     fn run_palette(&mut self, action: &Action, cx: &mut Context<Self>) {
         match action {
             Action::NewThread { project_id } => self.start_thread_in(project_id.clone(), cx),
+            Action::OpenMessage { thread_id, message_id, query } => {
+                self.compose_project = None;
+                self.store.update(cx, |store, cx| store.select_thread(thread_id.clone(), cx));
+                self.transcript.update(cx, |view, cx| view.show_match(thread_id, message_id, query, cx));
+            }
             Action::OpenThread { thread_id } => {
                 self.compose_project = None;
                 self.store
@@ -169,6 +174,10 @@ impl LiveMain {
             return false;
         };
         match command.as_str() {
+            "projectSearch.toggle" => {
+                self.palette.update(cx, |palette, cx| palette.toggle_messages(window, cx));
+                true
+            }
             "commandPalette.toggle" => {
                 self.palette.update(cx, |palette, cx| palette.toggle(window, cx));
                 true

@@ -21,6 +21,7 @@ pub(crate) const PALETTE_THREAD_LIMIT: usize = 20;
 pub(crate) enum Action {
     NewThread { project_id: String },
     OpenThread { thread_id: String },
+    OpenMessage { thread_id: String, message_id: String, query: String },
     OpenSettings { screen_id: String },
 }
 

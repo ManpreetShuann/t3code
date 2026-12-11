@@ -5,8 +5,9 @@ use super::*;
 pub(super) struct Find {
     thread: Option<String>,
     query: String,
+    anchor: Option<String>,
     offset: i64,
-    total: usize,
+    total: Option<usize>,
     entry: Option<String>,
     pending_jump: bool,
     failed: bool,
@@ -14,6 +15,27 @@ pub(super) struct Find {
 }
 
 impl Transcript {
+    pub(crate) fn show_match(
+        &mut self,
+        thread: &str,
+        entry: &str,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.find = Find {
+            thread: Some(thread.to_owned()),
+            query: query.to_owned(),
+            entry: Some(entry.to_owned()),
+            anchor: Some(entry.to_owned()),
+            pending_jump: true,
+            total: None,
+            ..Default::default()
+        };
+        self.find_input
+            .update(cx, |input, cx| input.set_draft(query, cx));
+        cx.notify();
+    }
+
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.store.read(cx).selected.clone();
         if selected.is_none() {
@@ -55,6 +77,9 @@ impl Transcript {
         if !changed && step == 0 {
             return;
         }
+        if changed {
+            self.find.anchor = None;
+        }
         self.find.task = None;
         self.find.offset = if changed || self.find.failed {
             0
@@ -73,6 +98,10 @@ impl Transcript {
             return;
         };
         let offset = self.find.offset;
+        let mut payload = serde_json::json!({"threadId":thread, "query":query, "offset":offset});
+        if let Some(entry) = &self.find.anchor {
+            payload["start"] = serde_json::json!({"entryId": entry, "occurrence": 0});
+        }
         self.find.task = Some(cx.spawn(async move |this, cx| {
             if changed {
                 cx.background_executor()
@@ -80,12 +109,7 @@ impl Transcript {
                     .await;
             }
             let reply = client
-                .request(
-                    "orchestration.searchThread",
-                    serde_json::json!({
-                        "threadId": thread, "query": query, "offset": offset
-                    }),
-                )
+                .request("orchestration.searchThread", payload)
                 .recv()
                 .await;
             let _ = this.update(cx, |view, cx| {
@@ -99,7 +123,8 @@ impl Transcript {
                 find.task = None;
                 match reply {
                     Ok(result) => {
-                        find.total = result["totalMatches"].as_u64().unwrap_or_default() as usize;
+                        find.anchor = None;
+                        find.total = result["totalMatches"].as_u64().map(|value| value as usize);
                         find.offset = result["activeIndex"].as_i64().unwrap_or_default();
                         find.entry = result["match"]["entryId"].as_str().map(str::to_owned);
                         find.pending_jump = true;
@@ -119,6 +144,9 @@ impl Transcript {
     ) -> Option<usize> {
         let entry = self.find.entry.as_deref()?;
         let thread = self.store.read(cx).thread.as_ref()?;
+        if Some(&thread.thread_id) != self.find.thread.as_ref() {
+            return None;
+        }
         let item = thread.ordered_items().into_iter().find(|item| {
             item["messageId"].as_str().or_else(|| item["id"].as_str()) == Some(entry)
         })?;
@@ -149,10 +177,13 @@ impl Transcript {
             "Searching…".to_owned()
         } else if self.find.query.is_empty() {
             String::new()
-        } else if self.find.total == 0 {
+        } else if self.find.total == Some(0) {
             "No matches".to_owned()
         } else {
-            format!("{} of {}", self.find.offset + 1, self.find.total)
+            self.find.total.map_or_else(
+                || "Message".to_owned(),
+                |count| format!("{} of {}", self.find.offset + 1, count),
+            )
         };
         let outside = missing && self.find.entry.is_some();
         Some(
