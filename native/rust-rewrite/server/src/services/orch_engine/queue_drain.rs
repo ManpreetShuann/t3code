@@ -37,10 +37,14 @@ use super::super::store::Store;
 use super::message_dispatch::{
     cancelled_before_start, context_boundary_ordinal, conversation_provider_thread, encode,
     follows_current_conversation, has_unread_steer, is_goal_command, model_switch_from,
-    multiple_threads_per_session, next_run_ordinal, predates_boundary,
-    root_provider_threads_for_provider,
+    multiple_threads_per_session, next_run_ordinal, notification_source_kind,
+    notification_turn_item, predates_boundary, root_provider_threads_for_provider,
+    wake_work_started_at,
 };
 use crate::services::provider_instances::Availability;
+
+#[path = "queue_drain_wakes.rs"]
+mod wakes;
 
 /// `startNextQueuedRun`'s options.
 #[derive(Clone, Copy, Default, Debug)]
@@ -253,13 +257,17 @@ pub fn plan(
     {
         return Drained::Nothing;
     }
-    // Notifications and delegated completions are cancelled, merged and
-    // interleaved before anything starts.
+    // Task wakes are cancelled, rewritten and interleaved before anything
+    // starts, as are delegated completions.
     let message_of =
         |run: &Value| field(run, "userMessageId").and_then(|id| by_id(&state.messages, id));
     if queued.iter().any(|run| {
         message_of(run).is_none_or(|message| {
-            message.get("notification").is_some() || message.get("delegatedCompletion").is_some()
+            message.get("delegatedCompletion").is_some()
+                || message.get("notification").is_some_and(|notice| {
+                    let source = notice.get("source").unwrap_or(&Value::Null);
+                    notification_source_kind(source) == Some("delegated_task")
+                })
         })
     }) {
         return Drained::Unported;
@@ -272,6 +280,11 @@ pub fn plan(
     let Some(stored) = stored.copied() else {
         return Drained::Nothing;
     };
+    // A pull request watch wake is cancelled or rewritten first, and the rest
+    // of the drain goes on from what that leaves.
+    if let Some(settled) = wakes::settle(state, policy, now, ids, options, stored) {
+        return settled;
+    }
     let Some(queued_message) = message_of(stored) else {
         return Drained::Unported;
     };
@@ -343,6 +356,13 @@ pub fn plan(
         && failed_run
             .is_some_and(|run| field(run, "providerInstanceId") == Some(instance_id.as_str()));
     if worktree_missing || instance_disabled || provider_failed {
+        // A buffered provider wake stays unheld there, which is not carried out.
+        if queued.iter().any(|run| {
+            message_of(run)
+                .is_some_and(super::super::decide_run::run_state::is_buffered_notification)
+        }) {
+            return Drained::Unported;
+        }
         let events = queued
             .iter()
             .map(|run| {
@@ -539,6 +559,11 @@ pub fn plan(
     starting["queuePosition"] = Value::Null;
     starting["startedAt"] = Value::Null;
     starting["contextHandoffId"] = Value::Null;
+    if queued_message.get("notification").is_some()
+        && let Some(started) = wake_work_started_at(state)
+    {
+        starting["workStartedAt"] = started;
+    }
 
     let message_id = field(queued_message, "id").unwrap_or_default();
     let mut item = match state.turn_items.iter().find(|candidate| {
@@ -580,6 +605,9 @@ pub fn plan(
     item["updatedAt"] = json!(now_text);
     if let Some(from) = model_switch_from(state, &selection) {
         item["modelSwitch"] = json!({"from": from, "to": selection});
+    }
+    if let (Some(notice), Value::Object(fields)) = (queued_message.get("notification"), &item) {
+        item = Value::Object(notification_turn_item(fields.clone(), notice));
     }
 
     let stamp = |run: bool| {

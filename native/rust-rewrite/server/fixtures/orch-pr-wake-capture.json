@@ -1,0 +1,3324 @@
+[
+  {
+    "label": "a wake on a watched thread starts a run",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake:4",
+      "threadId": "thread:wake",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:26.671Z",
+      "watch": {
+        "startedAt": "2026-12-10T21:16:26.671Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T21:16:26.671Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:3",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T21:16:26.691Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.665Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.671Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.671Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:26.647Z",
+        "updatedAt": "2026-12-10T21:16:26.671Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T21:16:26.671Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 3,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:e10d9751-dade-4dbb-9ea2-e193f288f7f0",
+        "threadId": "thread:wake",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.693Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.665Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.671Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.671Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:35d8162c-fe2d-4075-a1c9-3e57b50ef31c",
+        "threadId": "thread:wake",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.703Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:wake",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:26.665Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:26.671Z",
+                "headSha": "abc123",
+                "failedChecks": [
+                  "lint"
+                ],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:26.671Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "checksPending": false
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:wake"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T21:16:26.647Z",
+          "updatedAt": "2026-12-10T21:16:26.671Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T21:16:26.702Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:c01d4ab8-d6c0-452b-b9b7-0d68710ff0be",
+        "threadId": "thread:wake",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:26.704Z",
+          "updatedAt": "2026-12-10T21:16:26.704Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:46cfc0fd-cb19-41e9-b99a-54b37be3f880",
+        "threadId": "thread:wake",
+        "runId": "run:thread:thread%3Awake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake:ordinal:1",
+          "threadId": "thread:wake",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake%3Aordinal%3A1",
+          "userMessageId": "message:wake:3",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:26.704Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:67206067-3bad-48d6-8df5-1e0b726181ef",
+        "threadId": "thread:wake",
+        "runId": "run:thread:thread%3Awake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:b91e5b85-34c0-4e3d-88dc-44e853c1ae26",
+        "threadId": "thread:wake",
+        "runId": "run:thread:thread%3Awake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "threadId": "thread:wake",
+          "runId": "run:thread:thread%3Awake:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:2a4dd024-b4f7-4200-a3fe-8d9cde964500",
+        "threadId": "thread:wake",
+        "runId": "run:thread:thread%3Awake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake:name:root",
+          "threadId": "thread:wake",
+          "runId": "run:thread:thread%3Awake:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.704Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:67d23386-bfed-4ffe-8ae1-df571bd9e7e5",
+        "threadId": "thread:wake",
+        "runId": "run:thread:thread%3Awake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T21:16:26.671Z",
+                "headSha": "abc123"
+              }
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:3",
+          "threadId": "thread:wake",
+          "runId": "run:thread:thread%3Awake:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.704Z",
+          "updatedAt": "2026-12-10T21:16:26.704Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake:command:watch-sync%3Awake%3A4:10172629-a7cb-443e-bf30-b608e52a5e3e",
+        "threadId": "thread:wake",
+        "runId": "run:thread:thread%3Awake:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.704Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A3",
+          "threadId": "thread:wake",
+          "runId": "run:thread:thread%3Awake:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:26.704Z",
+          "completedAt": "2026-12-10T21:16:26.704Z",
+          "updatedAt": "2026-12-10T21:16:26.704Z",
+          "type": "notification",
+          "source": {
+            "kind": "monitor",
+            "pullRequest": {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "watchStartedAt": "2026-12-10T21:16:26.671Z",
+              "headSha": "abc123"
+            }
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:wake:4:provider-turn.start:run:thread:thread%3Awake:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awake:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a wake that includes remarks stamps no head",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake-remarks:8",
+      "threadId": "thread:wake-remarks",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:26.762Z",
+      "watch": {
+        "startedAt": "2026-12-10T21:16:26.762Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T21:16:26.762Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:7",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        },
+        "includesRemarks": true
+      }
+    },
+    "at": "2026-12-10T21:16:26.772Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake-remarks",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.757Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.762Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.762Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake-remarks"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:26.753Z",
+        "updatedAt": "2026-12-10T21:16:26.762Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T21:16:26.762Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 15,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:9da42d81-3804-4591-8540-46707096d12a",
+        "threadId": "thread:wake-remarks",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.773Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.757Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.762Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.762Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:2965375f-4582-439c-a2b1-7eb9c24a4db8",
+        "threadId": "thread:wake-remarks",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:wake-remarks",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:26.757Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:26.762Z",
+                "headSha": "abc123",
+                "failedChecks": [
+                  "lint"
+                ],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:26.762Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "checksPending": false
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:wake-remarks"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T21:16:26.753Z",
+          "updatedAt": "2026-12-10T21:16:26.762Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T21:16:26.776Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:0b95657d-dcc8-4249-ac80-c92991221745",
+        "threadId": "thread:wake-remarks",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake-remarks",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:26.777Z",
+          "updatedAt": "2026-12-10T21:16:26.777Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:cd135e5c-637d-46cf-801a-63f4aaffe08a",
+        "threadId": "thread:wake-remarks",
+        "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake-remarks:ordinal:1",
+          "threadId": "thread:wake-remarks",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1",
+          "userMessageId": "message:wake:7",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:26.777Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:a97b1dfe-1ed9-4f5f-b220-debe21119f2a",
+        "threadId": "thread:wake-remarks",
+        "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:d0bfba1e-ffe0-4d57-a776-39c90a526cc1",
+        "threadId": "thread:wake-remarks",
+        "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "threadId": "thread:wake-remarks",
+          "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-remarks:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:cd22a049-0a3f-41b0-9e2f-5cca2452fc51",
+        "threadId": "thread:wake-remarks",
+        "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake-remarks:name:root",
+          "threadId": "thread:wake-remarks",
+          "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.777Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:17eddab9-ca59-412e-a771-22ca4a81996d",
+        "threadId": "thread:wake-remarks",
+        "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T21:16:26.762Z",
+                "headSha": null
+              }
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:7",
+          "threadId": "thread:wake-remarks",
+          "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.777Z",
+          "updatedAt": "2026-12-10T21:16:26.777Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-remarks:command:watch-sync%3Awake-remarks%3A8:b39ada8f-edda-4f63-87e7-46350d1da18f",
+        "threadId": "thread:wake-remarks",
+        "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.777Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A7",
+          "threadId": "thread:wake-remarks",
+          "runId": "run:thread:thread%3Awake-remarks:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-remarks%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:26.777Z",
+          "completedAt": "2026-12-10T21:16:26.777Z",
+          "updatedAt": "2026-12-10T21:16:26.777Z",
+          "type": "notification",
+          "source": {
+            "kind": "monitor",
+            "pullRequest": {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "watchStartedAt": "2026-12-10T21:16:26.762Z",
+              "headSha": null
+            }
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:wake-remarks:8:provider-turn.start:run:thread:thread%3Awake-remarks:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awake-remarks:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a wake that ends the watch carries the ended stamp",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake-ended:12",
+      "threadId": "thread:wake-ended",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:26.820Z",
+      "watch": null,
+      "wake": {
+        "messageId": "message:wake:11",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T21:16:26.828Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake-ended",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.815Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.820Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.820Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake-ended"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:26.812Z",
+        "updatedAt": "2026-12-10T21:16:26.820Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T21:16:26.820Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 27,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:c2bae288-b894-45fa-965f-18cabe3816f8",
+        "threadId": "thread:wake-ended",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.829Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.815Z",
+          "snapshot": null,
+          "stack": null,
+          "endedWatch": {
+            "startedAt": "2026-12-10T21:16:26.820Z",
+            "headSha": null,
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.820Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:7b2d5829-c3f8-46ba-91d9-70a794854994",
+        "threadId": "thread:wake-ended",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:wake-ended",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:26.815Z",
+              "snapshot": null,
+              "stack": null,
+              "endedWatch": {
+                "startedAt": "2026-12-10T21:16:26.820Z",
+                "headSha": null,
+                "failedChecks": [],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:26.820Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "awaitingBaseline": "all"
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:wake-ended"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T21:16:26.812Z",
+          "updatedAt": "2026-12-10T21:16:26.820Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T21:16:26.833Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:0360f198-4fc9-4b9e-97fd-02b9c6807708",
+        "threadId": "thread:wake-ended",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-ended%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake-ended",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:26.834Z",
+          "updatedAt": "2026-12-10T21:16:26.834Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:9ed4b219-386d-424a-91e4-4191e310ab38",
+        "threadId": "thread:wake-ended",
+        "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake-ended:ordinal:1",
+          "threadId": "thread:wake-ended",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-ended%3Aordinal%3A1",
+          "userMessageId": "message:wake:11",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:26.834Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:59240d5f-2bbe-41a4-8fe7-5230b41b2380",
+        "threadId": "thread:wake-ended",
+        "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-ended%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:5932282f-7ef0-4fa0-baeb-c84ca55e2437",
+        "threadId": "thread:wake-ended",
+        "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "threadId": "thread:wake-ended",
+          "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-ended%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-ended:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:672455b7-ad87-4650-a12e-013723864f1b",
+        "threadId": "thread:wake-ended",
+        "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake-ended:name:root",
+          "threadId": "thread:wake-ended",
+          "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-ended%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.834Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:cbaf07ec-6699-4575-857f-4fbba1190f28",
+        "threadId": "thread:wake-ended",
+        "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T21:16:26.820Z",
+                "headSha": null,
+                "watchEnded": true
+              }
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:11",
+          "threadId": "thread:wake-ended",
+          "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.834Z",
+          "updatedAt": "2026-12-10T21:16:26.834Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-ended:command:watch-sync%3Awake-ended%3A12:67e1d3cd-a864-4c00-a083-7636324013fc",
+        "threadId": "thread:wake-ended",
+        "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.834Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A11",
+          "threadId": "thread:wake-ended",
+          "runId": "run:thread:thread%3Awake-ended:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-ended%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-ended%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:26.834Z",
+          "completedAt": "2026-12-10T21:16:26.834Z",
+          "updatedAt": "2026-12-10T21:16:26.834Z",
+          "type": "notification",
+          "source": {
+            "kind": "monitor",
+            "pullRequest": {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "watchStartedAt": "2026-12-10T21:16:26.820Z",
+              "headSha": null,
+              "watchEnded": true
+            }
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:wake-ended:12:provider-turn.start:run:thread:thread%3Awake-ended:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awake-ended:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a wake that is not a monitor notice keeps its source",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake-system:16",
+      "threadId": "thread:wake-system",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:26.865Z",
+      "watch": {
+        "startedAt": "2026-12-10T21:16:26.865Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T21:16:26.865Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:15",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "system"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T21:16:26.873Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake-system",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.862Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.865Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.865Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake-system"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:26.858Z",
+        "updatedAt": "2026-12-10T21:16:26.865Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T21:16:26.865Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 39,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:78a09530-1327-4688-90da-75bbd1ae2b2d",
+        "threadId": "thread:wake-system",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.874Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.862Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.865Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.865Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:6aaa832e-138e-4b5e-a27d-0643f889b31d",
+        "threadId": "thread:wake-system",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:wake-system",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:26.862Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:26.865Z",
+                "headSha": "abc123",
+                "failedChecks": [
+                  "lint"
+                ],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:26.865Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "checksPending": false
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:wake-system"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T21:16:26.858Z",
+          "updatedAt": "2026-12-10T21:16:26.865Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T21:16:26.877Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:592afa19-cb2f-4ca8-a5d9-f79cc3828180",
+        "threadId": "thread:wake-system",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-system%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake-system",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:26.878Z",
+          "updatedAt": "2026-12-10T21:16:26.878Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:10bc5d95-8376-47f3-96f9-a72894e29087",
+        "threadId": "thread:wake-system",
+        "runId": "run:thread:thread%3Awake-system:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake-system:ordinal:1",
+          "threadId": "thread:wake-system",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-system%3Aordinal%3A1",
+          "userMessageId": "message:wake:15",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:26.878Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:9ba8f607-9905-447f-b835-10dcb3f37023",
+        "threadId": "thread:wake-system",
+        "runId": "run:thread:thread%3Awake-system:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake-system:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-system%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:f39544bc-5d2b-496b-8563-f873e0ef6a3f",
+        "threadId": "thread:wake-system",
+        "runId": "run:thread:thread%3Awake-system:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "threadId": "thread:wake-system",
+          "runId": "run:thread:thread%3Awake-system:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-system%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-system:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:a4bd87d7-3745-4fb8-8459-2410b69bca31",
+        "threadId": "thread:wake-system",
+        "runId": "run:thread:thread%3Awake-system:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake-system:name:root",
+          "threadId": "thread:wake-system",
+          "runId": "run:thread:thread%3Awake-system:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-system%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.878Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:d0a69e1a-b126-4cd2-9da4-c53cf561d271",
+        "threadId": "thread:wake-system",
+        "runId": "run:thread:thread%3Awake-system:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "system"
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:15",
+          "threadId": "thread:wake-system",
+          "runId": "run:thread:thread%3Awake-system:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.878Z",
+          "updatedAt": "2026-12-10T21:16:26.878Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-system:command:watch-sync%3Awake-system%3A16:f54116d2-90ed-4a88-ae4b-f97e3fd5730f",
+        "threadId": "thread:wake-system",
+        "runId": "run:thread:thread%3Awake-system:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.878Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A15",
+          "threadId": "thread:wake-system",
+          "runId": "run:thread:thread%3Awake-system:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-system%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-system%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:26.878Z",
+          "completedAt": "2026-12-10T21:16:26.878Z",
+          "updatedAt": "2026-12-10T21:16:26.878Z",
+          "type": "notification",
+          "source": {
+            "kind": "system"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:wake-system:16:provider-turn.start:run:thread:thread%3Awake-system:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awake-system:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a wake behind a running run is queued",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake-behind:20",
+      "threadId": "thread:wake-behind",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:26.900Z",
+      "watch": {
+        "startedAt": "2026-12-10T21:16:26.900Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T21:16:26.900Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "wake": {
+        "messageId": "message:wake:19",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    },
+    "at": "2026-12-10T21:16:26.942Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake-behind",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.897Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.900Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.900Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake-behind"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:26.894Z",
+        "updatedAt": "2026-12-10T21:16:26.919Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-10T21:16:26.917Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Awake-behind:ordinal:1",
+          "threadId": "thread:wake-behind",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "userMessageId": "message:wake-behind:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:26.919Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-behind:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake-behind",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:26.919Z",
+          "updatedAt": "2026-12-10T21:16:26.919Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:wake-behind:one",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.919Z",
+          "updatedAt": "2026-12-10T21:16:26.919Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Awake-behind%3Aone",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:26.919Z",
+          "completedAt": "2026-12-10T21:16:26.919Z",
+          "updatedAt": "2026-12-10T21:16:26.919Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:wake-behind:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Awake-behind:name:root",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.919Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:wake-behind",
+          "sourceItemId": "turn-item:message:message%3Awake-behind%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Awake-behind%3Aone",
+            "threadId": "thread:wake-behind",
+            "runId": "run:thread:thread%3Awake-behind:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-10T21:16:26.919Z",
+            "completedAt": "2026-12-10T21:16:26.919Z",
+            "updatedAt": "2026-12-10T21:16:26.919Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:wake-behind:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-10T21:16:26.919Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 59,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake-behind:command:watch-sync%3Awake-behind%3A20:f67bb47e-f3ae-4c5d-bed7-1eac24b9cbd6",
+        "threadId": "thread:wake-behind",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.943Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.897Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.900Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.900Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-behind:command:watch-sync%3Awake-behind%3A20:d88726b8-6736-4d71-9eaf-f3a85a0ee243",
+        "threadId": "thread:wake-behind",
+        "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.948Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake-behind:ordinal:2",
+          "threadId": "thread:wake-behind",
+          "ordinal": 2,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "userMessageId": "message:wake:19",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:attempt:1",
+          "status": "queued",
+          "queuePosition": 1,
+          "requestedAt": "2026-12-10T21:16:26.948Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-behind:command:watch-sync%3Awake-behind%3A20:72c28b22-9da2-4c7b-8a91-503fb8934114",
+        "threadId": "thread:wake-behind",
+        "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.948Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:attempt:1",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-behind:command:watch-sync%3Awake-behind%3A20:6aba4b08-6fff-4d3e-8b22-ca8aff36501a",
+        "threadId": "thread:wake-behind",
+        "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.948Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-behind:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-behind:command:watch-sync%3Awake-behind%3A20:94c9eab9-255b-437e-be77-cce425e5a2f2",
+        "threadId": "thread:wake-behind",
+        "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.948Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake-behind:name:root",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-behind%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.948Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-behind:command:watch-sync%3Awake-behind%3A20:f39c5dcc-40ec-421b-915b-8815076b2d3f",
+        "threadId": "thread:wake-behind",
+        "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.948Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T21:16:26.900Z",
+                "headSha": "abc123"
+              }
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:19",
+          "threadId": "thread:wake-behind",
+          "runId": "run:thread:thread%3Awake-behind:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-behind%3Aordinal%3A2:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.948Z",
+          "updatedAt": "2026-12-10T21:16:26.948Z"
+        }
+      }
+    ],
+    "effects": []
+  },
+  {
+    "label": "a wake over two pull requests stamps both and their sections",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake-two:26",
+      "threadId": "thread:wake-two",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:26.977Z",
+      "watch": {
+        "startedAt": "2026-12-10T21:16:26.977Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T21:16:26.977Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "others": [
+        {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "startedAt": "2026-12-10T21:16:26.983Z",
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.983Z",
+            "headSha": "fff000",
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.983Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      ],
+      "wake": {
+        "messageId": "message:wake:25",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        },
+        "sections": [
+          {
+            "text": "Checks failed on 7.",
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          {
+            "text": "Comments on 8.",
+            "outcome": "updated",
+            "summary": "New comments"
+          }
+        ]
+      }
+    },
+    "at": "2026-12-10T21:16:26.987Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake-two",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.973Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.977Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.977Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          },
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 8,
+            "url": "https://github.com/acme/app/pull/8",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:26.981Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:26.983Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:26.983Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake-two"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:26.971Z",
+        "updatedAt": "2026-12-10T21:16:26.983Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T21:16:26.983Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 70,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:2de30cba-c6bb-4634-abd6-a19ec84d0d91",
+        "threadId": "thread:wake-two",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.988Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.973Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.977Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.977Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:d8412c9d-58df-4f1e-aff9-6a3e652c3874",
+        "threadId": "thread:wake-two",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.988Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "url": "https://github.com/acme/app/pull/8",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:26.981Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:26.983Z",
+            "headSha": "fff000",
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:26.983Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:bc1fbd9e-7aec-434b-88b7-8b283749b15e",
+        "threadId": "thread:wake-two",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:wake-two",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:26.973Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:26.977Z",
+                "headSha": "abc123",
+                "failedChecks": [
+                  "lint"
+                ],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:26.977Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "checksPending": false
+              }
+            },
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 8,
+              "url": "https://github.com/acme/app/pull/8",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:26.981Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:26.983Z",
+                "headSha": "fff000",
+                "failedChecks": [],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:26.983Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "awaitingBaseline": "all"
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:wake-two"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T21:16:26.971Z",
+          "updatedAt": "2026-12-10T21:16:26.983Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T21:16:26.990Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:e06caeea-7f15-4d16-a3fa-effbbed996f0",
+        "threadId": "thread:wake-two",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake-two",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:26.991Z",
+          "updatedAt": "2026-12-10T21:16:26.991Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:389f3987-9bc3-4119-9bcb-0967c333491d",
+        "threadId": "thread:wake-two",
+        "runId": "run:thread:thread%3Awake-two:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake-two:ordinal:1",
+          "threadId": "thread:wake-two",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two%3Aordinal%3A1",
+          "userMessageId": "message:wake:25",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:26.991Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:41d8da6d-cade-4ab1-8d8e-96e74f4995fd",
+        "threadId": "thread:wake-two",
+        "runId": "run:thread:thread%3Awake-two:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake-two:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:166bdc6b-5e35-448d-ab15-e26f3a33a861",
+        "threadId": "thread:wake-two",
+        "runId": "run:thread:thread%3Awake-two:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "threadId": "thread:wake-two",
+          "runId": "run:thread:thread%3Awake-two:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-two:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:b6c91eac-227e-4461-b106-c4acc9d0a1a5",
+        "threadId": "thread:wake-two",
+        "runId": "run:thread:thread%3Awake-two:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake-two:name:root",
+          "threadId": "thread:wake-two",
+          "runId": "run:thread:thread%3Awake-two:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:26.991Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:9a48601e-275a-4495-9c05-990f76684e1c",
+        "threadId": "thread:wake-two",
+        "runId": "run:thread:thread%3Awake-two:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T21:16:26.977Z",
+                "headSha": "abc123",
+                "section": {
+                  "text": "Checks failed on 7.",
+                  "outcome": "updated",
+                  "summary": "Checks failed"
+                }
+              },
+              "otherPullRequests": [
+                {
+                  "host": "github.com",
+                  "repository": "acme/app",
+                  "number": 8,
+                  "watchStartedAt": "2026-12-10T21:16:26.983Z",
+                  "headSha": "fff000",
+                  "section": {
+                    "text": "Comments on 8.",
+                    "outcome": "updated",
+                    "summary": "New comments"
+                  }
+                }
+              ]
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:25",
+          "threadId": "thread:wake-two",
+          "runId": "run:thread:thread%3Awake-two:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:26.991Z",
+          "updatedAt": "2026-12-10T21:16:26.991Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two:command:watch-sync%3Awake-two%3A26:0c267e77-a77e-43b8-ada6-2f242a8aa48a",
+        "threadId": "thread:wake-two",
+        "runId": "run:thread:thread%3Awake-two:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:26.991Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A25",
+          "threadId": "thread:wake-two",
+          "runId": "run:thread:thread%3Awake-two:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-two%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:26.991Z",
+          "completedAt": "2026-12-10T21:16:26.991Z",
+          "updatedAt": "2026-12-10T21:16:26.991Z",
+          "type": "notification",
+          "source": {
+            "kind": "monitor",
+            "pullRequest": {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "watchStartedAt": "2026-12-10T21:16:26.977Z",
+              "headSha": "abc123",
+              "section": {
+                "text": "Checks failed on 7.",
+                "outcome": "updated",
+                "summary": "Checks failed"
+              }
+            },
+            "otherPullRequests": [
+              {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 8,
+                "watchStartedAt": "2026-12-10T21:16:26.983Z",
+                "headSha": "fff000",
+                "section": {
+                  "text": "Comments on 8.",
+                  "outcome": "updated",
+                  "summary": "New comments"
+                }
+              }
+            ]
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:wake-two:26:provider-turn.start:run:thread:thread%3Awake-two:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awake-two:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a wake over two pull requests where one includes remarks",
+    "accepted": true,
+    "command": {
+      "type": "thread.pull-request-watch.sync",
+      "commandId": "watch-sync:wake-two-remarks:32",
+      "threadId": "thread:wake-two-remarks",
+      "host": "github.com",
+      "repository": "acme/app",
+      "number": 7,
+      "startedAt": "2026-12-10T21:16:27.008Z",
+      "watch": {
+        "startedAt": "2026-12-10T21:16:27.008Z",
+        "headSha": "abc123",
+        "failedChecks": [
+          "lint"
+        ],
+        "passed": false,
+        "passedChecks": [],
+        "remarksThrough": "2026-12-10T21:16:27.008Z",
+        "remarkIds": [],
+        "conflicting": false,
+        "wakes": 0,
+        "checksPending": false
+      },
+      "others": [
+        {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "startedAt": "2026-12-10T21:16:27.014Z",
+          "watch": {
+            "startedAt": "2026-12-10T21:16:27.014Z",
+            "headSha": "fff000",
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:27.014Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          },
+          "includesRemarks": true
+        }
+      ],
+      "wake": {
+        "messageId": "message:wake:31",
+        "text": "Checks failed on the pull request.",
+        "notification": {
+          "source": {
+            "kind": "monitor"
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        },
+        "sections": [
+          {
+            "text": "Checks failed on 7.",
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          {
+            "text": "Comments on 8.",
+            "outcome": "updated",
+            "summary": "New comments"
+          }
+        ]
+      }
+    },
+    "at": "2026-12-10T21:16:27.018Z",
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:wake-two-remarks",
+        "projectId": "project-1",
+        "title": "Capture",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "linkedPullRequest": null,
+        "pullRequests": [
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 7,
+            "url": "https://github.com/acme/app/pull/7",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:27.007Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:27.008Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:27.008Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          },
+          {
+            "host": "github.com",
+            "repository": "acme/app",
+            "number": 8,
+            "url": "https://github.com/acme/app/pull/8",
+            "source": "manual",
+            "linkedAt": "2026-12-10T21:16:27.012Z",
+            "snapshot": null,
+            "stack": null,
+            "watch": {
+              "startedAt": "2026-12-10T21:16:27.014Z",
+              "headSha": null,
+              "failedChecks": [],
+              "passed": false,
+              "passedChecks": [],
+              "remarksThrough": "2026-12-10T21:16:27.014Z",
+              "remarkIds": [],
+              "conflicting": false,
+              "wakes": 0,
+              "awaitingBaseline": "all"
+            }
+          }
+        ],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:wake-two-remarks"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-10T21:16:27.005Z",
+        "updatedAt": "2026-12-10T21:16:27.014Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-10T21:16:27.014Z"
+    },
+    "projects": [
+      {
+        "id": "project-1",
+        "workspaceRoot": "/work/demo",
+        "archived": false
+      }
+    ],
+    "sequence": 85,
+    "events": [
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:e5402659-17a3-4b30-b08f-6039bc25acb8",
+        "threadId": "thread:wake-two-remarks",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.019Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 7,
+          "url": "https://github.com/acme/app/pull/7",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:27.007Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:27.008Z",
+            "headSha": "abc123",
+            "failedChecks": [
+              "lint"
+            ],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:27.008Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "checksPending": false
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:5b677d3f-95e2-4ef5-80ed-d165fb308106",
+        "threadId": "thread:wake-two-remarks",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.019Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "github.com",
+          "repository": "acme/app",
+          "number": 8,
+          "url": "https://github.com/acme/app/pull/8",
+          "source": "manual",
+          "linkedAt": "2026-12-10T21:16:27.012Z",
+          "snapshot": null,
+          "stack": null,
+          "watch": {
+            "startedAt": "2026-12-10T21:16:27.014Z",
+            "headSha": "fff000",
+            "failedChecks": [],
+            "passed": false,
+            "passedChecks": [],
+            "remarksThrough": "2026-12-10T21:16:27.014Z",
+            "remarkIds": [],
+            "conflicting": false,
+            "wakes": 0,
+            "awaitingBaseline": "all"
+          }
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:9dc14982-c793-4db1-9b4d-0eb48878825d",
+        "threadId": "thread:wake-two-remarks",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "thread.metadata-updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread:wake-two-remarks",
+          "projectId": "project-1",
+          "title": "Capture",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "linkedPullRequest": null,
+          "pullRequests": [
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "url": "https://github.com/acme/app/pull/7",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:27.007Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:27.008Z",
+                "headSha": "abc123",
+                "failedChecks": [
+                  "lint"
+                ],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:27.008Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "checksPending": false
+              }
+            },
+            {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 8,
+              "url": "https://github.com/acme/app/pull/8",
+              "source": "manual",
+              "linkedAt": "2026-12-10T21:16:27.012Z",
+              "snapshot": null,
+              "stack": null,
+              "watch": {
+                "startedAt": "2026-12-10T21:16:27.014Z",
+                "headSha": "fff000",
+                "failedChecks": [],
+                "passed": false,
+                "passedChecks": [],
+                "remarksThrough": "2026-12-10T21:16:27.014Z",
+                "remarkIds": [],
+                "conflicting": false,
+                "wakes": 0,
+                "awaitingBaseline": "all"
+              }
+            }
+          ],
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread:wake-two-remarks"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-10T21:16:27.005Z",
+          "updatedAt": "2026-12-10T21:16:27.014Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "snoozedUntil": null,
+          "snoozedAt": null,
+          "lastVisitedAt": "2026-12-10T21:16:27.020Z",
+          "deletedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:a1e74218-3f9f-43fa-b178-40d6eb5ccf0e",
+        "threadId": "thread:wake-two-remarks",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:wake-two-remarks",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-10T21:16:27.021Z",
+          "updatedAt": "2026-12-10T21:16:27.021Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:5600d3c4-8cd6-4369-9410-900576a0ecea",
+        "threadId": "thread:wake-two-remarks",
+        "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "run.created",
+        "payload": {
+          "id": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+          "threadId": "thread:wake-two-remarks",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1",
+          "userMessageId": "message:wake:31",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:attempt:1",
+          "status": "starting",
+          "queuePosition": null,
+          "requestedAt": "2026-12-10T21:16:27.021Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:9ad3e979-6a04-42c7-a479-605f3879dcba",
+        "threadId": "thread:wake-two-remarks",
+        "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "run-attempt.created",
+        "payload": {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:7d41594d-dcc7-43c2-b9f8-2bf2a8d833d6",
+        "threadId": "thread:wake-two-remarks",
+        "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "threadId": "thread:wake-two-remarks",
+          "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Awake-two-remarks:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:0dd1063e-28f3-4f6c-801e-44c33127f304",
+        "threadId": "thread:wake-two-remarks",
+        "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "checkpoint-scope:thread:thread%3Awake-two-remarks:name:root",
+          "threadId": "thread:wake-two-remarks",
+          "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/tmp/t3-orchestrator-v2-capture-orch-pr-sync-vB5j22",
+          "createdAt": "2026-12-10T21:16:27.021Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:9b5e9234-3aab-49a2-8112-1c401bef9a80",
+        "threadId": "thread:wake-two-remarks",
+        "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "message.updated",
+        "payload": {
+          "notification": {
+            "source": {
+              "kind": "monitor",
+              "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 7,
+                "watchStartedAt": "2026-12-10T21:16:27.008Z",
+                "headSha": "abc123",
+                "section": {
+                  "text": "Checks failed on 7.",
+                  "outcome": "updated",
+                  "summary": "Checks failed"
+                }
+              },
+              "otherPullRequests": [
+                {
+                  "host": "github.com",
+                  "repository": "acme/app",
+                  "number": 8,
+                  "watchStartedAt": "2026-12-10T21:16:27.014Z",
+                  "headSha": null,
+                  "section": {
+                    "text": "Comments on 8.",
+                    "outcome": "updated",
+                    "summary": "New comments"
+                  }
+                }
+              ]
+            },
+            "outcome": "updated",
+            "summary": "Checks failed"
+          },
+          "createdBy": "agent",
+          "creationSource": "server",
+          "id": "message:wake:31",
+          "threadId": "thread:wake-two-remarks",
+          "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "Checks failed on the pull request.",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-10T21:16:27.021Z",
+          "updatedAt": "2026-12-10T21:16:27.021Z"
+        }
+      },
+      {
+        "id": "event:thread:thread%3Awake-two-remarks:command:watch-sync%3Awake-two-remarks%3A32:6b339eb1-14e4-44fc-acb5-fb513fda79f9",
+        "threadId": "thread:wake-two-remarks",
+        "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+        "providerInstanceId": "codex",
+        "occurredAt": "2026-12-10T21:16:27.021Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "turn-item:message:message%3Awake%3A31",
+          "threadId": "thread:wake-two-remarks",
+          "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Awake-two-remarks%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-10T21:16:27.021Z",
+          "completedAt": "2026-12-10T21:16:27.021Z",
+          "updatedAt": "2026-12-10T21:16:27.021Z",
+          "type": "notification",
+          "source": {
+            "kind": "monitor",
+            "pullRequest": {
+              "host": "github.com",
+              "repository": "acme/app",
+              "number": 7,
+              "watchStartedAt": "2026-12-10T21:16:27.008Z",
+              "headSha": "abc123",
+              "section": {
+                "text": "Checks failed on 7.",
+                "outcome": "updated",
+                "summary": "Checks failed"
+              }
+            },
+            "otherPullRequests": [
+              {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 8,
+                "watchStartedAt": "2026-12-10T21:16:27.014Z",
+                "headSha": null,
+                "section": {
+                  "text": "Comments on 8.",
+                  "outcome": "updated",
+                  "summary": "New comments"
+                }
+              }
+            ]
+          },
+          "outcome": "updated",
+          "summary": "Checks failed"
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:watch-sync:wake-two-remarks:32:provider-turn.start:run:thread:thread%3Awake-two-remarks:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Awake-two-remarks:ordinal:1"
+        }
+      }
+    ]
+  }
+]

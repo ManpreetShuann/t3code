@@ -1962,14 +1962,109 @@ fn pull_request_watch_sync(mut input: DecideInput<'_>, thread: Map<String, Value
         .iter()
         .filter_map(|(entry, _)| links::watch_sync(&thread, entry))
         .collect();
-    // The wake is a notification message, which `message.dispatch` does not carry out yet.
-    if wake.is_some() && !outdated[0] {
-        return Err(Rejection::unported(
-            command.command_id(),
-            command.type_tag(),
-        ));
+    let mut plan = link_updated(&mut input, &thread, updated);
+    let Some(wake) = wake.filter(|_| !outdated[0]) else {
+        return Ok(plan);
+    };
+    // The wake is a notification message dispatched in the same command.
+    let wake = wake.as_object().ok_or_else(refused)?;
+    let others = body
+        .get("others")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let sections = wake.get("sections").and_then(Value::as_array);
+    let stamps: Vec<Value> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, (entry, _))| {
+            let key = crate::services::pull_request_keys::normalize_key(
+                crate::services::pull_request_keys::KeySource {
+                    host: entry.host,
+                    repository: entry.repository,
+                    number: entry.number,
+                    authority: None,
+                    url: None,
+                },
+            );
+            let includes_remarks = if index == 0 {
+                wake.get("includesRemarks")
+            } else {
+                others[index - 1].get("includesRemarks")
+            } == Some(&Value::Bool(true));
+            let head = if includes_remarks {
+                Value::Null
+            } else {
+                entry
+                    .watch
+                    .and_then(|watch| watch.get("headSha"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            let mut stamp = json!({
+                "host": key.host, "repository": key.repository, "number": key.number,
+                "watchStartedAt": entry.started_at, "headSha": head,
+            });
+            if entry.watch.is_none() {
+                stamp["watchEnded"] = json!(true);
+            }
+            if let Some(section) = sections
+                .filter(|_| entries.len() > 1)
+                .and_then(|sections| sections.get(index))
+            {
+                stamp["section"] = section.clone();
+            }
+            stamp
+        })
+        .collect();
+    let mut notification = wake
+        .get("notification")
+        .cloned()
+        .filter(Value::is_object)
+        .ok_or_else(refused)?;
+    if notification.pointer("/source/kind").and_then(Value::as_str) == Some("monitor") {
+        let mut source = json!({"kind": "monitor", "pullRequest": stamps[0]});
+        if stamps.len() > 1 {
+            source["otherPullRequests"] = json!(stamps[1..]);
+        }
+        notification["source"] = source;
     }
-    Ok(link_updated(&mut input, &thread, updated))
+    let message = ServerCommand::decode_internal(&json!({
+        "type": "message.dispatch", "commandId": command.command_id(),
+        "threadId": command.thread_id(),
+        "messageId": wake.get("messageId"), "text": wake.get("text"),
+        "notification": notification, "attachments": [],
+        "dispatchMode": {"type": "queue_after_active"},
+        "createdBy": "agent", "creationSource": "server",
+    }))
+    .map_err(|_| refused())?;
+    // The message reads the thread as the link updates left it.
+    let mut after = input.state.clone();
+    if let Some(Value::Object(stored)) = after.thread.as_mut() {
+        for event in &plan.events {
+            let link = &event.payload;
+            if let Some(Value::Array(links)) = stored.get_mut("pullRequests")
+                && let Some(slot) = links.iter_mut().find(|candidate| {
+                    ["host", "repository", "number"]
+                        .iter()
+                        .all(|key| candidate.get(*key) == link.get(*key))
+                })
+            {
+                *slot = link.clone();
+            }
+        }
+    }
+    let sent = super::dispatch::decide(DecideInput {
+        state: &after,
+        command: &message,
+        now: input.now.clone(),
+        ids: input.ids,
+        policy: input.policy,
+    })
+    .ok_or_else(refused)??;
+    plan.events.extend(sent.events);
+    plan.effects.extend(sent.effects);
+    Ok(plan)
 }
 
 /// `dispatchThreadProjectAdoptFolder`: moves a thread to a project rooted at

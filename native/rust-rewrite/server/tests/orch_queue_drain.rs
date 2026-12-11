@@ -290,7 +290,7 @@ mod declines {
     #[test]
     fn a_queued_notification_or_delegated_completion_is_left_waiting() {
         unported(|state| {
-            state.messages[1]["notification"] = json!({"source": {"kind": "monitor"}});
+            state.messages[1]["notification"] = json!({"source": {"kind": "delegated_task"}});
         });
         unported(|state| {
             state.messages[1]["delegatedCompletion"] = json!({"parentRunId": "run-1"});
