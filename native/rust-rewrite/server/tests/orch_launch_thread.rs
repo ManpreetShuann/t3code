@@ -566,6 +566,7 @@ async fn concurrent_worktree_retries_provision_one_checkout() {
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "initial"]);
     let mut request = launch("create-linked", "thread:linked");
+    request.as_object_mut().unwrap().remove("threadId");
     request["workspaceStrategy"] = json!({"type":"worktree","baseRef":"main"});
     fixture
         .fail("orchestration.launchThread", request.clone())
@@ -579,6 +580,7 @@ async fn concurrent_worktree_retries_provision_one_checkout() {
         fixture.ok("orchestration.launchThread", request.clone()),
         fixture.ok("orchestration.launchThread", request.clone())
     );
+    assert_eq!(left["threadId"], right["threadId"]);
     let path = &left["projection"]["thread"]["worktreePath"];
     assert!(Path::new(path.as_str().unwrap()).join(".git").is_file());
     assert_eq!(*path, right["projection"]["thread"]["worktreePath"]);

@@ -311,6 +311,13 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
         ));
     }
 
+    // Resolve a retried launch under the same lock as thread allocation.
+    // A caller may omit threadId, so locking only the new thread is too late.
+    let reservation = super::operation_lock(super::OperationKey::Launch(
+        ctx.state_dir.clone(),
+        input.command_id.clone(),
+    ));
+    let _reservation = reservation.lock().await;
     let command_id = CommandId::new(&input.command_id);
     let launch_receipt = store
         .receipt(&command_id)
@@ -779,15 +786,7 @@ async fn execute_preparing(
             && matches!(rejection, Rejection::ThreadAlreadyExists { .. });
         failed(launch.input, operation, defect(&rejection), taken)
     };
-    // Serialize worktree claims with the same command even when the client
-    // omitted the thread id. Replays must never provision another checkout.
-    static PROVISION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let provision = operation == "create-thread" && launch.strategy["type"] == "worktree";
-    let _reservation = if provision {
-        Some(PROVISION.lock().await)
-    } else {
-        None
-    };
     let lock = super::thread_lock(command.thread_id().as_str());
     let _guard = lock.lock().await;
     if let Some(replayed) = commit::replay(store, command).await.map_err(reject)? {

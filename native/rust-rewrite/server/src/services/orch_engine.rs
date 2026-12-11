@@ -533,9 +533,21 @@ fn empty_plan_allowed(command: &command::ServerCommand) -> bool {
 /// `Orchestrator`'s per-thread semaphore: a decision reads the aggregate it
 /// commits against, so two commands on one thread never interleave.
 fn thread_lock(thread_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    operation_lock(OperationKey::Thread(thread_id.to_owned()))
+}
+
+// Separate namespaces prevent a client-supplied thread id from aliasing
+// the launch lock already held while a thread is being created.
+#[derive(Hash, Eq, PartialEq)]
+enum OperationKey {
+    Thread(String),
+    Launch(std::path::PathBuf, String),
+}
+
+fn operation_lock(key: OperationKey) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    static LOCKS: OnceLock<Mutex<HashMap<OperationKey, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let mut locks = LOCKS
         .get_or_init(Default::default)
         .lock()
@@ -544,7 +556,7 @@ fn thread_lock(thread_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     if locks.len() > 1024 {
         locks.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
-    locks.entry(thread_id.to_owned()).or_default().clone()
+    locks.entry(key).or_default().clone()
 }
 
 /// The reply `orchestration.dispatchCommand` sends, for either outcome.
