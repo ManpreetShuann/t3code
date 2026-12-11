@@ -5,12 +5,8 @@
 //! the original records a dispatch that cannot start.
 
 use std::{
-    fs,
-    io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::mpsc,
+    net::SocketAddr,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -19,170 +15,9 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-const SIGNING_KEY: [u8; 32] = [7; 32];
-
-struct Server {
-    child: Child,
-    address: SocketAddr,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-struct Dirs {
-    _root: tempfile::TempDir,
-    state: PathBuf,
-    workspace: PathBuf,
-}
-
-fn dirs() -> Dirs {
-    let root = tempfile::tempdir().unwrap();
-    let state = root.path().join("state");
-    let workspace = root.path().join("workspace");
-    fs::create_dir_all(&state).unwrap();
-    fs::create_dir_all(&workspace).unwrap();
-    fs::write(workspace.join("hello.txt"), "hi").unwrap();
-    let state = state.canonicalize().unwrap();
-    let workspace = workspace.canonicalize().unwrap();
-    Dirs {
-        _root: root,
-        state,
-        workspace,
-    }
-}
-
-fn pin_signing_key(state: &Path) {
-    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-    let secrets = state.join("secrets");
-    fs::DirBuilder::new().mode(0o700).create(&secrets).unwrap();
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(secrets.join("server-signing-key.bin"))
-        .unwrap();
-    file.write_all(&SIGNING_KEY).unwrap();
-}
-
-fn launch(dirs: &Dirs) -> Server {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_t3-native-server"))
-        .env_clear()
-        .current_dir(&dirs.workspace)
-        .args(["--listen", "127.0.0.1:0", "--state-dir"])
-        .arg(&dirs.state)
-        .arg("--workspace-services")
-        .arg(&dirs.workspace)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (address_tx, address_rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Some(address) = line
-                .strip_prefix("Listening on http://")
-                .and_then(|rest| rest.split_once(' '))
-                .and_then(|(address, _)| address.parse::<SocketAddr>().ok())
-            {
-                let _ = address_tx.try_send(address);
-            }
-        }
-    });
-    let address = address_rx
-        .recv_timeout(TIMEOUT)
-        .expect("server must report readiness");
-    Server { child, address }
-}
-
-struct Response {
-    status: u16,
-    fields: Vec<(String, String)>,
-    body: String,
-}
-
-impl Response {
-    fn get(&self, name: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    fn json(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
-    }
-}
-
-fn read_head(stream: &mut BufReader<TcpStream>) -> (u16, Vec<(String, String)>) {
-    let mut raw = Vec::new();
-    loop {
-        assert!(stream.read_until(b'\n', &mut raw).unwrap() > 0);
-        if raw.ends_with(b"\r\n\r\n") {
-            break;
-        }
-    }
-    let raw = String::from_utf8(raw).unwrap();
-    let mut lines = raw.lines();
-    let status = lines
-        .next()
-        .unwrap()
-        .split_ascii_whitespace()
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let fields = lines
-        .take_while(|line| !line.is_empty())
-        .map(|line| {
-            let (key, value) = line.split_once(':').unwrap();
-            (key.to_owned(), value.trim().to_owned())
-        })
-        .collect();
-    (status, fields)
-}
-
-fn connect(address: SocketAddr) -> BufReader<TcpStream> {
-    let stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-    stream.set_write_timeout(Some(TIMEOUT)).unwrap();
-    BufReader::new(stream)
-}
-
-fn http(
-    address: SocketAddr,
-    method: &str,
-    path: &str,
-    extra: &[(&str, &str)],
-    content_type: &str,
-    body: &str,
-) -> Response {
-    let mut stream = connect(address);
-    let out = stream.get_mut();
-    write!(
-        out,
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
-        body.len()
-    )
-    .unwrap();
-    for (key, value) in extra {
-        write!(out, "{key}: {value}\r\n").unwrap();
-    }
-    write!(out, "\r\n{body}").unwrap();
-    let (status, fields) = read_head(&mut stream);
-    let mut body = String::new();
-    stream.read_to_string(&mut body).unwrap();
-    Response {
-        status,
-        fields,
-        body,
-    }
-}
+#[path = "support/harness.rs"]
+mod harness;
+use harness::*;
 
 fn seed_hook(
     state: &Path,

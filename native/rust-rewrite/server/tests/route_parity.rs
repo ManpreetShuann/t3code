@@ -253,6 +253,16 @@ const ANSWERED_HTTP: &[(&str, &str)] = &[
         "src/auth/real_routes/webhooks.rs",
         "/api/hooks/{hook_id}/{token}",
     ),
+    ("src/auth/real_routes/guest.rs", "/api/guest/redeem"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/session"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/messages"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/stream"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/render"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/item"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/history"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/command-output"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/attachment"),
+    ("src/auth/real_routes/guest.rs", "/api/guest/media"),
     ("src/auth/real_routes/connect.rs", "/api/connect/link-state"),
     (
         "src/auth/real_routes/connect.rs",
@@ -288,10 +298,6 @@ const ANSWERED_HTTP: &[(&str, &str)] = &[
 
 /// Original HTTP routes no route here answers, and why.
 const UNPORTED_HTTP: &[(&str, &str)] = &[
-    (
-        "/api/guest/redeem",
-        "guest links need the guest-share store",
-    ),
     (
         "/api/pull-requests/diff",
         "needs a provider diff over the network",
