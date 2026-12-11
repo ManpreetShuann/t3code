@@ -1195,6 +1195,8 @@ impl Render for Transcript {
         let theme = theme::current(cx);
         let fonts = style::fonts(cx);
         let look = Look::new(theme, fonts.clone(), with_alpha(theme.foreground, style::PROSE_FOREGROUND_ALPHA));
+        let tool_calls = crate::app::client_settings::current(cx).values().get("toolCallVisibility").and_then(Value::as_str).unwrap_or("showAll").to_owned();
+        let tool_calls = tool_calls.as_str();
         let (rows, working_since, has_more, selected, has_project, reverts) = {
             let store = self.store.read(cx);
             let selected = store.selected.clone();
@@ -1208,7 +1210,7 @@ impl Render for Transcript {
                     let checkpoints: Vec<&Value> = thread.checkpoints().collect();
                     let reverts = if running { HashMap::new() } else { revert::targets(&items, &checkpoints, None) };
                     (
-                        timeline::build(&items, running),
+                        timeline::apply_visibility(timeline::build(&items, running), tool_calls),
                         running.then(|| timeline::working_since(&runs, active)).flatten(),
                         thread.has_more_history,
                         selected,
