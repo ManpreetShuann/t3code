@@ -8,6 +8,7 @@ pub(crate) mod keybinding_edit;
 pub(crate) mod keybindings;
 pub(crate) mod model_picker;
 pub(crate) mod palette;
+pub(crate) mod palette_search;
 pub(crate) mod search_ranking;
 pub(crate) mod sidebar;
 pub(crate) mod snooze;

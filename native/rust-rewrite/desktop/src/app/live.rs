@@ -108,6 +108,12 @@ impl LiveMain {
         }
     }
 
+    pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette.read(cx).is_open() {
+            self.palette.update(cx, |palette, cx| palette.toggle(window, cx));
+        }
+    }
+
     fn run_palette(&mut self, action: &Action, cx: &mut Context<Self>) {
         match action {
             Action::NewThread { project_id } => self.start_thread_in(project_id.clone(), cx),

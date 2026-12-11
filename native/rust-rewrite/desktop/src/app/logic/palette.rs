@@ -5,14 +5,12 @@
 //! recents hidden while searching, thread limit, secondary rows last, groups
 //! ordered by their best match).
 //!
-//! Ranking uses the shared `searchRanking` scorer on the title and the search
-//! terms. The original ranks through `paletteSearch.ts` (word-start folding,
-//! typo tolerance, message-content hits); that engine is not ported, so
-//! results can order differently for fuzzy queries.
+//! Ranking is `logic::palette_search`, the port of `paletteSearch.ts` checked against recorded
+//! values. Message-content hits and thread-open recency are not ported.
 
 use super::{
     keybindings::THREAD_JUMP_COMMANDS,
-    search_ranking::{QueryMatch, normalize_search_query, score_query_match},
+    palette_search::{TermsMatch, fold_search_query, rank_search_groups, score_search_terms},
 };
 
 pub(crate) const RECENT_THREAD_LIMIT: usize = 12;
@@ -182,26 +180,12 @@ pub(crate) fn root_groups(actions: Vec<Item>, recent: Vec<Item>) -> Vec<Group> {
     groups
 }
 
-fn score_item(item: &Item, query: &str) -> Option<i64> {
-    std::iter::once(item.title.as_str())
-        .chain(item.search_terms.iter().map(String::as_str))
-        .filter_map(|text| {
-            let value = normalize_search_query(text, None);
-            score_query_match(
-                &value,
-                query,
-                QueryMatch {
-                    exact_base: 0,
-                    prefix_base: Some(2),
-                    boundary_base: Some(4),
-                    includes_base: Some(6),
-                    fuzzy_base: Some(100),
-                    boundary_markers: Some(&[" ", "-", "_", "/"]),
-                    ignore_position: false,
-                },
-            )
-        })
-        .min()
+fn item_terms(item: &Item) -> Vec<String> {
+    if item.search_terms.first() == Some(&item.title) {
+        item.search_terms.clone()
+    } else {
+        std::iter::once(item.title.clone()).chain(item.search_terms.iter().cloned()).collect()
+    }
 }
 
 pub(crate) struct SearchInput<'a> {
@@ -215,7 +199,7 @@ pub(crate) struct SearchInput<'a> {
 pub(crate) fn filter_groups(input: &SearchInput<'_>, query: &str) -> Vec<Group> {
     let actions_only = query.starts_with('>');
     let search = if actions_only { &query[1..] } else { query };
-    let normalized = normalize_search_query(search, None);
+    let normalized = fold_search_query(search);
     if normalized.is_empty() {
         return if actions_only {
             input
@@ -259,37 +243,33 @@ pub(crate) fn filter_groups(input: &SearchInput<'_>, query: &str) -> Vec<Group> 
             }
         }
     }
-    let mut ranked: Vec<(i64, usize, Group)> = Vec::new();
-    for (order, (group, _)) in searchable.into_iter().enumerate() {
-        let mut scored: Vec<(i64, usize, Item)> = group
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| {
-                score_item(item, &normalized).map(|score| (score, index, item.clone()))
-            })
-            .collect();
-        if scored.is_empty() {
-            continue;
-        }
-        scored.sort_by_key(|(score, index, item)| (item.secondary, *score, *index));
-        let best = scored.iter().map(|(score, _, _)| *score).min().unwrap_or(0);
-        let limit = if group.value == "threads-search" {
-            PALETTE_THREAD_LIMIT
+    let groups: Vec<(Group, Vec<Item>)> = searchable
+        .into_iter()
+        .map(|(group, _)| {
+            let items = group.items.clone();
+            (group, items)
+        })
+        .collect();
+    let ranked = rank_search_groups(&groups, |item, typos, _| {
+        let matched = score_search_terms(&normalized, &item_terms(item), typos)?;
+        Some(if item.secondary {
+            TermsMatch { group_quality: Some(0.0), ..matched }
         } else {
-            usize::MAX
-        };
-        ranked.push((
-            best,
-            order,
+            matched
+        })
+    });
+    ranked
+        .into_iter()
+        .map(|(order, mut entries)| {
+            let group = &groups[order].0;
+            entries.sort_by_key(|entry| entry.item.secondary);
+            let limit = if group.value == "threads-search" { PALETTE_THREAD_LIMIT } else { usize::MAX };
             Group {
-                items: scored.into_iter().take(limit).map(|(_, _, item)| item).collect(),
-                ..group
-            },
-        ));
-    }
-    ranked.sort_by_key(|(best, order, _)| (*best, *order));
-    ranked.into_iter().map(|(_, _, group)| group).collect()
+                items: entries.into_iter().take(limit).map(|entry| entry.item).collect(),
+                ..group.clone()
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,7 +391,7 @@ mod tests {
         assert!(groups.iter().all(|group| group.value != "recent-threads"));
         let found = groups.iter().find(|group| group.value == "threads-search").unwrap();
         let titles: Vec<&str> = found.items.iter().map(|item| item.title.as_str()).collect();
-        assert_eq!(titles, ["Build a parser", "Fix the build"]);
+        assert_eq!(titles, ["Fix the build", "Build a parser"]);
 
         let notes = filter_groups(&input, "notes");
         assert_eq!(notes[0].items[0].value, "thread:b");

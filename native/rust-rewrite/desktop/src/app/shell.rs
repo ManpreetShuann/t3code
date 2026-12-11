@@ -438,6 +438,7 @@ impl Shell {
                     .p(px(LAYOUT.sidebar_inset))
                     .child(
                         div()
+                            .id("sidebar-search")
                             .flex()
                             .flex_1()
                             .min_w_0()
@@ -448,8 +449,15 @@ impl Shell {
                             .rounded(px(METRICS.radius_md))
                             .text_size(px(METRICS.text_sm))
                             .text_color(rgba(theme.sidebar_muted_foreground))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
                             .child(div().text_color(rgba(theme.sidebar_icon)).child("⌕"))
-                            .child("Search"),
+                            .child("Search")
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                if let Some(main) = shell.live_main.clone() {
+                                    main.update(cx, |main, cx| main.open_palette(window, cx));
+                                }
+                            })),
                     )
                     .child(icon_button("❑"))
                     .child(icon_button("✎")),
