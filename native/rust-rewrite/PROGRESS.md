@@ -3,6 +3,26 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+## Desktop launch checkpoint
+
+- In GPUI, **Add project** accepts a server path or a local folder. The
+  composer targets the selected project and keeps failed drafts. First
+  messages upload attachments before calling `orchestration.launchThread`.
+- The Rust server launches in the project checkout, a registered existing
+  checkout within workspace bounds, or a new managed single-repository
+  worktree. New checkouts require `source-control:write`. Concurrent retries
+  reuse the command receipt. Multi-repository provisioning and moving a
+  reused thread into another checkout remain open. A remote start uses
+  the local origin tracking ref without fetching.
+- Linux GPUI smoke test with disposable state reached a visible user message
+  in a new thread. The provider remained at Connecting. The host preflight
+  reported `StandardMountReadOnly`. Stop has been tested with an injected
+  ACP adapter. A real provider turn still needs a compatible host.
+- Git creation and the SQLite commit are separate operations. Recovery of
+  an orphaned checkout after an interrupted commit still needs coverage.
+
+## Implementation history
+
 - **Live orchestration dispatch:** `orchestration.dispatchCommand` is answered
   by the Rust engine on the services lane and commits events, receipts,
   projection rows and outbox effects to `statev2.sqlite` (schema at the

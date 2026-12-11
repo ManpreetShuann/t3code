@@ -1198,10 +1198,12 @@ impl Render for Transcript {
         let look = Look::new(theme, fonts.clone(), with_alpha(theme.foreground, style::PROSE_FOREGROUND_ALPHA));
         let tool_calls = crate::app::client_settings::current(cx).values().get("toolCallVisibility").and_then(Value::as_str).unwrap_or("showAll").to_owned();
         let tool_calls = tool_calls.as_str();
-        let (rows, working_since, has_more, selected, has_project, reverts) = {
+        let (rows, working_since, has_more, hero, reverts) = {
             let store = self.store.read(cx);
-            let selected = store.selected.clone();
-            let has_project = !store.shell.projects().is_empty();
+            let hero = store.selected.is_none().then(|| {
+                let groups = store.shell.sidebar();
+                empty::hero(!groups.is_empty(), groups.iter().any(|group| !group.threads.is_empty()))
+            });
             match store.thread.as_ref() {
                 Some(thread) => {
                     let running = thread.active_run_status().is_some();
@@ -1214,12 +1216,11 @@ impl Render for Transcript {
                         timeline::apply_visibility(timeline::build(&items, running), tool_calls),
                         running.then(|| timeline::working_since(&runs, active)).flatten(),
                         thread.has_more_history,
-                        selected,
-                        has_project,
+                        hero,
                         reverts,
                     )
                 }
-                None => (Vec::new(), None, false, selected, has_project, HashMap::new()),
+                None => (Vec::new(), None, false, hero, HashMap::new()),
             }
         };
         let working = working_since.is_some() || self.store.read(cx).thread.as_ref().is_some_and(|thread| thread.active_run_status().is_some());
@@ -1264,7 +1265,6 @@ impl Render for Transcript {
                     .on_click(cx.listener(|view, _, _, cx| view.load_older(cx))),
             ));
         }
-        let hero = empty::hero(selected.is_some(), has_project);
         if rows.is_empty() && hero.is_none() {
             lane = lane.child(
                 div()
