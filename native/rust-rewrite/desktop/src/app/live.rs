@@ -8,7 +8,7 @@
 //! seen on a screen.
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription, Task,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, KeyDownEvent, IntoElement, Render, ScrollHandle, Subscription, Task,
     Window, div, prelude::*, px, rgba,
 };
 
@@ -25,15 +25,38 @@ use crate::{
 };
 
 use super::{
+    command_palette::{CommandPalette, Run},
     composer_bar::{ComposerBar, SendClicked},
+    key_event,
+    logic::{keybindings::resolve_command, palette::Action},
+    screens,
     theme::{self, METRICS, Theme},
     widgets,
 };
+
+/// Asks the shell to open a settings page, by the screen's id.
+pub(crate) struct OpenSettingsRequested(pub(crate) String);
+
+impl EventEmitter<OpenSettingsRequested> for LiveMain {}
+
+fn settings_pages() -> Vec<(&'static str, &'static str)> {
+    use crate::app::Screen;
+    vec![
+        (screens::settings_general::View::TITLE, screens::settings_general::View::ID),
+        (screens::settings_appearance::View::TITLE, screens::settings_appearance::View::ID),
+        (screens::settings_keybindings::View::TITLE, screens::settings_keybindings::View::ID),
+        (screens::settings_source_control::View::TITLE, screens::settings_source_control::View::ID),
+        (screens::settings_worktrees::View::TITLE, screens::settings_worktrees::View::ID),
+        (screens::settings_maintenance::View::TITLE, screens::settings_maintenance::View::ID),
+    ]
+}
 
 pub(crate) struct LiveMain {
     store: Entity<LiveStore>,
     chat: Entity<Composer>,
     bar: Entity<ComposerBar>,
+    config: Entity<ServerConfig>,
+    palette: Entity<CommandPalette>,
     pairing: Entity<Composer>,
     rename: Entity<Composer>,
     renaming: bool,
@@ -53,7 +76,10 @@ impl LiveMain {
             )
         });
         let config = cx.new(|cx| ServerConfig::new(store.clone(), cx));
-        let bar = cx.new(|cx| ComposerBar::new(store.clone(), config, chat.clone(), cx));
+        let bar = cx.new(|cx| ComposerBar::new(store.clone(), config.clone(), chat.clone(), cx));
+        let palette = cx.new(|cx| {
+            CommandPalette::new(store.clone(), config.clone(), settings_pages(), cx)
+        });
         let pairing =
             cx.new(|cx| Composer::with_placeholder("Paste the pairing link or code", false, cx));
         let rename = cx.new(|cx| Composer::with_placeholder("Thread title", false, cx));
@@ -61,6 +87,7 @@ impl LiveMain {
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send(cx)),
             cx.subscribe(&bar, |view, _, _: &SendClicked, cx| view.send(cx)),
+            cx.subscribe(&palette, |view, _, Run(action): &Run, cx| view.run_palette(action, cx)),
             cx.subscribe(&pairing, |view, _, _: &SendRequested, cx| view.pair(cx)),
             cx.subscribe(&rename, |view, _, _: &SendRequested, cx| {
                 view.apply_rename(cx)
@@ -70,6 +97,8 @@ impl LiveMain {
             store,
             chat,
             bar,
+            config,
+            palette,
             pairing,
             rename,
             renaming: false,
@@ -77,6 +106,74 @@ impl LiveMain {
             scroll: ScrollHandle::new(),
             shown_rows: 0,
             _subscriptions: subscriptions,
+        }
+    }
+
+    fn run_palette(&mut self, action: &Action, cx: &mut Context<Self>) {
+        match action {
+            Action::NewThread { project_id } => self.start_thread_in(project_id.clone(), cx),
+            Action::OpenThread { thread_id } => {
+                self.compose_project = None;
+                self.store
+                    .update(cx, |store, cx| store.select_thread(thread_id.clone(), cx));
+            }
+            Action::OpenSettings { screen_id } => cx.emit(OpenSettingsRequested(screen_id.clone())),
+        }
+    }
+
+    /// An app-wide shortcut from the keybinding rules. True when one ran.
+    pub(crate) fn handle_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let rules = self.config.read(cx).snapshot.rules.clone();
+        let context = key_event::base_context().with("editableFocus", true);
+        let Some(command) = resolve_command(
+            &key_event::from_gpui(event),
+            &rules,
+            key_event::platform(),
+            &context,
+            None,
+        ) else {
+            return false;
+        };
+        match command.as_str() {
+            "commandPalette.toggle" => {
+                self.palette.update(cx, |palette, cx| palette.toggle(window, cx));
+                true
+            }
+            "chat.newLocal" => {
+                let Some(project) = self.project_for_new_thread(cx) else {
+                    return false;
+                };
+                self.start_thread_in(project, cx);
+                self.chat.update(cx, |chat, _| chat.focus(window));
+                true
+            }
+            other => match crate::app::logic::keybindings::thread_jump_index(other) {
+                Some(index) => {
+                    let id = {
+                        let store = self.store.read(cx);
+                        store
+                            .shell
+                            .sidebar()
+                            .into_iter()
+                            .flat_map(|group| group.threads)
+                            .nth(index)
+                            .map(|thread| thread.id.clone())
+                    };
+                    match id {
+                        Some(id) => {
+                            self.run_palette(&Action::OpenThread { thread_id: id }, cx);
+                            true
+                        }
+                        None => false,
+                    }
+                }
+                None => false,
+            },
         }
     }
 
@@ -456,6 +553,7 @@ impl Render for LiveMain {
             )
         };
         let root = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -492,7 +590,8 @@ impl Render for LiveMain {
         } else {
             "This server has no projects yet."
         };
-        root.children(banner)
+        root.child(self.palette.clone())
+            .children(banner)
             .children(header)
             .child(
                 div()
