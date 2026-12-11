@@ -132,6 +132,29 @@ pub(crate) fn alert_colors(alert: Alert) -> AlertColors {
     }
 }
 
+/// `@pierre/diffs` row colours: the surface mixed 88% (light) or 80% (dark)
+/// with the addition or deletion base, which are `--success` and
+/// `--destructive`. The original mixes in Lab; this mixes in sRGB.
+pub(crate) struct DiffColors {
+    pub(crate) surface: u32,
+    pub(crate) add_background: u32,
+    pub(crate) delete_background: u32,
+    pub(crate) add_text: u32,
+    pub(crate) delete_text: u32,
+}
+
+pub(crate) fn diff_colors(theme: &Theme, dark: bool) -> DiffColors {
+    let surface = blend(theme.code_background, theme.background);
+    let weight = if dark { 0.20 } else { 0.12 };
+    DiffColors {
+        surface,
+        add_background: blend(with_alpha(theme.success, weight), surface),
+        delete_background: blend(with_alpha(theme.error, weight), surface),
+        add_text: theme.success,
+        delete_text: theme.error,
+    }
+}
+
 /// The two families the chat paints with, resolved once against the fonts installed.
 #[derive(Clone)]
 pub(crate) struct ChatFonts {
@@ -205,6 +228,24 @@ mod tests {
         assert_eq!(note.border, 0x3b82f6b3);
         assert_eq!((note.title_light, note.title_dark), (0x2563ebff, 0x60a5faff));
         assert_eq!(alert_colors(Alert::Warning).title_dark, 0xf59e0bff);
+    }
+
+    #[test]
+    fn diff_rows_mix_the_surface_with_the_base_at_the_originals_weights() {
+        let dark = diff_colors(&theme::DARK, true);
+        let light = diff_colors(&theme::LIGHT, false);
+        let distance = |color: u32, base: u32| {
+            [24u32, 16, 8]
+                .iter()
+                .map(|shift| (((color >> shift) & 0xff) as i32 - ((base >> shift) & 0xff) as i32).abs())
+                .sum::<i32>()
+        };
+        for (colors, theme) in [(&dark, &theme::DARK), (&light, &theme::LIGHT)] {
+            assert!(distance(colors.add_background, colors.surface) > 0);
+            assert!(distance(colors.add_background, theme.success) < distance(colors.surface, theme.success));
+            assert!(distance(colors.delete_background, theme.error) < distance(colors.surface, theme.error));
+        }
+        assert_eq!(dark.add_background & 0xff, 0xff);
     }
 
     #[test]
