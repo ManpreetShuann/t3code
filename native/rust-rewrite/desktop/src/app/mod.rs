@@ -22,6 +22,7 @@ pub(crate) mod sample_attachment_fixture_check;
 pub(crate) mod sample_terminal_fixture_check;
 mod screens;
 mod shell;
+mod sidebar_list;
 pub(crate) mod theme;
 mod widgets;
 

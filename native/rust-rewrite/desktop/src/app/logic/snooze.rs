@@ -103,6 +103,24 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
+/// The wall clock with the machine's current UTC offset (zero where the platform gives none).
+pub(crate) fn system_clock() -> Clock {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64);
+    #[cfg(unix)]
+    let offset_minutes = {
+        // SAFETY: localtime_r only writes the zeroed struct we hand it.
+        let seconds = (now_ms / 1_000) as libc::time_t;
+        let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+        let filled = unsafe { libc::localtime_r(&seconds, &mut parts) };
+        if filled.is_null() { 0 } else { i64::from(parts.tm_gmtoff) / 60 }
+    };
+    #[cfg(not(unix))]
+    let offset_minutes = 0;
+    Clock { now_ms, offset_minutes }
+}
+
 pub(crate) fn preset_id(setting: PresetSetting) -> String {
     match setting {
         PresetSetting::After { minutes } => format!("after:{minutes}"),
@@ -374,6 +392,13 @@ mod tests {
     fn local(iso_utc: &str, offset: i64, ms: i64) -> String {
         let clock = clock(iso_utc, offset);
         format!("{} {}", clock.local_date(ms), clock.local_time(ms))
+    }
+
+    #[test]
+    fn the_system_clock_reads_a_plausible_time_and_offset() {
+        let clock = system_clock();
+        assert!(clock.now_ms > parse_iso("2025-01-01T00:00:00Z").unwrap());
+        assert!(clock.offset_minutes.abs() <= 14 * 60);
     }
 
     #[test]

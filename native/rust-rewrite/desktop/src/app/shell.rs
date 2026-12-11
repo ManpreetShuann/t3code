@@ -16,6 +16,7 @@ use crate::appearance::{self, Appearance, LAYOUT};
 use super::{
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
     live::{LiveMain, OpenSettingsRequested},
+    sidebar_list::{self, SidebarList},
     registry::OpenScreen,
     screens,
     theme::{self, METRICS, Theme},
@@ -128,6 +129,7 @@ pub(crate) struct Shell {
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     live_main: Option<Entity<LiveMain>>,
+    sidebar_list: Option<Entity<SidebarList>>,
     _live_observer: Option<Subscription>,
     screen: Option<OpenScreen>,
     unknown: Option<String>,
@@ -210,6 +212,19 @@ impl Shell {
             None => &appearance_focus,
         });
 
+        let sidebar_list = app.live.as_ref().map(|store| {
+            let list = cx.new(|cx| SidebarList::new(store.clone(), cx));
+            cx.subscribe(&list, |shell, _, event: &sidebar_list::Open, cx| {
+                shell.open_thread(event.0.clone(), cx);
+            })
+            .detach();
+            cx.subscribe(&list, |shell, _, event: &sidebar_list::NewThread, cx| {
+                shell.new_thread_in(Some(event.0.clone()), cx);
+            })
+            .detach();
+            list
+        });
+
         if let Some(main) = &live_main {
             cx.subscribe_in(
                 main,
@@ -246,6 +261,7 @@ impl Shell {
             sample_focus,
             _appearance_observer: observer,
             live_main,
+            sidebar_list,
             _live_observer: live_observer,
             sans,
         }
@@ -383,109 +399,10 @@ impl Shell {
     }
 
     /// The sidebar's projects and their threads, from the live shell stream.
-    fn live_threads(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(store) = &self.app.live else {
-            return div().into_any_element();
-        };
-        let (groups, selected) = {
-            let store = store.read(cx);
-            let groups: Vec<_> = store
-                .shell
-                .sidebar()
-                .into_iter()
-                .map(|group| {
-                    let threads: Vec<_> = group
-                        .threads
-                        .iter()
-                        .map(|thread| {
-                            (
-                                thread.id.clone(),
-                                thread.title.clone(),
-                                thread.is_pinned(),
-                                thread.is_running(),
-                            )
-                        })
-                        .collect();
-                    (
-                        group.project.id.clone(),
-                        group.project.title.clone(),
-                        threads,
-                    )
-                })
-                .collect();
-            (groups, store.selected.clone())
-        };
-        let empty = groups.is_empty();
-        let list = div()
-            .id("live-sidebar")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_1()
-            .children(groups.into_iter().map(|(project_id, title, threads)| {
-                let new_id = project_id.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px(px(LAYOUT.sidebar_row_inset))
-                            .h(px(28.))
-                            .text_size(px(METRICS.text_xs))
-                            .text_color(rgba(theme.sidebar_muted_foreground))
-                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("new-thread-{project_id}")))
-                                    .cursor_pointer()
-                                    .px_1()
-                                    .hover(|style| style.text_color(rgba(theme.sidebar_foreground)))
-                                    .child("+")
-                                    .on_click(cx.listener(move |shell, _, _, cx| {
-                                        shell.new_thread_in(Some(new_id.clone()), cx);
-                                    })),
-                            ),
-                    )
-                    .children(threads.into_iter().map(|(id, title, pinned, running)| {
-                        let open = id.clone();
-                        let active = selected.as_deref() == Some(id.as_str())
-                            && self.navigation.settings.is_none();
-                        div()
-                            .id(SharedString::from(format!("thread-{id}")))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px(px(LAYOUT.sidebar_row_inset))
-                            .h(px(32.))
-                            .rounded(px(METRICS.radius_md))
-                            .text_size(px(METRICS.text_sm))
-                            .cursor_pointer()
-                            .when(active, |row| row.bg(rgba(theme.sidebar_row_selected)))
-                            .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
-                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
-                            .when(pinned, |row| row.child(div().text_xs().child("★")))
-                            .when(running, |row| row.child(div().text_xs().child("●")))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.open_thread(open.clone(), cx);
-                            }))
-                    }))
-            }));
-        if empty {
-            list.child(
-                div()
-                    .px(px(LAYOUT.sidebar_row_inset))
-                    .py_2()
-                    .text_size(px(METRICS.text_xs))
-                    .text_color(rgba(theme.sidebar_muted_foreground))
-                    .child("No projects yet"),
-            )
-            .into_any_element()
-        } else {
-            list.into_any_element()
+    fn live_threads(&self) -> AnyElement {
+        match &self.sidebar_list {
+            Some(list) => list.clone().into_any_element(),
+            None => div().into_any_element(),
         }
     }
 
@@ -547,7 +464,7 @@ impl Shell {
                     .min_h_0()
                     .px(px(LAYOUT.sidebar_inset))
                     .child(if self.app.live.is_some() {
-                        self.live_threads(theme, cx)
+                        self.live_threads()
                     } else if self.app.fixture_preview {
                         div()
                             .id("sidebar-sample-thread")

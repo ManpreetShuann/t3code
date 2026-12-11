@@ -5503,6 +5503,7 @@ dependencies = [
  "async-channel 2.5.0",
  "clap",
  "gpui",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
