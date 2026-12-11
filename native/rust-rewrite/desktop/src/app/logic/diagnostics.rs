@@ -107,7 +107,7 @@ pub(crate) fn request() -> (&'static str, Value) {
     ("server.getProcessDiagnostics", json!({}))
 }
 
-fn option(value: Option<&Value>) -> Option<&Value> {
+pub(crate) fn option(value: Option<&Value>) -> Option<&Value> {
     let value = value?;
     (value.get("_tag").and_then(Value::as_str) == Some("Some")).then(|| value.get("value")).flatten()
 }

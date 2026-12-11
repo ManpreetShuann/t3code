@@ -17,6 +17,7 @@ mod secrets;
 mod system;
 mod task_form;
 mod tools;
+mod traces;
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
@@ -81,6 +82,7 @@ pub(crate) struct View {
     cleanup: system::Cleanup,
     tools: tools::Tools,
     secrets: secrets::Secrets,
+    traces: traces::Traces,
     form: Option<task_form::TaskForm>,
     rename_inputs: std::collections::HashMap<String, Entity<crate::composer::Composer>>,
     rename_subscriptions: Vec<gpui::Subscription>,
@@ -107,6 +109,7 @@ impl Screen for View {
             cleanup: system::Cleanup::default(),
             tools: tools::Tools::default(),
             secrets: secrets::Secrets::default(),
+            traces: traces::Traces::default(),
             form: None,
             rename_inputs: std::collections::HashMap::new(),
             rename_subscriptions: Vec::new(),
@@ -192,7 +195,7 @@ impl View {
             self.watch_scheduled(cx);
         }
         match route {
-            "diagnostics" => self.read_processes(cx),
+            "diagnostics" => self.read_diagnostics(cx),
             "maintenance" => self.watch_cleanup(cx),
             "tools" => self.read_agent_servers(cx),
             _ => {}
