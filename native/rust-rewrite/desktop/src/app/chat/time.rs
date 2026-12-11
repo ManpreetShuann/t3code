@@ -143,6 +143,24 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
+/// `relativeElapsedLabel` in timestampFormat.ts: "just now", "5m ago", "3h ago", "2d ago".
+pub(crate) fn relative_label(iso: &str, now_ms: i64) -> String {
+    let Some(then) = parse_iso_ms(iso) else { return String::new() };
+    let seconds = (now_ms - then).max(0) / 1000;
+    if seconds < 60 {
+        return "just now".into();
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes}m ago");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return format!("{hours}h ago");
+    }
+    format!("{}d ago", hours / 24)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +212,17 @@ mod tests {
         assert_eq!(working_timer("2026-01-01T00:00:00Z", start + 83_000), "1m 23s");
         assert_eq!(working_timer("2026-01-01T00:00:00Z", start - 5_000), "0s");
         assert_eq!(working_timer("nope", start), "0s");
+    }
+
+    #[test]
+    fn relative_labels_follow_the_original_units() {
+        let base = parse_iso_ms("2026-01-10T12:00:00Z").unwrap();
+        let label = |iso: &str| relative_label(iso, base);
+        assert_eq!(label("2026-01-10T11:59:30Z"), "just now");
+        assert_eq!(label("2026-01-10T11:55:00Z"), "5m ago");
+        assert_eq!(label("2026-01-10T09:00:00Z"), "3h ago");
+        assert_eq!(label("2026-01-08T09:00:00Z"), "2d ago");
+        assert_eq!(label("2026-01-11T09:00:00Z"), "just now");
+        assert_eq!(label("nope"), "");
     }
 }

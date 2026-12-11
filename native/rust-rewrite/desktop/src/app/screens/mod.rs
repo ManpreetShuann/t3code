@@ -15,4 +15,6 @@ crate::app::registry::screens! {
     settings_worktrees,
     settings_connections,
     settings_maintenance,
+    settings_more,
+    work,
 }

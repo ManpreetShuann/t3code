@@ -33,6 +33,8 @@ enum SettingsPage {
     Maintenance,
     Providers,
     Connections,
+    More,
+    Work,
 }
 
 impl SettingsPage {
@@ -46,6 +48,8 @@ impl SettingsPage {
             Self::Maintenance,
             Self::Providers,
             Self::Connections,
+            Self::More,
+            Self::Work,
         ]
         .into_iter()
         .find(|page| page.screen_id() == id)
@@ -61,6 +65,8 @@ impl SettingsPage {
             Self::Maintenance => screens::settings_maintenance::View::ID,
             Self::Providers => screens::settings_providers::View::ID,
             Self::Connections => screens::settings_connections::View::ID,
+            Self::More => screens::settings_more::View::ID,
+            Self::Work => screens::work::View::ID,
         }
     }
 
@@ -74,6 +80,8 @@ impl SettingsPage {
             Self::Maintenance => "Maintenance",
             Self::Providers => "Providers",
             Self::Connections => "Environments",
+            Self::More => "More settings",
+            Self::Work => "Work",
         }
     }
 
@@ -87,6 +95,8 @@ impl SettingsPage {
             Self::Maintenance => "sidebar-maintenance",
             Self::Providers => "sidebar-providers",
             Self::Connections => "sidebar-connections",
+            Self::More => "sidebar-more-settings",
+            Self::Work => "sidebar-work",
         }
     }
 }
@@ -131,6 +141,8 @@ pub(crate) struct Shell {
     maintenance_screen: Option<OpenScreen>,
     providers_screen: Option<OpenScreen>,
     connections_screen: Option<OpenScreen>,
+    more_screen: Option<OpenScreen>,
+    work_screen: Option<OpenScreen>,
     sample_screen: Option<OpenScreen>,
     appearance_focus: FocusHandle,
     general_focus: FocusHandle,
@@ -140,6 +152,8 @@ pub(crate) struct Shell {
     maintenance_focus: FocusHandle,
     providers_focus: FocusHandle,
     connections_focus: FocusHandle,
+    more_focus: FocusHandle,
+    work_focus: FocusHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     live_main: Option<Entity<LiveMain>>,
@@ -192,6 +206,8 @@ impl Shell {
         let mut maintenance_screen = None;
         let mut providers_screen = None;
         let mut connections_screen = None;
+        let mut more_screen = None;
+        let mut work_screen = None;
         if let Some(page) = navigation.settings {
             let entry = screens::open(page.screen_id(), app, window, cx);
             match page {
@@ -203,6 +219,8 @@ impl Shell {
                 SettingsPage::Maintenance => maintenance_screen = entry,
                 SettingsPage::Providers => providers_screen = entry,
                 SettingsPage::Connections => connections_screen = entry,
+                SettingsPage::More => more_screen = entry,
+                SettingsPage::Work => work_screen = entry,
             }
         }
         let observer = cx.observe_window_appearance(window, |_, window, cx| {
@@ -220,6 +238,8 @@ impl Shell {
         let maintenance_focus = cx.focus_handle();
         let providers_focus = cx.focus_handle();
         let connections_focus = cx.focus_handle();
+        let more_focus = cx.focus_handle();
+        let work_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
         window.focus(match navigation.settings {
             Some(SettingsPage::General) => &general_focus,
@@ -230,6 +250,8 @@ impl Shell {
             Some(SettingsPage::Maintenance) => &maintenance_focus,
             Some(SettingsPage::Providers) => &providers_focus,
             Some(SettingsPage::Connections) => &connections_focus,
+            Some(SettingsPage::More) => &more_focus,
+            Some(SettingsPage::Work) => &work_focus,
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
         });
@@ -275,6 +297,8 @@ impl Shell {
             maintenance_screen,
             providers_screen,
             connections_screen,
+            more_screen,
+            work_screen,
             sample_screen,
             appearance_focus,
             general_focus,
@@ -284,6 +308,8 @@ impl Shell {
             maintenance_focus,
             providers_focus,
             connections_focus,
+            more_focus,
+            work_focus,
             sample_focus,
             _appearance_observer: observer,
             live_main,
@@ -311,6 +337,8 @@ impl Shell {
             Some(SettingsPage::Maintenance) => self.maintenance_screen.as_ref(),
             Some(SettingsPage::Providers) => self.providers_screen.as_ref(),
             Some(SettingsPage::Connections) => self.connections_screen.as_ref(),
+            Some(SettingsPage::More) => self.more_screen.as_ref(),
+            Some(SettingsPage::Work) => self.work_screen.as_ref(),
             None => self.base(),
         }
     }
@@ -325,6 +353,8 @@ impl Shell {
             SettingsPage::Maintenance => &self.maintenance_focus,
             SettingsPage::Providers => &self.providers_focus,
             SettingsPage::Connections => &self.connections_focus,
+            SettingsPage::More => &self.more_focus,
+            SettingsPage::Work => &self.work_focus,
         }
     }
 
@@ -355,6 +385,8 @@ impl Shell {
             SettingsPage::Maintenance => &mut self.maintenance_screen,
             SettingsPage::Providers => &mut self.providers_screen,
             SettingsPage::Connections => &mut self.connections_screen,
+            SettingsPage::More => &mut self.more_screen,
+            SettingsPage::Work => &mut self.work_screen,
         };
         if entry.is_none() || reconnect {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
@@ -564,7 +596,9 @@ impl Shell {
                     .child(self.settings_button(SettingsPage::SourceControl, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Worktrees, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Connections, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx)),
+                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::More, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::Work, theme, window, cx)),
             )
     }
 
