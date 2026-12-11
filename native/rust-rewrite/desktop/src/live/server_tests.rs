@@ -561,3 +561,57 @@ fn the_at_menu_lists_workspace_entries_from_the_server() {
         "{reply}"
     );
 }
+
+#[test]
+fn the_branch_strip_lists_and_switches_refs_on_the_real_server() {
+    use crate::app::logic::branch_toolbar::Ref;
+    use std::process::Command;
+
+    let harness = Harness::new("branches");
+    let repo = harness.work.join("workspace");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    git(&["branch", "feature/demo"]);
+
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+    let cwd = repo.to_string_lossy().into_owned();
+    let list = |client: &Client| -> Vec<Ref> {
+        let reply = block_on(
+            client
+                .request("vcs.listRefs", json!({"cwd": cwd, "limit": 100}))
+                .recv(),
+        )
+        .expect("vcs.listRefs");
+        assert_eq!(reply["isRepo"], true, "{reply}");
+        reply["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Ref::from_json)
+            .collect()
+    };
+    let refs = list(&client);
+    assert!(refs.iter().any(|r| r.name == "main" && r.current), "{refs:?}");
+    assert!(refs.iter().any(|r| r.name == "feature/demo" && !r.current));
+
+    block_on(
+        client
+            .request("vcs.switchRef", json!({"cwd": cwd, "refName": "feature/demo"}))
+            .recv(),
+    )
+    .expect("vcs.switchRef");
+    let refs = list(&client);
+    assert!(refs.iter().any(|r| r.name == "feature/demo" && r.current), "{refs:?}");
+}

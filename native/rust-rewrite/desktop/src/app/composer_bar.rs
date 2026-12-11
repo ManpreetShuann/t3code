@@ -27,6 +27,7 @@ use crate::{
 };
 
 use super::{
+    branch_picker::BranchStrip,
     logic::{
         compose_state::{Effective, effective},
         composer_logic::{BuiltinAvailability, Trigger, TriggerKind, detect_trigger},
@@ -102,6 +103,7 @@ pub(crate) struct ComposerBar {
     tab: TabChoice,
     picker: PickerState,
     shown_thread: Option<String>,
+    branch: Entity<BranchStrip>,
     mention: Option<Mention>,
     dismissed: Option<usize>,
     path_query: Option<String>,
@@ -135,6 +137,7 @@ impl ComposerBar {
         if !restored.is_empty() {
             editor.update(cx, |editor, cx| editor.set_draft(&restored, cx));
         }
+        let branch = cx.new(|cx| BranchStrip::new(store.clone(), cx));
         let subscriptions = vec![
             cx.observe(&store, |bar, store, cx| {
                 let selected = store.read(cx).selected.clone();
@@ -168,6 +171,7 @@ impl ComposerBar {
             tab: TabChoice::Favorites,
             picker: PickerState::default(),
             shown_thread: None,
+            branch,
             mention: None,
             dismissed: None,
             path_query: None,
@@ -186,6 +190,8 @@ impl ComposerBar {
 
     /// The project a new thread would start in, for `@` searches before a thread exists.
     pub(crate) fn set_compose_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        self.branch
+            .update(cx, |branch, cx| branch.set_project(project.clone(), cx));
         self.project = project;
         self.switch_draft(cx);
     }
@@ -1013,6 +1019,7 @@ impl Render for ComposerBar {
             .children(mention_menu)
             .child(self.editor.clone())
             .child(controls)
+            .child(self.branch.clone())
     }
 }
 
