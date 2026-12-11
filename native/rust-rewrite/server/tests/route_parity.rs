@@ -243,3 +243,103 @@ fn agent_mcp_servers_list_what_the_original_lists_for_the_same_files() {
         assert_eq!(listed, case["expected"], "{name}");
     }
 }
+
+/// HTTP routes this server answers beyond the first auth set, each in the
+/// source file that mounts it. `tools/verify-route-parity.mjs` lists the rest.
+const ANSWERED_HTTP: &[(&str, &str)] = &[
+    ("src/auth/real_http.rs", "/api/auth/connect-devices/approve"),
+    ("src/auth/real_http.rs", "/api/auth/connect-devices/revoke"),
+    (
+        "src/auth/real_routes/webhooks.rs",
+        "/api/hooks/{hook_id}/{token}",
+    ),
+    ("src/auth/real_routes/connect.rs", "/api/connect/link-state"),
+    (
+        "src/auth/real_routes/connect.rs",
+        "/api/connect/reachability",
+    ),
+    ("src/auth/real_routes/connect.rs", "/api/connect/unlink"),
+    ("src/auth/real_routes/connect.rs", "/api/connect/link-proof"),
+    (
+        "src/auth/real_routes/connect.rs",
+        "/api/connect/relay-config",
+    ),
+    (
+        "src/auth/real_routes/connect.rs",
+        "/api/connect/preferences",
+    ),
+    (
+        "src/auth/real_routes/connect.rs",
+        "/api/connect/live-activity-preference",
+    ),
+    ("src/auth/real_routes/connect.rs", "/api/t3-connect/health"),
+    (
+        "src/auth/real_routes/connect.rs",
+        "/api/t3-connect/mint-credential",
+    ),
+    ("src/auth/real_routes/voice.rs", "/api/voice/status"),
+    ("src/auth/real_routes/voice.rs", "/api/voice/models"),
+    ("src/auth/real_routes/voice.rs", "/api/voice/transcribe"),
+    (
+        "src/auth/real_routes/device_hub.rs",
+        "/api/device-hub/{*rest}",
+    ),
+];
+
+/// Original HTTP routes no route here answers, and why.
+const UNPORTED_HTTP: &[(&str, &str)] = &[
+    (
+        "/api/guest/redeem",
+        "guest links need the guest-share store",
+    ),
+    (
+        "/api/pull-requests/diff",
+        "needs a provider diff over the network",
+    ),
+    ("/oauth/mcp/register", "MCP OAuth is not served"),
+    ("/mcp/up", "the MCP gateway is not served"),
+    ("/api/preview/tunnel", "needs live preview sessions"),
+    ("/api/preview-stream", "needs live preview sessions"),
+    ("/ws/voice", "needs the local speech engine"),
+    (
+        "/api/voice/synthesis/timings",
+        "needs the read-aloud stream registry",
+    ),
+    (
+        "/api/voice/cloud/openrouter/sign-in",
+        "needs the environment label",
+    ),
+    ("/api/voice/post-process", "needs text generation"),
+    ("\"/callback\"", "cloud CLI token callback"),
+];
+
+fn sources(dir: &Path, out: &mut String) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push_str(&fs::read_to_string(path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn http_routes_are_mounted_or_listed_as_unported() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (file, path) in ANSWERED_HTTP {
+        let source = fs::read_to_string(root.join(file)).unwrap();
+        assert!(source.contains(path), "{file} does not mount {path}");
+    }
+    let mut all = String::new();
+    sources(&root.join("src"), &mut all);
+    for (path, reason) in UNPORTED_HTTP {
+        let mounted = all
+            .lines()
+            .any(|line| line.contains(".route(") && line.contains(path));
+        assert!(
+            !mounted,
+            "{path} is mounted now ({reason}); move it to ANSWERED_HTTP"
+        );
+    }
+}
