@@ -288,6 +288,19 @@ impl Actions {
         .await
     }
 
+    pub(crate) async fn snooze_thread(
+        &self,
+        thread_id: &str,
+        snoozed_until: Option<&str>,
+    ) -> Result<u64, String> {
+        let id = commands::new_id();
+        self.dispatch(match snoozed_until {
+            Some(until) => commands::thread_snooze(&id, thread_id, until),
+            None => commands::thread_unsnooze(&id, thread_id),
+        })
+        .await
+    }
+
     pub(crate) async fn rename_thread(&self, thread_id: &str, title: &str) -> Result<u64, String> {
         let title = title.trim();
         if title.is_empty() {

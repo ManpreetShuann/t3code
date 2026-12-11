@@ -201,6 +201,26 @@ pub(crate) fn thread_action(action: ThreadAction, command_id: &str, thread_id: &
     })
 }
 
+/// `thread.snooze` with an ISO wake time.
+pub(crate) fn thread_snooze(command_id: &str, thread_id: &str, snoozed_until: &str) -> Value {
+    json!({
+        "type": "thread.snooze",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "snoozedUntil": snoozed_until,
+    })
+}
+
+/// `thread.unsnooze`; the contract requires the reason.
+pub(crate) fn thread_unsnooze(command_id: &str, thread_id: &str) -> Value {
+    json!({
+        "type": "thread.unsnooze",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "reason": "user",
+    })
+}
+
 /// `deleteThread`.
 pub(crate) fn thread_delete(command_id: &str, thread_id: &str) -> Value {
     json!({

@@ -404,6 +404,25 @@ impl LiveStore {
         })
     }
 
+    pub(crate) fn snooze_thread(
+        &mut self,
+        thread_id: String,
+        snoozed_until: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let Some(actions) = self.actions() else {
+            return Self::not_connected();
+        };
+        cx.spawn(async move |this, cx| {
+            let result = actions
+                .snooze_thread(&thread_id, snoozed_until.as_deref())
+                .await
+                .map(|_| ());
+            let _ = this.update(cx, |store, cx| store.finish(&result, cx));
+            result
+        })
+    }
+
     pub(crate) fn rename_thread(
         &mut self,
         thread_id: String,
