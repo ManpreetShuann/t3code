@@ -3,6 +3,39 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+## Desktop navigation and search
+
+The live GPUI shell uses a full-height project list and a separate settings
+view. Project menus rename, pin and archive through `projects.mutate`. Restore
+an archived project from Archive or reopen its folder. The thread toolbar
+keeps Files, Changes and Terminal visible and groups other actions under More.
+Time format is saved on the device and applied to transcript timestamps.
+
+| Default shortcut | Desktop action                                          |
+| ---------------- | ------------------------------------------------------- |
+| Mod+B            | Hide or show the sidebar                                |
+| Mod+N            | Start a thread in the active project                    |
+| Mod+K            | Search commands, threads, projects and message snippets |
+| Mod+Shift+F      | Search messages across threads                          |
+| Mod+F            | Find within the selected thread                         |
+| Mod+P            | Focus file search                                       |
+| Mod+J            | Show or hide the terminal                               |
+| Mod+D            | Toggle changes outside the terminal                     |
+| Mod+Alt+B        | Hide or restore the panel without closing tabs          |
+| Mod+Alt+E        | Expand or restore the panel                             |
+| Mod+Shift+M      | Open or close the model picker                          |
+
+Mod follows the platform. These actions use the configured keybinding rules.
+Message search uses the Rust server's `orchestration.searchThreads` and
+`orchestration.searchThread` methods. Find outlines the matching row.
+Occurrences within one row share the outline. For a hit outside loaded
+history, use Load older. The terminal and editor may consume key events
+before they reach the shell.
+
+The desktop and server build. The focused concurrent worktree retry check
+passes with a server-assigned thread ID. A full test run and visual review
+of these changes are pending.
+
 ## Desktop launch checkpoint
 
 - In GPUI, **Add project** accepts a server path or a local folder. The

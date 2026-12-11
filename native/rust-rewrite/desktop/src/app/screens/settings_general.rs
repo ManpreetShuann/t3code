@@ -8,16 +8,8 @@
 //! itself, and every default from `ClientSettingsSchema` in
 //! packages/contracts/src/settings.ts.
 //!
-//! Gaps worth knowing before you extend this screen:
-//! - Each row on this page is a *device* setting in the original, kept by the
-//!   browser, not by the server. `server.getSettings` carries none of them, so
-//!   the values below start at the contract's defaults and a change lives
-//!   until the window closes. The screen still calls `server.getSettings`,
-//!   because the original greys every control out when the environment cannot
-//!   answer, and that is the state this reply decides.
-//! - Only the Time format select opens a menu. Its selection is local to this
-//!   screen and does not yet change timestamps elsewhere. Only confirmation
-//!   switches expose reset controls; inheritance markers are not drawn.
+//! Device settings are stored in client-settings.json. Server readiness
+//! determines whether the controls are enabled.
 
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
@@ -144,6 +136,17 @@ enum TimeFormat {
 
 impl TimeFormat {
     const ALL: [Self; 3] = [Self::System, Self::TwelveHour, Self::TwentyFourHour];
+
+    fn persist(self, cx: &mut gpui::App) {
+        let format = match self {
+            Self::System => "locale",
+            Self::TwelveHour => "12-hour",
+            Self::TwentyFourHour => "24-hour",
+        };
+        if let Err(error) = crate::app::client_settings::update(cx, &json!({"timestampFormat": format})) {
+            eprintln!("Could not save time format: {error}");
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -476,6 +479,7 @@ impl View {
                     }))
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
                         let previous = view.time_format.highlighted;
+                        let selected = view.time_format.selected;
                         if view.time_format.key(
                             &event.keystroke.key,
                             event.is_held,
@@ -484,6 +488,7 @@ impl View {
                         ) {
                             cx.notify();
                             cx.stop_propagation();
+                            if selected != view.time_format.selected { view.time_format.selected.persist(cx); }
                         } else if previous != view.time_format.highlighted {
                             cx.notify();
                         }
@@ -521,6 +526,7 @@ impl View {
                             .child(value.label())
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.time_format.choose(value, &view.environment);
+                                view.time_format.selected.persist(cx);
                                 cx.notify();
                             }))
                     }))
@@ -557,14 +563,23 @@ impl Screen for View {
         let switch_focus = std::array::from_fn(|_| cx.focus_handle());
         let reset_focus = std::array::from_fn(|_| cx.focus_handle());
         let time_format_focus = cx.focus_handle();
-        let saved = DeviceSettings::from_client(crate::app::client_settings::current(cx).values());
+        let client_settings = crate::app::client_settings::current(cx);
+        let saved = DeviceSettings::from_client(client_settings.values());
+        let time_format = TimeFormatSelect {
+            selected: match client_settings.values()["timestampFormat"].as_str() {
+                Some("24-hour") => TimeFormat::TwentyFourHour,
+                Some("12-hour") => TimeFormat::TwelveHour,
+                _ => TimeFormat::System,
+            },
+            highlighted: None,
+        };
         let Some(client) = app.client.clone() else {
             return Self {
                 settings: saved,
                 environment: Environment::Unavailable("The server is not connected.".into()),
                 switch_focus,
                 reset_focus,
-                time_format: TimeFormatSelect::default(),
+                time_format,
                 time_format_focus,
             };
         };
@@ -585,7 +600,7 @@ impl Screen for View {
             environment: Environment::Reading,
             switch_focus,
             reset_focus,
-            time_format: TimeFormatSelect::default(),
+            time_format,
             time_format_focus,
         }
     }

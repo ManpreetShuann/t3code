@@ -2,8 +2,7 @@
 //!
 //! `format_duration` is shared/orchestrationTimingCopy.ts `formatDuration`;
 //! `working_timer` is TimelineWorkGroupRows.logic.ts `formatWorkingTimerNow`;
-//! `clock` is timestampFormat.ts with the `locale` setting resolved as en-US
-//! (`h:mm AM`), in the machine's local zone.
+//! `clock` honors the device clock preference in the machine’s local zone.
 
 use std::sync::OnceLock;
 
@@ -92,9 +91,31 @@ pub(crate) fn clock_at(ms: i64, offset_minutes: i64) -> String {
     format!("{twelve}:{minute:02} {}", if hour < 12 { "AM" } else { "PM" })
 }
 
-/// A message's timestamp, `3:42 PM`, in local time. Empty when the text is not a timestamp.
-pub(crate) fn clock(iso: &str) -> String {
-    parse_iso_ms(iso).map_or_else(String::new, |ms| clock_at(ms, local_offset_minutes()))
+pub(crate) fn uses_24_hour_clock(preference: Option<&str>) -> bool {
+    match preference {
+        Some("24-hour") => true,
+        Some("12-hour") => false,
+        _ => {
+            static FORMAT: OnceLock<bool> = OnceLock::new();
+            *FORMAT.get_or_init(|| {
+                std::process::Command::new("locale")
+                    .arg("t_fmt")
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .and_then(|output| String::from_utf8(output.stdout).ok())
+                    .is_some_and(|format| ["%H", "%k", "%T", "%R"].iter().any(|token| format.contains(token)))
+            })
+        }
+    }
+}
+
+pub(crate) fn clock(iso: &str, twenty_four: bool) -> String {
+    let Some(ms) = parse_iso_ms(iso) else { return String::new(); };
+    let zone = local_offset_minutes();
+    if !twenty_four { return clock_at(ms, zone); }
+    let minutes = (ms.div_euclid(60_000) + zone).rem_euclid(1440);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 pub(crate) fn format_duration(duration_ms: f64) -> String {

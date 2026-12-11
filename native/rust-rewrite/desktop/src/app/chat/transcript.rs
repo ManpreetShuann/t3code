@@ -59,6 +59,7 @@ pub(crate) struct Transcript {
     pictures: HashMap<String, Picture>,
     scroll: ScrollHandle,
     find: find::Find,
+    twenty_four: bool,
     find_input: Entity<Composer>,
     expanded: HashSet<String>,
     parsed: HashMap<String, (u64, Rc<Vec<Block>>)>,
@@ -110,6 +111,7 @@ impl Transcript {
             pictures: HashMap::new(),
             scroll: ScrollHandle::new(),
             find: find::Find::default(),
+            twenty_four: false,
             find_input,
             expanded: HashSet::new(),
             parsed: HashMap::new(),
@@ -528,7 +530,7 @@ impl Transcript {
             .group_hover(group, |style| style.opacity(1.0))
             .text_size(px(METRICS.text_xs))
             .text_color(rgba(theme.muted_foreground))
-            .child(time::clock(&text))
+            .child(time::clock(&text, self.twenty_four))
             .child(widgets::copy_button(format!("copy-{id}"), copy, theme, window, cx));
         div().flex().when(align_end, |row| row.justify_end()).child(row).into_any_element()
     }
@@ -721,7 +723,7 @@ impl Transcript {
                     .child(label),
             )
             .children(entry.created_at.as_deref().map(|at| {
-                div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(time::clock(at))
+                div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(time::clock(at, self.twenty_four))
             }))
             .when(has_detail, |row| {
                 row.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12., theme.muted_foreground))
@@ -1221,7 +1223,9 @@ impl Render for Transcript {
         let theme = theme::current(cx);
         let fonts = style::fonts(cx);
         let look = Look::new(theme, fonts.clone(), with_alpha(theme.foreground, style::PROSE_FOREGROUND_ALPHA));
-        let tool_calls = crate::app::client_settings::current(cx).values().get("toolCallVisibility").and_then(Value::as_str).unwrap_or("showAll").to_owned();
+        let device = crate::app::client_settings::current(cx);
+        self.twenty_four = time::uses_24_hour_clock(device.values()["timestampFormat"].as_str());
+        let tool_calls = device.values().get("toolCallVisibility").and_then(Value::as_str).unwrap_or("showAll").to_owned();
         let tool_calls = tool_calls.as_str();
         let (rows, working_since, has_more, hero, reverts) = {
             let store = self.store.read(cx);
