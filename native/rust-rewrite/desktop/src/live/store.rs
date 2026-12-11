@@ -179,6 +179,13 @@ impl LiveStore {
         Arc::new(Mutex::new(None))
     }
 
+    pub(crate) fn local_workspace(&self) -> Option<&std::path::Path> {
+        match &self.plan.mode {
+            Mode::Spawn(spec) => Some(&spec.workspace_root),
+            Mode::Remote(_) => None,
+        }
+    }
+
     pub(crate) fn client(&self) -> Option<Client> {
         self.client.clone()
     }

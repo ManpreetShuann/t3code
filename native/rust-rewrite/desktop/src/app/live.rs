@@ -197,16 +197,14 @@ impl LiveMain {
 
     fn project_for_new_thread(&self, cx: &Context<Self>) -> Option<String> {
         let store = self.store.read(cx);
-        self.compose_project
-            .clone()
-            .filter(|id| store.shell.project(id).is_some())
-            .or_else(|| {
-                store
-                    .shell
-                    .sidebar()
-                    .first()
-                    .map(|group| group.project.id.clone())
-            })
+        // The create response can precede its shell update. Never send a
+        // draft to a different project while the requested one is loading.
+        if let Some(id) = &self.compose_project {
+            return store.shell.project(id)
+                .filter(|project| project.archived_at.is_none())
+                .map(|project| project.id.clone());
+        }
+        store.shell.sidebar().first().map(|group| group.project.id.clone())
     }
 
     fn finish(
@@ -241,6 +239,13 @@ impl LiveMain {
         }
         let text = self.chat.read(cx).draft().to_owned();
         let project = self.project_for_new_thread(cx);
+        if self.store.read(cx).selected.is_none() && project.is_none() {
+            self.store.update(cx, |store, cx| {
+                store.notice = Some("Choose an available project before sending.".into());
+                cx.notify();
+            });
+            return;
+        }
         let mut options = self.bar.read(cx).options_for_send(cx);
         options.delivery = delivery;
         self.bar.update(cx, |bar, cx| bar.sent(cx));

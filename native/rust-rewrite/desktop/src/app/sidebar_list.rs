@@ -65,6 +65,10 @@ struct OpenMenu {
 pub(crate) struct SidebarList {
     store: Entity<LiveStore>,
     archived: bool,
+    folder: Entity<Composer>,
+    adding: bool,
+    saving: bool,
+    add_error: Option<String>,
     menu: Option<OpenMenu>,
     custom: Entity<Composer>,
     problem: Option<String>,
@@ -78,19 +82,125 @@ impl EventEmitter<NewThread> for SidebarList {}
 impl SidebarList {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
         let custom = cx.new(|cx| Composer::with_placeholder("90m, 2h, 1d or 2026-03-12 09:30", true, cx));
+        let folder = cx.new(|cx| Composer::with_placeholder("Folder on server", false, cx));
         let subscriptions = vec![
+            cx.subscribe(&folder, |list, _, _: &SendRequested, cx| list.add_project(cx)),
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&custom, |list, _, _: &SendRequested, cx| list.submit_custom(cx)),
         ];
         Self {
             store,
             archived: false,
+            folder,
+            adding: false,
+            saving: false,
+            add_error: None,
             menu: None,
             custom,
             problem: None,
             presets: snooze::DEFAULT_PRESETS.to_vec(),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn add_project(&mut self, cx: &mut Context<Self>) {
+        if !self.adding || self.saving { return; }
+        let path = self.folder.read(cx).draft().trim().to_owned();
+        let Some(title) = project_title(&path) else {
+            self.add_error = Some("Enter a project folder path.".into());
+            cx.notify();
+            return;
+        };
+        let store = self.store.read(cx);
+        let Some(actions) = store.actions() else {
+            self.add_error = Some("Reconnect to the server and try again.".into());
+            cx.notify();
+            return;
+        };
+        let existing = store.shell.projects().iter()
+            .find(|p| p.workspace_root == path && p.archived_at.is_none())
+            .map(|p| p.id.clone());
+        self.saving = true;
+        self.add_error = None;
+        self.folder.update(cx, |field, cx| field.set_pending(true, false, cx));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = match existing {
+                Some(id) => Ok(id),
+                None => actions.add_project(&title, &path).await,
+            };
+            let _ = this.update(cx, |list, cx| {
+                list.saving = false;
+                list.folder.update(cx, |field, cx| field.set_pending(false, result.is_ok(), cx));
+                match result {
+                    Ok(id) => {
+                        list.adding = false;
+                        list.archived = false;
+                        cx.emit(NewThread(id));
+                    }
+                    Err(error) => list.add_error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn project_form(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let local = self.store.read(cx).local_workspace().is_some();
+        div().flex().flex_col().gap_1().px_2().py_1()
+            .text_size(px(METRICS.text_xs)).text_color(rgba(theme.sidebar_foreground))
+            .child(div().id("add-project").cursor_pointer()
+                .hover(|s| s.bg(rgba(theme.sidebar_control_surface)))
+                .child(if self.adding { "Cancel" } else { "+ Add project" })
+                .on_click(cx.listener(|list, _, window, cx| {
+                    if list.saving { return; }
+                    list.adding = !list.adding;
+                    list.add_error = None;
+                    if list.adding {
+                        let root = list.store.read(cx).local_workspace()
+                            .and_then(|path| path.to_str()).unwrap_or_default().to_owned();
+                        list.folder.update(cx, |field, cx| {
+                            field.set_draft(&root, cx);
+                            field.focus(window);
+                        });
+                    }
+                    cx.notify();
+                })))
+            .when(self.adding, |el| el
+                .child(self.folder.clone())
+                .child(div().flex().gap_3()
+                    .when(local && !self.saving, |row| row.child(
+                        div().id("browse-project").cursor_pointer().child("Browse…")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: false, directories: true, multiple: false, prompt: None,
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    let result = picked.await;
+                                    let _ = this.update(cx, |list, cx| {
+                                        if !list.adding || list.saving { return; }
+                                        match result {
+                                            Ok(Ok(None)) => return,
+                                            Ok(Ok(Some(paths))) => {
+                                                if let Some(path) = paths.first().and_then(|p| p.to_str()) {
+                                                    list.folder.update(cx, |field, cx| field.set_draft(path, cx));
+                                                    list.add_error = None;
+                                                } else {
+                                                    list.add_error = Some("Choose a folder with a UTF-8 path.".into());
+                                                }
+                                            }
+                                            _ => list.add_error = Some("Enter the folder path manually.".into()),
+                                        }
+                                        cx.notify();
+                                    });
+                                }).detach();
+                            }))))
+                    .child(div().id("confirm-project").cursor_pointer()
+                        .child(if self.saving { "Adding…" } else { "Open folder" })
+                        .on_click(cx.listener(|list, _, _, cx| list.add_project(cx)))))
+                .when_some(self.add_error.clone(), |el, error| el.child(
+                    div().text_color(rgba(theme.error_foreground)).child(error))))
+            .into_any_element()
     }
 
     fn load_presets(&mut self, cx: &mut Context<Self>) {
@@ -400,6 +510,7 @@ impl Render for SidebarList {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .child(self.project_form(theme, cx))
             .child(
                 div()
                     .id("sidebar-archived-toggle")
@@ -482,4 +593,18 @@ impl Render for SidebarList {
                     }),
             )
     }
+}
+
+// The server may use a different path separator from the desktop.
+fn project_title(path: &str) -> Option<String> {
+    let name = path.trim().trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()?;
+    (!matches!(name, "" | "." | "..")).then(|| name.to_owned())
+}
+
+#[test]
+fn project_titles_use_the_server_folder_name() {
+    assert_eq!(project_title("/work/Team App/").as_deref(), Some("Team App"));
+    assert_eq!(project_title(r"C:\src\Demo").as_deref(), Some("Demo"));
+    assert_eq!(project_title("  "), None);
+    assert_eq!(project_title("/"), None);
 }
