@@ -23,7 +23,8 @@ use crate::{composer::Composer, live::store::LiveStore};
 use super::{
     logic::{
         branch_toolbar::{
-            EnvMode, Ref, dedupe_remote_branches_with_local_matches,
+            EnvMode, PreviousWorktreeSeed, Ref, dedupe_remote_branches_with_local_matches,
+            previous_worktree_label, resolve_previous_worktree_seed,
             resolve_branch_trigger_label, resolve_default_worktree_base_branch,
             resolve_local_checkout_branch_mismatch, sanitize_new_ref_name,
             should_include_branch_picker_item,
@@ -70,6 +71,7 @@ pub(crate) struct BranchStrip {
     env_mode: EnvMode,
     base_ref: Option<Ref>,
     prepared: Option<Workspace>,
+    previous: Option<PreviousWorktreeSeed>,
     pull: Option<PullPrompt>,
     notice: Option<String>,
     task: Option<Task<()>>,
@@ -94,6 +96,7 @@ impl BranchStrip {
             env_mode: EnvMode::Local,
             base_ref: None,
             prepared: None,
+            previous: None,
             pull: None,
             notice: None,
             task: None,
@@ -115,6 +118,7 @@ impl BranchStrip {
         self.env_mode = EnvMode::Local;
         self.base_ref = None;
         self.prepared = None;
+        self.previous = None;
         self.pull = None;
     }
 
@@ -248,9 +252,41 @@ impl BranchStrip {
         }
     }
 
+    /// The project's latest other worktree, offered after "New worktree" while drafting.
+    fn previous_seed(&self, cx: &gpui::App) -> Option<PreviousWorktreeSeed> {
+        let project = self.project.as_deref()?;
+        let store = self.store.read(cx);
+        let threads: Vec<&Value> = store
+            .shell
+            .threads()
+            .into_iter()
+            .filter(|thread| thread.project_id == project)
+            .map(|thread| &thread.raw)
+            .collect();
+        resolve_previous_worktree_seed(&threads, None)
+    }
+
+    /// Current checkout, then a new worktree, then the previous one when there is one.
+    fn cycle_env_mode(&mut self, cx: &mut Context<Self>) {
+        if self.env_mode == EnvMode::Worktree && self.prepared.is_none() {
+            if let Some(seed) = self.previous_seed(cx) {
+                self.prepared = Some(Workspace::ExistingWorktree {
+                    path: seed.worktree_path.clone(),
+                    branch: seed.branch.clone(),
+                });
+                self.previous = Some(seed);
+                cx.notify();
+                return;
+            }
+        }
+        let next = if self.env_mode == EnvMode::Local { EnvMode::Worktree } else { EnvMode::Local };
+        self.set_env_mode(next, cx);
+    }
+
     fn set_env_mode(&mut self, mode: EnvMode, cx: &mut Context<Self>) {
         self.env_mode = mode;
         self.prepared = None;
+        self.previous = None;
         self.base_ref = None;
         cx.notify();
     }
@@ -604,11 +640,13 @@ impl Render for BranchStrip {
             self.current_branch(),
         );
         let env_label = if worktree.is_some() {
-            "Current worktree"
+            "Current worktree".to_owned()
+        } else if let Some(seed) = &self.previous {
+            previous_worktree_label(seed)
         } else if self.prepared.is_some() {
-            "Pull request worktree"
+            "Pull request worktree".to_owned()
         } else {
-            self.env_mode.label()
+            self.env_mode.label().to_owned()
         };
         let env_button = div()
             .id("env-mode")
@@ -623,13 +661,7 @@ impl Render for BranchStrip {
                     .rounded(px(METRICS.radius_md))
                     .hover(|button| button.bg(rgba(theme.accent)).text_color(rgba(theme.foreground)))
                     .cursor_pointer()
-                    .on_click(cx.listener(|strip, _, _, cx| {
-                        let next = match strip.env_mode {
-                            EnvMode::Local => EnvMode::Worktree,
-                            EnvMode::Worktree => EnvMode::Local,
-                        };
-                        strip.set_env_mode(next, cx);
-                    }))
+                    .on_click(cx.listener(|strip, _, _, cx| strip.cycle_env_mode(cx)))
             })
             .when(drafting && self.prepared.is_some(), |button| {
                 button
