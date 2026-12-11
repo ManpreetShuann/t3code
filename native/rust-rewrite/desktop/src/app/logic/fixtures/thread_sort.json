@@ -1,0 +1,184 @@
+{
+ "active": [
+  {
+   "name": "newest created first when nobody arranged",
+   "threads": [
+    {
+     "id": "a",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "b",
+     "createdAt": "2026-03-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "c",
+     "createdAt": "2026-02-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+   ],
+   "order": [
+    "b",
+    "c",
+    "a"
+   ]
+  },
+  {
+   "name": "an unsettled thread anchors at its unsettle time",
+   "threads": [
+    {
+     "id": "a",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z",
+     "unsettledAt": "2026-05-01T00:00:00.000Z"
+    },
+    {
+     "id": "b",
+     "createdAt": "2026-03-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+   ],
+   "order": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "name": "arranged keys sort among implied ones",
+   "threads": [
+    {
+     "id": "a",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z",
+     "activeOrderKey": "0zzzzzzzzzzn"
+    },
+    {
+     "id": "b",
+     "createdAt": "2026-03-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "c",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z",
+     "activeOrderKey": "n"
+    },
+    {
+     "id": "d",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z",
+     "activeOrderKey": "b"
+    }
+   ],
+   "order": [
+    "b",
+    "a",
+    "d",
+    "c"
+   ]
+  },
+  {
+   "name": "equal anchors break ties by id",
+   "threads": [
+    {
+     "id": "b",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "a",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "c",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+   ],
+   "order": [
+    "a",
+    "b",
+    "c"
+   ]
+  }
+ ],
+ "settled": [
+  {
+   "name": "settled time first, else the latest activity",
+   "threads": [
+    {
+     "id": "a",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z",
+     "settledAt": "2026-02-01T00:00:00.000Z"
+    },
+    {
+     "id": "b",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-03-01T00:00:00.000Z"
+    },
+    {
+     "id": "c",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-02T00:00:00.000Z",
+     "latestUserMessageAt": "2026-04-01T00:00:00.000Z"
+    },
+    {
+     "id": "d",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-02-01T00:00:00.000Z",
+     "settledAt": "garbage"
+    },
+    {
+     "id": "e",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z",
+     "latestRun": {
+      "requestedAt": "2026-05-01T00:00:00.000Z"
+     }
+    }
+   ],
+   "order": [
+    "e",
+    "c",
+    "b",
+    "a",
+    "d"
+   ]
+  },
+  {
+   "name": "ties use plain id order",
+   "threads": [
+    {
+     "id": "b",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "a",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "B",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+     "id": "c",
+     "createdAt": "2026-01-01T00:00:00.000Z",
+     "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+   ],
+   "order": [
+    "B",
+    "a",
+    "b",
+    "c"
+   ]
+  }
+ ]
+}

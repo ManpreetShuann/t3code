@@ -154,29 +154,56 @@ impl ShellModel {
     /// activity; threads pinned first, then newest. Archived projects and
     /// threads leave the list, as in the original sidebar.
     pub(crate) fn sidebar(&self) -> Vec<SidebarProject<'_>> {
+        self.sidebar_at(crate::app::logic::snooze::system_clock().now_ms)
+    }
+
+    /// Within a project the sections run pinned, active, snoozed, settled, each in the
+    /// original's order (`thread_sections`).
+    pub(crate) fn sidebar_at(&self, now_ms: i64) -> Vec<SidebarProject<'_>> {
+        use crate::app::logic::{
+            snooze::effective_snoozed,
+            thread_sections::{Section, section, sort_active, sort_settled, sort_snoozed},
+        };
         let mut groups: Vec<SidebarProject<'_>> = self
             .projects
             .iter()
             .filter(|project| project.archived_at.is_none())
             .map(|project| {
-                let mut threads: Vec<&ThreadEntry> = self
-                    .threads
-                    .iter()
-                    .filter(|thread| thread.project_id == project.id)
-                    .collect();
-                threads.sort_by(|a, b| {
-                    b.is_pinned()
-                        .cmp(&a.is_pinned())
-                        .then_with(|| b.updated_at.cmp(&a.updated_at))
-                        .then_with(|| a.id.cmp(&b.id))
-                });
-                let pinned = threads.iter().take_while(|thread| thread.is_pinned()).count();
-                threads[..pinned].sort_by(|a, b| {
+                let mut shelves: [Vec<&ThreadEntry>; 4] = Default::default();
+                for thread in self.threads.iter().filter(|thread| thread.project_id == project.id) {
+                    let snoozed = effective_snoozed(
+                        thread.snoozed_until.as_deref(),
+                        thread.has_pending_request,
+                        now_ms,
+                    );
+                    let slot = match section(snoozed, thread.settled, thread.is_pinned()) {
+                        Section::Pinned => 0,
+                        Section::Active => 1,
+                        Section::Snoozed => 2,
+                        Section::Settled => 3,
+                    };
+                    shelves[slot].push(thread);
+                }
+                let [mut pinned, mut active, mut snoozed, mut settled] = shelves;
+                pinned.sort_by(|a, b| {
                     compare_pinned(
                         (&a.id, a.pin_order_key.as_deref(), &a.created_at),
                         (&b.id, b.pin_order_key.as_deref(), &b.created_at),
                     )
                 });
+                let sorted = |threads: &mut Vec<&ThreadEntry>, sort: fn(&mut [&Value])| {
+                    let mut raws: Vec<&Value> = threads.iter().map(|thread| &thread.raw).collect();
+                    sort(&mut raws);
+                    let rank = |thread: &&ThreadEntry| {
+                        raws.iter().position(|raw| std::ptr::eq(*raw, &thread.raw)).unwrap_or(usize::MAX)
+                    };
+                    threads.sort_by_key(rank);
+                };
+                sorted(&mut active, sort_active);
+                sorted(&mut snoozed, sort_snoozed);
+                sorted(&mut settled, sort_settled);
+                let threads: Vec<&ThreadEntry> =
+                    pinned.into_iter().chain(active).chain(snoozed).chain(settled).collect();
                 SidebarProject { project, threads }
             })
             .collect();
@@ -528,5 +555,36 @@ mod tests {
             ["t2", "t1"],
             "pinned before newer"
         );
+    }
+
+    #[test]
+    fn sections_run_pinned_active_snoozed_settled() {
+        let thread = |id: &str, extra: Value| {
+            let mut value = json!({
+                "id": id, "projectId": "p", "title": id, "status": "idle",
+                "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+                "pinnedAt": null, "archivedAt": null, "settledOverride": null, "snoozedUntil": null,
+                "pendingRuntimeRequest": null,
+            });
+            for (key, field) in extra.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+            ThreadEntry::from_value(&value).unwrap()
+        };
+        let mut shell = ShellModel::default();
+        shell.projects.push(ProjectEntry::from_value(&json!({
+            "id": "p", "title": "P", "workspaceRoot": "/w", "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z", "archivedAt": null, "pinnedAt": null,
+        })).unwrap());
+        shell.threads = vec![
+            thread("settled", json!({"settledOverride": "settled"})),
+            thread("snoozed", json!({"snoozedUntil": "2099-01-01T00:00:00.000Z"})),
+            thread("old", json!({"createdAt": "2026-01-01T00:00:00.000Z"})),
+            thread("new", json!({"createdAt": "2026-06-01T00:00:00.000Z"})),
+            thread("pinned", json!({"pinnedAt": "2026-02-01T00:00:00.000Z"})),
+            thread("woke", json!({"snoozedUntil": "2020-01-01T00:00:00.000Z", "createdAt": "2026-03-01T00:00:00.000Z"})),
+        ];
+        let ids: Vec<&str> = shell.sidebar_at(1_800_000_000_000)[0].threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["pinned", "new", "woke", "old", "snoozed", "settled"]);
     }
 }
