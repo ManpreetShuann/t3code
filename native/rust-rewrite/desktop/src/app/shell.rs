@@ -31,6 +31,7 @@ enum SettingsPage {
     SourceControl,
     Worktrees,
     Maintenance,
+    More,
 }
 
 impl SettingsPage {
@@ -42,6 +43,7 @@ impl SettingsPage {
             Self::SourceControl,
             Self::Worktrees,
             Self::Maintenance,
+            Self::More,
         ]
         .into_iter()
         .find(|page| page.screen_id() == id)
@@ -55,6 +57,7 @@ impl SettingsPage {
             Self::SourceControl => screens::settings_source_control::View::ID,
             Self::Worktrees => screens::settings_worktrees::View::ID,
             Self::Maintenance => screens::settings_maintenance::View::ID,
+            Self::More => screens::settings_more::View::ID,
         }
     }
 
@@ -66,6 +69,7 @@ impl SettingsPage {
             Self::SourceControl => "Source control",
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
+            Self::More => "More settings",
         }
     }
 
@@ -77,6 +81,7 @@ impl SettingsPage {
             Self::SourceControl => "sidebar-source-control",
             Self::Worktrees => "sidebar-worktrees",
             Self::Maintenance => "sidebar-maintenance",
+            Self::More => "sidebar-more-settings",
         }
     }
 }
@@ -119,6 +124,7 @@ pub(crate) struct Shell {
     source_control_screen: Option<OpenScreen>,
     worktrees_screen: Option<OpenScreen>,
     maintenance_screen: Option<OpenScreen>,
+    more_screen: Option<OpenScreen>,
     sample_screen: Option<OpenScreen>,
     appearance_focus: FocusHandle,
     general_focus: FocusHandle,
@@ -126,6 +132,7 @@ pub(crate) struct Shell {
     source_control_focus: FocusHandle,
     worktrees_focus: FocusHandle,
     maintenance_focus: FocusHandle,
+    more_focus: FocusHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     live_main: Option<Entity<LiveMain>>,
@@ -176,6 +183,7 @@ impl Shell {
         let mut source_control_screen = None;
         let mut worktrees_screen = None;
         let mut maintenance_screen = None;
+        let mut more_screen = None;
         if let Some(page) = navigation.settings {
             let entry = screens::open(page.screen_id(), app, window, cx);
             match page {
@@ -185,6 +193,7 @@ impl Shell {
                 SettingsPage::SourceControl => source_control_screen = entry,
                 SettingsPage::Worktrees => worktrees_screen = entry,
                 SettingsPage::Maintenance => maintenance_screen = entry,
+                SettingsPage::More => more_screen = entry,
             }
         }
         let observer = cx.observe_window_appearance(window, |_, window, cx| {
@@ -200,6 +209,7 @@ impl Shell {
         let source_control_focus = cx.focus_handle();
         let worktrees_focus = cx.focus_handle();
         let maintenance_focus = cx.focus_handle();
+        let more_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
         window.focus(match navigation.settings {
             Some(SettingsPage::General) => &general_focus,
@@ -208,6 +218,7 @@ impl Shell {
             Some(SettingsPage::SourceControl) => &source_control_focus,
             Some(SettingsPage::Worktrees) => &worktrees_focus,
             Some(SettingsPage::Maintenance) => &maintenance_focus,
+            Some(SettingsPage::More) => &more_focus,
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
         });
@@ -251,6 +262,7 @@ impl Shell {
             source_control_screen,
             worktrees_screen,
             maintenance_screen,
+            more_screen,
             sample_screen,
             appearance_focus,
             general_focus,
@@ -258,6 +270,7 @@ impl Shell {
             source_control_focus,
             worktrees_focus,
             maintenance_focus,
+            more_focus,
             sample_focus,
             _appearance_observer: observer,
             live_main,
@@ -283,6 +296,7 @@ impl Shell {
             Some(SettingsPage::SourceControl) => self.source_control_screen.as_ref(),
             Some(SettingsPage::Worktrees) => self.worktrees_screen.as_ref(),
             Some(SettingsPage::Maintenance) => self.maintenance_screen.as_ref(),
+            Some(SettingsPage::More) => self.more_screen.as_ref(),
             None => self.base(),
         }
     }
@@ -295,6 +309,7 @@ impl Shell {
             SettingsPage::SourceControl => &self.source_control_focus,
             SettingsPage::Worktrees => &self.worktrees_focus,
             SettingsPage::Maintenance => &self.maintenance_focus,
+            SettingsPage::More => &self.more_focus,
         }
     }
 
@@ -323,6 +338,7 @@ impl Shell {
             SettingsPage::SourceControl => &mut self.source_control_screen,
             SettingsPage::Worktrees => &mut self.worktrees_screen,
             SettingsPage::Maintenance => &mut self.maintenance_screen,
+            SettingsPage::More => &mut self.more_screen,
         };
         if entry.is_none() || reconnect {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
@@ -522,7 +538,8 @@ impl Shell {
                     .child(self.settings_button(SettingsPage::Keybindings, theme, window, cx))
                     .child(self.settings_button(SettingsPage::SourceControl, theme, window, cx))
                     .child(self.settings_button(SettingsPage::Worktrees, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx)),
+                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx))
+                    .child(self.settings_button(SettingsPage::More, theme, window, cx)),
             )
     }
 

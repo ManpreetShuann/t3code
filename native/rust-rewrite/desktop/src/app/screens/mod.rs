@@ -13,4 +13,5 @@ crate::app::registry::screens! {
     settings_source_control,
     settings_worktrees,
     settings_maintenance,
+    settings_more,
 }

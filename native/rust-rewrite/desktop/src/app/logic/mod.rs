@@ -11,3 +11,5 @@ pub(crate) mod palette;
 pub(crate) mod search_ranking;
 pub(crate) mod sidebar;
 pub(crate) mod snooze;
+pub(crate) mod scheduled_tasks;
+pub(crate) mod server_settings;

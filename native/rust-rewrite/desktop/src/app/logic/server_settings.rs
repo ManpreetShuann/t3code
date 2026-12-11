@@ -1,0 +1,350 @@
+//! The server-backed rows of the original Settings pages, as data.
+//!
+//! Titles and descriptions come from `fixtures/settings_catalog.json`, which
+//! `tools/gen-settings-catalog.mjs` extracts from components/settings; the
+//! keys, defaults and ranges come from `ServerSettings` in
+//! packages/contracts/src/settings.ts. Rows whose description is JSX in the
+//! original carry the flattened text here.
+
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    #[allow(dead_code)]
+    pub(crate) to: String,
+    pub(crate) description: Option<String>,
+}
+
+pub(crate) fn row(id: &str) -> Option<&'static Row> {
+    static ROWS: OnceLock<Vec<Row>> = OnceLock::new();
+    ROWS.get_or_init(|| serde_json::from_str(include_str!("fixtures/settings_catalog.json")).unwrap_or_default())
+        .iter()
+        .find(|row| row.id == id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Switch(bool),
+    /// An integer in `0..=max` with its default.
+    Number { max: u32, default: u32 },
+    /// `(value, label, description)` options and the default value.
+    Choice { options: &'static [(&'static str, &'static str, &'static str)], default: &'static str },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Field {
+    pub(crate) id: &'static str,
+    /// The path into the settings object.
+    pub(crate) path: &'static [&'static str],
+    pub(crate) kind: Kind,
+    /// Replaces the catalog description where the original's is JSX.
+    pub(crate) description: Option<&'static str>,
+}
+
+impl Field {
+    pub(crate) fn title(&self) -> String {
+        row(self.id).map_or_else(|| self.id.to_owned(), |row| row.title.clone())
+    }
+
+    pub(crate) fn description(&self, settings: &Value) -> String {
+        if let Kind::Choice { options, .. } = self.kind {
+            let current = self.text(settings);
+            if let Some((_, _, text)) = options.iter().find(|(value, ..)| *value == current)
+                && !text.is_empty()
+            {
+                return (*text).to_owned();
+            }
+        }
+        self.description
+            .map(str::to_owned)
+            .or_else(|| row(self.id).and_then(|row| row.description.clone()))
+            .unwrap_or_default()
+    }
+
+    fn lookup<'a>(&self, settings: &'a Value) -> Option<&'a Value> {
+        self.path.iter().try_fold(settings, |value, key| value.get(*key))
+    }
+
+    pub(crate) fn on(&self, settings: &Value) -> bool {
+        match (self.lookup(settings).and_then(Value::as_bool), self.kind) {
+            (Some(value), _) => value,
+            (None, Kind::Switch(default)) => default,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn number(&self, settings: &Value) -> u32 {
+        match self.kind {
+            Kind::Number { max, default } => self
+                .lookup(settings)
+                .and_then(Value::as_u64)
+                .map_or(default, |value| value.min(u64::from(max)) as u32),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn text(&self, settings: &Value) -> String {
+        let default = match self.kind {
+            Kind::Choice { default, .. } => default,
+            _ => "",
+        };
+        self.lookup(settings).and_then(Value::as_str).unwrap_or(default).to_owned()
+    }
+
+    pub(crate) fn label(&self, settings: &Value) -> String {
+        if let Kind::Choice { options, .. } = self.kind {
+            let current = self.text(settings);
+            return options.iter().find(|(value, ..)| *value == current).map_or(current, |(_, label, _)| (*label).to_owned());
+        }
+        String::new()
+    }
+
+    pub(crate) fn is_default(&self, settings: &Value) -> bool {
+        match self.kind {
+            Kind::Switch(default) => self.on(settings) == default,
+            Kind::Number { default, .. } => self.number(settings) == default,
+            Kind::Choice { default, .. } => self.text(settings) == default,
+        }
+    }
+
+    pub(crate) fn reset_patch(&self) -> Value {
+        match self.kind {
+            Kind::Switch(default) => self.patch(json!(default)),
+            Kind::Number { default, .. } => self.patch(json!(default)),
+            Kind::Choice { default, .. } => self.patch(json!(default)),
+        }
+    }
+
+    /// The `server.updateSettings` patch that sets this field.
+    pub(crate) fn patch(&self, value: Value) -> Value {
+        let mut nested = value;
+        for key in self.path.iter().rev() {
+            let mut map = Map::new();
+            map.insert((*key).to_owned(), nested);
+            nested = Value::Object(map);
+        }
+        nested
+    }
+
+    /// The next option after the current one, wrapping.
+    pub(crate) fn next_choice(&self, settings: &Value) -> Option<&'static str> {
+        let Kind::Choice { options, .. } = self.kind else { return None };
+        let current = self.text(settings);
+        let index = options.iter().position(|(value, ..)| *value == current).map_or(0, |index| index + 1);
+        options.get(index % options.len()).map(|(value, ..)| *value)
+    }
+
+    pub(crate) fn clamp(&self, value: u32) -> u32 {
+        match self.kind {
+            Kind::Number { max, .. } => value.min(max),
+            _ => value,
+        }
+    }
+}
+
+pub(crate) fn update_request(patch: Value) -> (&'static str, Value) {
+    ("server.updateSettings", json!({ "patch": patch }))
+}
+
+/// `requiredScopesForServerSettingsPatch` for the keys these rows touch.
+pub(crate) fn required_scope(patch: &Value) -> &'static str {
+    let access = patch
+        .as_object()
+        .is_some_and(|map| map.keys().any(|key| key == "requireConnectDeviceApproval" || key == "enablePreviewTunnel"));
+    if access { "access:write" } else { "settings:write" }
+}
+
+pub(crate) struct Section {
+    pub(crate) title: &'static str,
+    pub(crate) fields: &'static [Field],
+}
+
+pub(crate) struct Page {
+    /// The original route segment after `/settings/`.
+    pub(crate) route: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) sections: &'static [Section],
+}
+
+const fn switch(id: &'static str, key: &'static [&'static str], default: bool) -> Field {
+    Field { id, path: key, kind: Kind::Switch(default), description: None }
+}
+
+const FEEDBACK: &[(&str, &str, &str)] = &[
+    ("off", "Off", "Agents send no feedback to the T3 team."),
+    ("on-request", "When I ask", "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve."),
+    ("auto", "Automatic", "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed."),
+];
+
+const STREAMING: &[(&str, &str, &str)] = &[
+    ("turn", "Wait for the full response", "Text appears once the agent finishes its turn."),
+    ("paragraph", "Show finished paragraphs", "Each paragraph or code block appears as soon as it is complete."),
+];
+
+const MAX_SKIPPED_RUNS: u32 = 10_000;
+
+pub(crate) const PAGES: &[Page] = &[
+    Page {
+        route: "threads",
+        title: "Threads",
+        sections: &[
+            Section {
+                title: "Usage limits",
+                fields: &[
+                    switch("auto-resume-limited-threads", &["autoResumeLimitedThreads"], false),
+                    switch("snooze-limited-threads", &["snoozeLimitedThreads"], false),
+                ],
+            },
+            Section {
+                title: "Auto-settle",
+                fields: &[switch("auto-settle-merged-threads", &["sidebarAutoSettleOnMerge"], true)],
+            },
+            Section {
+                title: "Text generation",
+                fields: &[Field {
+                    id: "response-streaming",
+                    path: &["responseStreamingMode"],
+                    kind: Kind::Choice { options: STREAMING, default: "paragraph" },
+                    description: None,
+                }],
+            },
+        ],
+    },
+    Page {
+        route: "browser",
+        title: "Browser",
+        sections: &[Section {
+            title: "Agent access",
+            fields: &[Field {
+                description: Some("Allow agents to use the shared browser. Projects can override it."),
+                ..switch("agent-browser-access", &["enableAgentBrowserAccess"], true)
+            }],
+        }],
+    },
+    Page {
+        route: "maintenance",
+        title: "Maintenance",
+        sections: &[
+            Section {
+                title: "Updates",
+                fields: &[
+                    switch("provider-update-checks", &["enableProviderUpdateChecks"], true),
+                    switch("continue-threads-after-server-update", &["continueThreadsAfterServerUpdate"], true),
+                ],
+            },
+            Section {
+                title: "Background activity",
+                fields: &[switch("keep-awake-while-agents-work", &["keepAwakeWhileAgentsWork"], true)],
+            },
+        ],
+    },
+    Page {
+        route: "labs",
+        title: "Labs",
+        sections: &[Section {
+            title: "Beta",
+            fields: &[
+                switch("thread-groups", &["threadGroupsEnabled"], false),
+                switch("guest-links", &["guestSharingEnabled"], false),
+                Field {
+                    description: Some(
+                        "Let agents here work on your other machines, and theirs here. Turn it on for each machine, then link them in Connections. While off, nothing new starts over a link; running tasks finish.",
+                    ),
+                    ..switch("linked-environments-beta", &["linkedEnvironmentsEnabled"], false)
+                },
+                switch("workflows-beta", &["workflowsEnabled"], false),
+                Field {
+                    id: "workflow-skipped-runs",
+                    path: &["workflowSkippedRunsKept"],
+                    kind: Kind::Number { max: MAX_SKIPPED_RUNS, default: 500 },
+                    description: None,
+                },
+                switch("prompt-suggestions-beta", &["promptSuggestionsEnabled"], false),
+                switch("mcp-gateway-beta", &["mcpGatewayEnabled"], false),
+                switch("worktree-fast-checkout", &["fastWorktreeCheckout"], false),
+                Field {
+                    id: "agent-feedback",
+                    path: &["agentFeedback", "mode"],
+                    kind: Kind::Choice { options: FEEDBACK, default: "off" },
+                    description: None,
+                },
+            ],
+        }],
+    },
+];
+
+pub(crate) fn page(route: &str) -> Option<&'static Page> {
+    PAGES.iter().find(|page| page.route == route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> impl Iterator<Item = &'static Field> {
+        PAGES.iter().flat_map(|page| page.sections.iter().flat_map(|section| section.fields.iter()))
+    }
+
+    #[test]
+    fn every_row_has_a_pinned_title_and_a_description() {
+        for field in all() {
+            assert!(row(field.id).is_some(), "{} missing from the catalog", field.id);
+            assert!(!field.description(&json!({})).is_empty(), "{} has no description", field.id);
+        }
+    }
+
+    #[test]
+    fn copy_matches_the_original() {
+        let workflows = all().find(|field| field.id == "workflows-beta").unwrap();
+        assert_eq!(workflows.title(), "Workflows");
+        assert!(workflows.description(&json!({})).starts_with("Run multi-step workflows from files"));
+        let streaming = all().find(|field| field.id == "response-streaming").unwrap();
+        assert_eq!(streaming.label(&json!({})), "Show finished paragraphs");
+        assert_eq!(streaming.description(&json!({"responseStreamingMode": "turn"})), "Text appears once the agent finishes its turn.");
+    }
+
+    #[test]
+    fn missing_keys_read_as_the_contract_defaults() {
+        let empty = json!({});
+        let by = |id: &str| all().find(|field| field.id == id).unwrap();
+        assert!(by("auto-settle-merged-threads").on(&empty));
+        assert!(!by("workflows-beta").on(&empty));
+        assert!(by("agent-browser-access").on(&empty));
+        assert_eq!(by("workflow-skipped-runs").number(&empty), 500);
+        assert_eq!(by("agent-feedback").text(&empty), "off");
+        assert!(by("agent-feedback").is_default(&empty));
+    }
+
+    #[test]
+    fn nested_paths_read_and_patch() {
+        let feedback = all().find(|field| field.id == "agent-feedback").unwrap();
+        let settings = json!({"agentFeedback": {"mode": "auto"}});
+        assert_eq!(feedback.label(&settings), "Automatic");
+        assert_eq!(feedback.patch(json!("on-request")), json!({"agentFeedback": {"mode": "on-request"}}));
+        assert_eq!(feedback.next_choice(&settings), Some("off"));
+        assert_eq!(feedback.next_choice(&json!({})), Some("on-request"));
+        assert_eq!(feedback.reset_patch(), json!({"agentFeedback": {"mode": "off"}}));
+    }
+
+    #[test]
+    fn numbers_clamp_to_the_contract_range() {
+        let kept = all().find(|field| field.id == "workflow-skipped-runs").unwrap();
+        assert_eq!(kept.clamp(20_000), 10_000);
+        assert_eq!(kept.number(&json!({"workflowSkippedRunsKept": 99_999})), 10_000);
+        assert_eq!(kept.number(&json!({"workflowSkippedRunsKept": 12})), 12);
+    }
+
+    #[test]
+    fn update_requests_carry_the_patch_and_scope() {
+        let (tag, payload) = update_request(json!({"fastWorktreeCheckout": true}));
+        assert_eq!(tag, "server.updateSettings");
+        assert_eq!(payload, json!({"patch": {"fastWorktreeCheckout": true}}));
+        assert_eq!(required_scope(&payload["patch"]), "settings:write");
+        assert_eq!(required_scope(&json!({"enablePreviewTunnel": false})), "access:write");
+    }
+}

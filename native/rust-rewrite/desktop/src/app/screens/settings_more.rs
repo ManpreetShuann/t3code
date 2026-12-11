@@ -1,0 +1,568 @@
+//! The settings pages that read and save through the server's settings and
+//! scheduling methods: Threads, Archived threads, Scheduled tasks, Browser,
+//! Maintenance, Labs and About.
+//!
+//! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
+//! here one screen carries its own page list so the shell needs one entry.
+//! Rows, copy and defaults come from `logic/server_settings.rs` and
+//! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
+//! patches and are gated on the scope the server checks for that patch.
+//!
+//! Gaps: device-local settings (Chat, Diffs, notifications) have no local
+//! store yet, so they are not listed; select rows show every option as a
+//! button instead of opening a menu; the scheduled-task editor, webhook
+//! tools and the licenses page are not ported.
+
+use gpui::{
+    AnyElement, Context, Entity, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
+    px, rgba,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    app::{
+        AppState, Screen,
+        chat::time,
+        icons::{Icon, icon},
+        logic::{
+            scheduled_tasks::{self, Task as ScheduledTask},
+            server_settings::{self, Field, Kind, Page},
+        },
+        theme::{self, METRICS, Theme},
+        widgets,
+    },
+    live::{commands::ThreadAction, store::LiveStore},
+    rpc::{Client, StreamEvent},
+};
+
+const NAV: [(&str, &str); 7] = [
+    ("threads", "Threads"),
+    ("archived", "Archived threads"),
+    ("scheduled-tasks", "Scheduled tasks"),
+    ("browser", "Browser"),
+    ("maintenance", "Maintenance"),
+    ("labs", "Labs"),
+    ("about", "About"),
+];
+
+const PRIVACY_POLICY_URL: &str = "https://t3.codes/privacy-policy";
+const NUMBER_STEP: u32 = 100;
+
+enum Load {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+pub(crate) struct View {
+    client: Option<Client>,
+    live: Option<Entity<LiveStore>>,
+    route: &'static str,
+    settings: Value,
+    load: Load,
+    problem: Option<String>,
+    scheduled: Option<Vec<ScheduledTask>>,
+    scheduled_problem: Option<String>,
+    confirm: Option<String>,
+    work: Vec<Task<()>>,
+}
+
+impl Screen for View {
+    const ID: &'static str = "settings-more";
+    const TITLE: &'static str = "Settings";
+
+    fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            client: app.client.clone(),
+            live: app.live.clone(),
+            route: NAV[0].0,
+            settings: json!({}),
+            load: Load::Loading,
+            problem: None,
+            scheduled: None,
+            scheduled_problem: None,
+            confirm: None,
+            work: Vec::new(),
+        };
+        if let Some(live) = &view.live {
+            cx.observe(live, |_, _, cx| cx.notify()).detach();
+        }
+        view.read_settings(cx);
+        view
+    }
+}
+
+impl View {
+    fn read_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            self.load = Load::Failed("The server is not connected.".into());
+            return;
+        };
+        let call = client.request("server.getSettings", json!({}));
+        self.work.push(cx.spawn(async move |view, cx| {
+            let answer = call.recv().await;
+            let _ = view.update(cx, |view, cx| {
+                match answer {
+                    Ok(settings) => {
+                        view.settings = settings;
+                        view.load = Load::Ready;
+                    }
+                    Err(error) => view.load = Load::Failed(error.message()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn can_write(&self, patch: &Value) -> bool {
+        self.client.as_ref().is_some_and(|client| client.scopes().holds(server_settings::required_scope(patch)))
+    }
+
+    fn save(&mut self, patch: Value, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        if !self.can_write(&patch) {
+            self.problem = Some(format!("This session cannot change settings. It needs the {} scope.", server_settings::required_scope(&patch)));
+            cx.notify();
+            return;
+        }
+        self.problem = None;
+        let (tag, payload) = server_settings::update_request(patch);
+        let call = client.request(tag, payload);
+        self.work.push(cx.spawn(async move |view, cx| {
+            let answer = call.recv().await;
+            let _ = view.update(cx, |view, cx| {
+                match answer {
+                    Ok(settings) => view.settings = settings,
+                    Err(error) => view.problem = Some(error.message()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
+        self.route = route;
+        self.problem = None;
+        self.confirm = None;
+        if route == "scheduled-tasks" && self.scheduled.is_none() {
+            self.watch_scheduled(cx);
+        }
+        cx.notify();
+    }
+
+    fn watch_scheduled(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            self.scheduled_problem = Some("The server is not connected.".into());
+            return;
+        };
+        let subscription = client.stream("scheduledTasks.subscribe", json!({}));
+        self.work.push(cx.spawn(async move |view, cx| {
+            loop {
+                match subscription.next().await {
+                    StreamEvent::Chunk(chunk) => {
+                        let alive = view.update(cx, |view, cx| {
+                            view.scheduled = Some(scheduled_tasks::parse_listing(&chunk).tasks);
+                            view.scheduled_problem = None;
+                            cx.notify();
+                        });
+                        if alive.is_err() {
+                            return;
+                        }
+                    }
+                    StreamEvent::End(result) => {
+                        let _ = view.update(cx, |view, cx| {
+                            if let Err(error) = result {
+                                view.scheduled_problem = Some(error.message());
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }
+        }));
+    }
+
+    fn task_call(&mut self, request: (&'static str, Value), cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        let call = client.request(request.0, request.1);
+        self.work.push(cx.spawn(async move |view, cx| {
+            let answer = call.recv().await;
+            let _ = view.update(cx, |view, cx| {
+                view.scheduled_problem = answer.err().map(|error| error.message());
+                cx.notify();
+            });
+        }));
+    }
+
+    fn thread_call(&mut self, action: Option<ThreadAction>, id: String, cx: &mut Context<Self>) {
+        let Some(live) = self.live.clone() else { return };
+        let task = live.update(cx, |store, cx| match action {
+            Some(action) => store.thread_action(action, id, cx),
+            None => store.delete_thread(id, cx),
+        });
+        self.work.push(cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.problem = result.err();
+                view.confirm = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn button(&self, id: impl Into<SharedString>, label: &str, theme: Theme, on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(id.into())
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, window, cx| on_click(view, window, cx)))
+            .child(widgets::button(theme, label, false))
+            .into_any_element()
+    }
+
+    fn control(&self, field: Field, writable: bool, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let settings = &self.settings;
+        let id = field.id;
+        let mut controls: Vec<AnyElement> = Vec::new();
+        if writable && !field.is_default(settings) {
+            controls.push(
+                div()
+                    .id(SharedString::from(format!("reset-{id}")))
+                    .flex()
+                    .size(px(28.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(METRICS.radius_md))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgba(theme.accent)))
+                    .on_click(cx.listener(move |view, _, _, cx| view.save(field.reset_patch(), cx)))
+                    .child(icon(Icon::RotateCcw, 14., theme.muted_foreground))
+                    .into_any_element(),
+            );
+        }
+        match field.kind {
+            Kind::Switch(_) => {
+                let on = field.on(settings);
+                controls.push(
+                    div()
+                        .id(SharedString::from(format!("switch-{id}")))
+                        .cursor_pointer()
+                        .when(writable, |element| {
+                            element.on_click(cx.listener(move |view, _, _, cx| view.save(field.patch(json!(!on)), cx)))
+                        })
+                        .when(!writable, |element| element.opacity(0.5))
+                        .child(widgets::switch(theme, on))
+                        .into_any_element(),
+                );
+            }
+            Kind::Number { max, .. } => {
+                let value = field.number(settings);
+                let step = |id: &'static str, label: &'static str, next: u32, enabled: bool, cx: &mut Context<Self>| {
+                    div()
+                        .id(SharedString::from(format!("{id}-{}", field.id)))
+                        .when(enabled && writable, |element| {
+                            element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save(field.patch(json!(field.clamp(next))), cx)))
+                        })
+                        .when(!(enabled && writable), |element| element.opacity(0.5))
+                        .child(widgets::button(theme, label, false))
+                        .into_any_element()
+                };
+                controls.push(step("less", "\u{2212}", value.saturating_sub(NUMBER_STEP), value > 0, cx));
+                controls.push(
+                    div()
+                        .min_w(px(56.))
+                        .flex()
+                        .justify_center()
+                        .text_size(px(METRICS.text_sm))
+                        .text_color(rgba(theme.foreground))
+                        .child(value.to_string())
+                        .into_any_element(),
+                );
+                controls.push(step("more", "+", value + NUMBER_STEP, value < max, cx));
+            }
+            Kind::Choice { options, .. } => {
+                let current = field.text(settings);
+                for (value, label, _) in options {
+                    let active = *value == current;
+                    controls.push(
+                        div()
+                            .id(SharedString::from(format!("choice-{id}-{value}")))
+                            .when(writable, |element| {
+                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save(field.patch(json!(value)), cx)))
+                            })
+                            .when(!writable, |element| element.opacity(0.5))
+                            .child(widgets::button(theme, label, active))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        div().flex().items_center().gap_2().children(controls).into_any_element()
+    }
+
+    fn server_page(&self, page: &'static Page, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut sections: Vec<AnyElement> = Vec::new();
+        match &self.load {
+            Load::Loading => return vec![note(theme, "Reading settings\u{2026}")],
+            Load::Failed(message) => return vec![note(theme, &format!("Settings are unavailable. {message}"))],
+            Load::Ready => {}
+        }
+        let writable = self.can_write(&json!({}));
+        if !writable {
+            sections.push(note(theme, "Settings are read-only here. This session does not hold the settings:write scope."));
+        }
+        for section in page.sections {
+            let rows = section
+                .fields
+                .iter()
+                .map(|field| widgets::settings_row(theme, &field.title(), &field.description(&self.settings), self.control(*field, writable, theme, cx)))
+                .collect();
+            sections.push(widgets::settings_section(theme, section.title, rows).into_any_element());
+        }
+        sections
+    }
+
+    fn archived_page(&mut self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(live) = self.live.clone() else {
+            return vec![note(theme, "Archived threads are available when connected to a server.")];
+        };
+        let now = time::now_ms();
+        let rows: Vec<(String, String, String, String)> = {
+            let store = live.read(cx);
+            store
+                .shell
+                .archived_threads()
+                .iter()
+                .map(|thread| {
+                    let project = store.shell.project(&thread.project_id).map_or_else(String::new, |project| project.title.clone());
+                    let archived = time::relative_label(thread.archived_at.as_deref().unwrap_or(&thread.created_at), now);
+                    let created = time::relative_label(&thread.created_at, now);
+                    (thread.id.clone(), thread.title.clone(), project, format!("Archived {archived} \u{b7} Created {created}"))
+                })
+                .collect()
+        };
+        if rows.is_empty() {
+            return vec![
+                widgets::empty_hero(theme, "No archived threads", "Archived threads will appear here.", Vec::new()).into_any_element(),
+            ];
+        }
+        let mut groups: Vec<(String, Vec<AnyElement>)> = Vec::new();
+        for (id, title, project, description) in rows {
+            let confirming = self.confirm.as_deref() == Some(id.as_str());
+            let unarchive_id = id.clone();
+            let delete_id = id.clone();
+            let controls = div()
+                .flex()
+                .gap_2()
+                .child(self.button(SharedString::from(format!("unarchive-{id}")), "Unarchive", theme, move |view, _, cx| view.thread_call(Some(ThreadAction::Unarchive), unarchive_id.clone(), cx), cx))
+                .child(self.button(
+                    SharedString::from(format!("delete-{id}")),
+                    if confirming { "Confirm delete" } else { "Delete" },
+                    theme,
+                    move |view, _, cx| {
+                        if view.confirm.as_deref() == Some(delete_id.as_str()) {
+                            view.thread_call(None, delete_id.clone(), cx);
+                        } else {
+                            view.confirm = Some(delete_id.clone());
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ));
+            let row = widgets::settings_row(theme, &title, &description, controls);
+            match groups.iter_mut().find(|(name, _)| *name == project) {
+                Some((_, rows)) => rows.push(row),
+                None => groups.push((project, vec![row])),
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(project, rows)| widgets::settings_section(theme, if project.is_empty() { "Archived threads" } else { &project }, rows).into_any_element())
+            .collect()
+    }
+
+    fn scheduled_page(&mut self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(tasks) = self.scheduled.clone() else {
+            let text = self.scheduled_problem.clone().unwrap_or_else(|| "Reading scheduled tasks\u{2026}".into());
+            return vec![note(theme, &text)];
+        };
+        let now = time::now_ms();
+        let mut sections: Vec<AnyElement> = Vec::new();
+        if let Some(problem) = &self.scheduled_problem {
+            sections.push(note(theme, problem));
+        }
+        if tasks.is_empty() {
+            sections.push(widgets::empty_hero(theme, "No scheduled tasks", "Scheduled tasks run a prompt on a schedule or from a webhook.", Vec::new()).into_any_element());
+            return sections;
+        }
+        let rows = tasks
+            .into_iter()
+            .map(|task| {
+                let enabled = task.enabled;
+                let blocked = task.blocked_by_policy.is_some();
+                let toggle_id = task.id.clone();
+                let run_id = task.id.clone();
+                let delete_id = task.id.clone();
+                let confirming = self.confirm.as_deref() == Some(task.id.as_str());
+                let mut description = task.summary(now);
+                if let Some(reason) = &task.blocked_by_policy {
+                    description = format!("{description} \u{b7} {reason}");
+                }
+                if let Some(error) = task.last_run_error.as_ref().filter(|_| task.last_run_status == "failed") {
+                    description = format!("{description} \u{b7} {error}");
+                }
+                let controls = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.button(SharedString::from(format!("run-{}", task.id)), "Run now", theme, move |view, _, cx| view.task_call(scheduled_tasks::run_now_request(&run_id), cx), cx))
+                    .child(self.button(
+                        SharedString::from(format!("remove-{}", task.id)),
+                        if confirming { "Confirm delete" } else { "Delete" },
+                        theme,
+                        move |view, _, cx| {
+                            if view.confirm.as_deref() == Some(delete_id.as_str()) {
+                                view.confirm = None;
+                                view.task_call(scheduled_tasks::delete_request(&delete_id), cx);
+                            } else {
+                                view.confirm = Some(delete_id.clone());
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("enable-{}", task.id)))
+                            .cursor_pointer()
+                            .when(blocked, |element| element.opacity(0.5))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if !blocked {
+                                    view.task_call(scheduled_tasks::set_enabled_request(&toggle_id, !enabled), cx);
+                                }
+                            }))
+                            .child(widgets::switch(theme, enabled)),
+                    );
+                widgets::settings_row(theme, &task.title, &description, controls)
+            })
+            .collect();
+        sections.push(widgets::settings_section(theme, "Scheduled tasks", rows).into_any_element());
+        sections
+    }
+
+    fn about_page(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let version = widgets::settings_row(
+            theme,
+            &server_settings::row("app-version").map_or("Version".to_owned(), |row| row.title.clone()),
+            &format!("{}. {}", env!("CARGO_PKG_VERSION"), server_settings::row("app-version").and_then(|row| row.description.clone()).unwrap_or_default()),
+            div(),
+        );
+        let policy = widgets::settings_row(
+            theme,
+            &server_settings::row("privacy-policy").map_or("Privacy policy".to_owned(), |row| row.title.clone()),
+            "How we handle your data.",
+            self.button("privacy-policy", "View policy", theme, |_, _, cx| cx.open_url(PRIVACY_POLICY_URL), cx),
+        );
+        vec![
+            widgets::settings_section(theme, "App", vec![version]).into_any_element(),
+            widgets::settings_section(theme, "Legal", vec![policy]).into_any_element(),
+        ]
+    }
+}
+
+fn note(theme: Theme, text: &str) -> AnyElement {
+    div()
+        .px_4()
+        .py_2()
+        .rounded(px(METRICS.radius_lg))
+        .bg(rgba(theme.warning_surface))
+        .text_size(px(METRICS.text_xs))
+        .text_color(rgba(theme.warning_foreground))
+        .child(text.to_owned())
+        .into_any_element()
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme::current(cx);
+        let mut sections = match self.route {
+            "archived" => self.archived_page(theme, cx),
+            "scheduled-tasks" => self.scheduled_page(theme, cx),
+            "about" => self.about_page(theme, cx),
+            route => match server_settings::page(route) {
+                Some(page) => self.server_page(page, theme, cx),
+                None => Vec::new(),
+            },
+        };
+        if let Some(problem) = &self.problem {
+            sections.insert(0, note(theme, problem));
+        }
+        let nav = NAV.iter().map(|(route, title)| {
+            let active = *route == self.route;
+            let route: &'static str = route;
+            div()
+                .id(SharedString::from(format!("settings-nav-{route}")))
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .px_2()
+                .rounded(px(METRICS.radius_md))
+                .text_size(px(METRICS.text_sm))
+                .cursor_pointer()
+                .when(active, |element| element.bg(rgba(theme.accent)))
+                .hover(move |style| style.bg(rgba(theme.accent)))
+                .on_click(cx.listener(move |view, _, _, cx| view.go(route, cx)))
+                .child(*title)
+        });
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .w(px(192.))
+                    .flex_shrink_0()
+                    .p_2()
+                    .border_r_1()
+                    .border_color(rgba(theme.border))
+                    .bg(rgba(theme.background))
+                    .text_color(rgba(theme.foreground))
+                    .children(nav),
+            )
+            .child(widgets::settings_page(theme, sections))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_nav_entry_has_a_page() {
+        for (route, _) in NAV {
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about") || server_settings::page(route).is_some();
+            assert!(known, "{route} has no page");
+        }
+    }
+
+    #[test]
+    fn nav_titles_match_the_catalog() {
+        let catalog_title = |id: &str| server_settings::row(id).map(|row| row.title.clone());
+        assert_eq!(catalog_title("archive").as_deref(), Some("Archived threads"));
+        for (route, title) in NAV {
+            if let Some(page) = server_settings::page(route) {
+                assert_eq!(page.title, title);
+            }
+        }
+    }
+
+    #[test]
+    fn about_rows_come_from_the_catalog() {
+        assert_eq!(server_settings::row("app-version").unwrap().title, "Version");
+        assert_eq!(server_settings::row("privacy-policy").unwrap().title, "Privacy policy");
+    }
+}
