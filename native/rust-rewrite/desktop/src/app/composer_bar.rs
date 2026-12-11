@@ -17,6 +17,8 @@ use serde_json::json;
 use crate::{
     composer::{Composer, MenuKey},
     live::{
+        config::ConfigStore,
+        drafts::{DraftBook, key_for},
         commands::ThreadAction,
         compose::ComposeOptions,
         server_config::ServerConfig,
@@ -107,6 +109,12 @@ pub(crate) struct ComposerBar {
     path_task: Option<Task<()>>,
     project: Option<String>,
     focus_search: bool,
+    drafts: DraftBook,
+    draft_dir: Option<std::path::PathBuf>,
+    draft_key: String,
+    draft_save: Option<Task<()>>,
+    /// The draft key and text of a send in flight, which must not come back as a draft.
+    sent: Option<(String, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -120,6 +128,13 @@ impl ComposerBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| Composer::with_placeholder("Search models", true, cx));
+        let draft_dir = ConfigStore::default_location().map(|config| config.directory().to_path_buf());
+        let drafts = draft_dir.as_deref().map(DraftBook::load).unwrap_or_default();
+        let draft_key = key_for(None, None);
+        let restored = drafts.get(&draft_key).to_owned();
+        if !restored.is_empty() {
+            editor.update(cx, |editor, cx| editor.set_draft(&restored, cx));
+        }
         let subscriptions = vec![
             cx.observe(&store, |bar, store, cx| {
                 let selected = store.read(cx).selected.clone();
@@ -127,6 +142,7 @@ impl ComposerBar {
                     bar.shown_thread = selected;
                     bar.chosen = ComposeOptions::default();
                     bar.menu = Menu::Closed;
+                    bar.switch_draft(cx);
                 }
                 cx.notify();
             }),
@@ -135,6 +151,7 @@ impl ComposerBar {
                 cx.notify();
             }),
             cx.observe(&editor, |bar, _, cx| {
+                bar.remember_draft(cx);
                 bar.refresh_mention(cx);
                 cx.notify();
             }),
@@ -158,13 +175,74 @@ impl ComposerBar {
             path_task: None,
             project: None,
             focus_search: false,
+            drafts,
+            draft_dir,
+            draft_key,
+            draft_save: None,
+            sent: None,
             _subscriptions: subscriptions,
         }
     }
 
     /// The project a new thread would start in, for `@` searches before a thread exists.
-    pub(crate) fn set_compose_project(&mut self, project: Option<String>) {
+    pub(crate) fn set_compose_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         self.project = project;
+        self.switch_draft(cx);
+    }
+
+    /// Keep the text of the draft being left and show the one for the open
+    /// thread (or the new-thread target).
+    fn switch_draft(&mut self, cx: &mut Context<Self>) {
+        let key = key_for(self.shown_thread.as_deref(), self.project.as_deref());
+        if key == self.draft_key {
+            return;
+        }
+        let mut leaving = self.editor.read(cx).draft().to_owned();
+        if self.sent.take().is_some_and(|(key, text)| key == self.draft_key && text == leaving) {
+            leaving.clear();
+        }
+        self.drafts.set(&self.draft_key, &leaving);
+        self.draft_key = key;
+        let restored = self.drafts.get(&self.draft_key).to_owned();
+        self.editor.update(cx, |editor, cx| editor.set_draft(&restored, cx));
+        self.save_drafts(cx);
+    }
+
+    /// A send started: its text is no longer a draft.
+    pub(crate) fn sent(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).draft().to_owned();
+        self.sent = Some((self.draft_key.clone(), text));
+        if self.drafts.set(&self.draft_key, "") {
+            self.save_drafts(cx);
+        }
+    }
+
+    fn remember_draft(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).draft().to_owned();
+        if self.sent.as_ref().is_some_and(|(_, sent)| *sent == text) {
+            return;
+        }
+        self.sent = None;
+        if self.drafts.set(&self.draft_key, &text) {
+            self.save_drafts(cx);
+        }
+    }
+
+    /// Debounced: only the last change in half a second is written.
+    fn save_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some(directory) = self.draft_dir.clone() else {
+            return;
+        };
+        let book = self.drafts.clone();
+        self.draft_save = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = cx
+                .background_executor()
+                .spawn(async move { book.save(&directory) })
+                .await;
+        }));
     }
 
     fn workspace_root(&self, cx: &gpui::App) -> Option<String> {

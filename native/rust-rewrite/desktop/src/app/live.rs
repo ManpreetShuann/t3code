@@ -180,7 +180,7 @@ impl LiveMain {
     /// The sidebar's per-project new-thread button: open the empty composer for it.
     pub(crate) fn start_thread_in(&mut self, project_id: String, cx: &mut Context<Self>) {
         self.bar
-            .update(cx, |bar, _| bar.set_compose_project(Some(project_id.clone())));
+            .update(cx, |bar, cx| bar.set_compose_project(Some(project_id.clone()), cx));
         self.compose_project = Some(project_id);
         self.renaming = false;
         self.store.update(cx, |store, cx| store.clear_selection(cx));
@@ -224,6 +224,7 @@ impl LiveMain {
         let text = self.chat.read(cx).draft().to_owned();
         let project = self.project_for_new_thread(cx);
         let options = self.bar.read(cx).options_for_send(cx);
+        self.bar.update(cx, |bar, cx| bar.sent(cx));
         let task = self.store.update(cx, |store, cx| {
             if store.selected.is_some() {
                 store.send_composed(text, options, cx)
