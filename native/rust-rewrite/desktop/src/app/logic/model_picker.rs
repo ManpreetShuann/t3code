@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::{
-    composer_logic::{RuntimeMode, RUNTIME_MODES},
+    composer_logic::{RuntimeMode, SkillInfo, RUNTIME_MODES},
+    composer_menu::{ProviderSkill, ProviderSlashCommand},
     search_ranking::{normalize_search_query, score_query_match, QueryMatch},
 };
 
@@ -57,6 +58,30 @@ pub(crate) struct ProviderEntry {
     pub(crate) can_authenticate: bool,
     pub(crate) can_install: bool,
     pub(crate) models: Vec<ProviderModel>,
+    pub(crate) skills: Vec<ProviderSkill>,
+    pub(crate) slash_commands: Vec<ProviderSlashCommand>,
+}
+
+fn skill_from_json(value: &Value) -> Option<ProviderSkill> {
+    Some(ProviderSkill {
+        info: SkillInfo {
+            name: text(value, "name")?,
+            display_name: text(value, "displayName"),
+            short_description: text(value, "shortDescription"),
+            description: text(value, "description"),
+            scope: text(value, "scope"),
+        },
+        enabled: value.get("enabled").and_then(Value::as_bool)?,
+        user_invocable: value.get("userInvocable").and_then(Value::as_bool).unwrap_or(true),
+    })
+}
+
+fn slash_command_from_json(value: &Value) -> Option<ProviderSlashCommand> {
+    Some(ProviderSlashCommand {
+        name: text(value, "name")?,
+        description: text(value, "description"),
+        hint: value.get("input").and_then(|input| text(input, "hint")),
+    })
 }
 
 fn provider_display_name_for_kind(kind: &str) -> Option<&'static str> {
@@ -227,6 +252,16 @@ pub(crate) fn entries_from_providers(providers: &Value) -> Vec<ProviderEntry> {
                     .get("models")
                     .and_then(Value::as_array)
                     .map(|models| models.iter().filter_map(model_from_json).collect())
+                    .unwrap_or_default(),
+                skills: snapshot
+                    .get("skills")
+                    .and_then(Value::as_array)
+                    .map(|skills| skills.iter().filter_map(skill_from_json).collect())
+                    .unwrap_or_default(),
+                slash_commands: snapshot
+                    .get("slashCommands")
+                    .and_then(Value::as_array)
+                    .map(|commands| commands.iter().filter_map(slash_command_from_json).collect())
                     .unwrap_or_default(),
                 instance_id,
                 driver_kind: driver,
