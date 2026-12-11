@@ -143,6 +143,10 @@ impl LiveMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if event.keystroke.key == "escape" && self.transcript.update(cx, |view, cx| view.close_find(cx)) {
+            self.focus_chat(window, cx);
+            return true;
+        }
         if event.keystroke.key == "escape" && (self.actions_for.is_some() || self.renaming.is_some()) {
             self.actions_for = None;
             self.renaming = None;
@@ -167,6 +171,10 @@ impl LiveMain {
         match command.as_str() {
             "commandPalette.toggle" => {
                 self.palette.update(cx, |palette, cx| palette.toggle(window, cx));
+                true
+            }
+            "chat.find" if self.store.read(cx).selected.is_some() => {
+                self.transcript.update(cx, |view, cx| view.open_find(window, cx));
                 true
             }
             "sidebar.toggle" => {
@@ -595,6 +603,10 @@ impl LiveMain {
             .when(expanded, |header| header.child(
                 div().flex().items_center().justify_end().gap_1().px_3().py_1()
                     .bg(rgba(theme.card)).border_b_1().border_color(rgba(theme.border))
+            .child(self.action_button("thread-find", "Find", theme, |view, window, cx| {
+                view.actions_for = None;
+                view.transcript.update(cx, |t, cx| t.open_find(window, cx));
+            }, cx))
             .child(self.action_button(
                 "thread-rename",
                 "Rename",

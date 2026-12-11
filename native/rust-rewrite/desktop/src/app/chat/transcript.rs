@@ -5,6 +5,8 @@
 //! What a row contains is decided in `timeline`, `work` and `requests`; this
 //! file lays those rows out and wires their buttons to the server.
 
+mod find;
+
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -56,6 +58,8 @@ pub(crate) struct Transcript {
     toasts: Stack,
     pictures: HashMap<String, Picture>,
     scroll: ScrollHandle,
+    find: find::Find,
+    find_input: Entity<Composer>,
     expanded: HashSet<String>,
     parsed: HashMap<String, (u64, Rc<Vec<Block>>)>,
     drafts: HashMap<String, Draft>,
@@ -84,8 +88,12 @@ impl Transcript {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
         let side = cx.new(|cx| SidePanel::new(store.clone(), cx));
         let answer = cx.new(|cx| Composer::with_placeholder("Type your own answer", false, cx));
+        let find_input = cx.new(|cx| Composer::with_placeholder("Find in thread", false, cx));
         let subscriptions = vec![
+            cx.observe(&find_input, |view, _, cx| view.find_step(0, cx)),
+            cx.subscribe(&find_input, |view, _, _: &SendRequested, cx| view.find_step(1, cx)),
             cx.observe(&store, |view, _, cx| {
+                view.follow_find(cx);
                 view.announce_changes(cx);
                 cx.notify();
             }),
@@ -101,6 +109,8 @@ impl Transcript {
             toasts: Stack::default(),
             pictures: HashMap::new(),
             scroll: ScrollHandle::new(),
+            find: find::Find::default(),
+            find_input,
             expanded: HashSet::new(),
             parsed: HashMap::new(),
             drafts: HashMap::new(),
@@ -1258,6 +1268,8 @@ impl Render for Transcript {
             self.seen = marker;
         }
 
+        let target = self.find_target(&rows, has_more, cx);
+        let find_bar = self.find_bar(target.is_none(), has_more, theme, cx);
         let mut lane = div()
             .flex()
             .flex_col()
@@ -1324,7 +1336,10 @@ impl Render for Transcript {
                     .child(div().flex_1().h(px(1.)).bg(rgba(theme.border)))
                     .into_any_element(),
             };
-            lane = lane.child(element);
+            lane = lane.child(div().flex().flex_col().flex_shrink_0()
+                .when(target == Some(index), |el| el.bg(rgba(theme.accent))
+                    .border_l_2().border_color(rgba(theme.primary)).rounded(px(6.)).p_2())
+                .child(element));
         }
         if let Some(started) = &working_since {
             lane = lane.child(
@@ -1367,15 +1382,11 @@ impl Render for Transcript {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .children(find_bar)
                     .child(match hero {
                         Some(hero) => crate::app::widgets::empty_hero(theme, hero.title, hero.description, Vec::new()).into_any_element(),
-                        None => div()
-                            .id("live-transcript")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(lane)
+                        None => lane.id("live-transcript").flex_1().min_h_0()
+                            .overflow_y_scroll().track_scroll(&self.scroll)
                             .into_any_element(),
                     })
                     .when(!cards.is_empty() || notice.is_some(), |column| {
