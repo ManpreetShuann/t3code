@@ -15,7 +15,7 @@ use gpui::{
 use serde_json::json;
 
 use crate::{
-    composer::{Composer, MenuKey},
+    composer::{Composer, MenuKey, PastedContent},
     live::{
         config::ConfigStore,
         drafts::{DraftBook, key_for},
@@ -29,6 +29,7 @@ use crate::{
 use super::{
     branch_picker::BranchStrip,
     logic::{
+        attachments::{self, Attachment, Delivery},
         compose_state::{Effective, effective},
         composer_logic::{BuiltinAvailability, Trigger, TriggerKind, detect_trigger},
         composer_menu::{self, MenuItem, ProviderContext, Selection},
@@ -67,7 +68,7 @@ pub(crate) const BAR: Bar = Bar {
     control_height: 28.,
 };
 
-pub(crate) struct SendClicked;
+pub(crate) struct SendClicked(pub(crate) Delivery);
 
 /// `ComposerCommandMenu.tsx`: the menu's height is capped; rows are `text-xs`.
 pub(crate) const MENTION_MENU_MAX_HEIGHT: f32 = 280.;
@@ -117,6 +118,8 @@ pub(crate) struct ComposerBar {
     draft_save: Option<Task<()>>,
     /// The draft key and text of a send in flight, which must not come back as a draft.
     sent: Option<(String, String)>,
+    next_attachment: u64,
+    attach_problem: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -160,7 +163,9 @@ impl ComposerBar {
             }),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.subscribe(&editor, |bar, _, key: &MenuKey, cx| bar.menu_key(*key, cx)),
+            cx.subscribe(&editor, |bar, _, pasted: &PastedContent, cx| bar.pasted(pasted.clone(), cx)),
         ];
+        editor.update(cx, |editor, _| editor.set_paste_attachments(true));
         Self {
             store,
             config,
@@ -184,8 +189,112 @@ impl ComposerBar {
             draft_key,
             draft_save: None,
             sent: None,
+            next_attachment: 1,
+            attach_problem: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn add_attachment(&mut self, build: impl FnOnce(u64, &[Attachment]) -> Attachment, cx: &mut Context<Self>) {
+        let key = self.next_attachment;
+        self.next_attachment += 1;
+        let candidate = build(key, &self.chosen.attachments);
+        match attachments::admit(&self.chosen.attachments, candidate) {
+            Ok(attachment) => {
+                self.chosen.attachments.push(attachment);
+                self.attach_problem = None;
+            }
+            Err(problem) => self.attach_problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+            self.add_attachment(|key, _| attachments::from_path(key, path, size), cx);
+        }
+    }
+
+    fn pasted(&mut self, content: PastedContent, cx: &mut Context<Self>) {
+        match content {
+            PastedContent::Image { mime, bytes } => {
+                self.add_attachment(|key, existing| attachments::from_pasted_image(key, mime, bytes, existing), cx)
+            }
+            PastedContent::Text(text) => {
+                self.add_attachment(|key, existing| attachments::from_pasted_text(key, text, existing), cx)
+            }
+        }
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let _ = this.update(cx, |bar, cx| bar.attach_paths(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn attachment_chips(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.chosen.attachments.is_empty() && self.attach_problem.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_1()
+                .children(self.chosen.attachments.iter().map(|attachment| {
+                    let key = attachment.key;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .h(px(BAR.control_height))
+                        .rounded(px(METRICS.radius_md))
+                        .border_1()
+                        .border_color(rgba(theme.border))
+                        .text_size(px(METRICS.text_xs))
+                        .child(attachment.name.clone())
+                        .child(
+                            div()
+                                .text_color(rgba(theme.muted_foreground))
+                                .child(attachments::size_label(attachment.size)),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("remove-attachment-{key}")))
+                                .cursor_pointer()
+                                .px_1()
+                                .text_color(rgba(theme.muted_foreground))
+                                .hover(|style| style.text_color(rgba(theme.foreground)))
+                                .child("×")
+                                .on_click(cx.listener(move |bar, _, _, cx| {
+                                    bar.chosen.attachments.retain(|a| a.key != key);
+                                    cx.notify();
+                                })),
+                        )
+                }))
+                .when_some(self.attach_problem.clone(), |row, problem| {
+                    row.child(
+                        div()
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.error_foreground))
+                            .child(problem),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// The project a new thread would start in, for `@` searches before a thread exists.
@@ -216,6 +325,8 @@ impl ComposerBar {
 
     /// A send started: its text is no longer a draft.
     pub(crate) fn sent(&mut self, cx: &mut Context<Self>) {
+        self.chosen.attachments.clear();
+        self.attach_problem = None;
         let text = self.editor.read(cx).draft().to_owned();
         self.sent = Some((self.draft_key.clone(), text));
         if self.drafts.set(&self.draft_key, "") {
@@ -894,6 +1005,31 @@ impl ComposerBar {
         .into_any_element()
     }
 
+    fn send_button(
+        id: &'static str,
+        label: &'static str,
+        delivery: Delivery,
+        primary: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .h(px(BAR.send_height))
+            .px(px(BAR.send_padding))
+            .rounded_full()
+            .text_size(px(METRICS.text_sm))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(rgba(if primary { theme.primary } else { theme.secondary }))
+            .text_color(rgba(if primary { theme.primary_foreground } else { theme.secondary_foreground }))
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SendClicked(delivery))))
+            .into_any_element()
+    }
+
     fn primary_action(
         &self,
         running: bool,
@@ -901,6 +1037,15 @@ impl ComposerBar {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if running && can_send {
+            return div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Self::send_button("composer-queue", "Queue", Delivery::Queue, false, theme, cx))
+                .child(Self::send_button("composer-steer", "Steer", Delivery::Steer, true, theme, cx))
+                .into_any_element();
+        }
         let stop = running && !can_send;
         div()
             .id("composer-primary")
@@ -927,7 +1072,7 @@ impl ComposerBar {
                         })
                         .detach();
                 } else if can_send {
-                    cx.emit(SendClicked);
+                    cx.emit(SendClicked(Delivery::Auto));
                 }
             }))
             .into_any_element()
@@ -983,6 +1128,15 @@ impl Render for ComposerBar {
             )
         });
 
+        let chips = self.attachment_chips(theme, cx);
+        let attach_button = self.button(
+            "composer-attach",
+            "+".to_owned(),
+            false,
+            theme,
+            |bar, _, cx| bar.pick_files(cx),
+            cx,
+        );
         let mention_menu = self.mention_menu(theme, cx);
         if std::mem::take(&mut self.focus_search) {
             self.search.update(cx, |search, _| search.focus(window));
@@ -992,6 +1146,7 @@ impl Render for ComposerBar {
             .items_center()
             .gap(px(BAR.gap))
             .px_1()
+            .child(attach_button)
             .child(
                 div()
                     .relative()
@@ -1016,8 +1171,12 @@ impl Render for ComposerBar {
             .flex()
             .flex_col()
             .gap_2()
+            .on_drop(cx.listener(|bar, paths: &gpui::ExternalPaths, _, cx| {
+                bar.attach_paths(paths.paths().to_vec(), cx);
+            }))
             .children(mention_menu)
             .child(self.editor.clone())
+            .children(chips)
             .child(controls)
             .child(self.branch.clone())
     }

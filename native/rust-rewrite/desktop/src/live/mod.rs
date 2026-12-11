@@ -18,6 +18,7 @@ pub(crate) mod server_config;
 pub(crate) mod shell;
 pub(crate) mod store;
 pub(crate) mod thread;
+pub(crate) mod upload;
 
 use std::time::{Duration, Instant};
 
@@ -82,9 +83,7 @@ impl LiveSession {
     }
 
     pub(crate) fn actions(&self) -> Actions {
-        Actions {
-            client: self.client.clone(),
-        }
+        Actions::new(self.client.clone())
     }
 
     /// Show a thread's transcript. The previous thread's stream is dropped,
@@ -171,6 +170,7 @@ impl LiveSession {
 #[derive(Clone)]
 pub(crate) struct Actions {
     client: Client,
+    upload: Option<upload::UploadTarget>,
 }
 
 fn failure(error: RpcError) -> String {
@@ -183,7 +183,23 @@ fn sequence_of(value: &Value) -> u64 {
 
 impl Actions {
     pub(crate) fn new(client: Client) -> Self {
-        Self { client }
+        Self { client, upload: None }
+    }
+
+    pub(crate) fn with_upload(mut self, origin: String, bearer: String) -> Self {
+        self.upload = Some(upload::UploadTarget { origin, bearer });
+        self
+    }
+
+    pub(crate) async fn upload_attachments(
+        &self,
+        items: &[crate::app::logic::attachments::Attachment],
+    ) -> Result<Vec<Value>, String> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target = self.upload.as_ref().ok_or("This session cannot upload files.")?;
+        upload::upload_all(&self.client, target, items).await
     }
 
     pub(crate) async fn dispatch(&self, command: Value) -> Result<u64, String> {

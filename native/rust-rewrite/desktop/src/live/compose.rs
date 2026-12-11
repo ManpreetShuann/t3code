@@ -11,6 +11,7 @@ use gpui::{Context, Task};
 use serde_json::{Value, json};
 
 use crate::app::logic::{
+    attachments::{Attachment, Delivery},
     composer_logic::{InteractionMode, RuntimeMode},
     model_picker::ModelSelection,
 };
@@ -26,6 +27,8 @@ pub(crate) struct ComposeOptions {
     pub(crate) model: Option<ModelSelection>,
     pub(crate) runtime_mode: Option<RuntimeMode>,
     pub(crate) interaction_mode: Option<InteractionMode>,
+    pub(crate) attachments: Vec<Attachment>,
+    pub(crate) delivery: Delivery,
 }
 
 pub(crate) fn runtime_mode_set(command_id: &str, thread_id: &str, mode: RuntimeMode) -> Value {
@@ -108,13 +111,16 @@ impl Actions {
         }
         let seed = first_message.then(|| commands::title_seed(text)).flatten();
         let selection = options.model.as_ref().map(ModelSelection::to_json);
-        self.dispatch(commands::message_dispatch(
+        let uploaded = self.upload_attachments(&options.attachments).await?;
+        self.dispatch(commands::message_dispatch_with(
             &commands::new_id(),
             thread_id,
             &commands::new_id(),
             text,
             seed.as_deref(),
             selection.as_ref(),
+            &uploaded,
+            options.delivery,
         ))
         .await
     }
@@ -142,13 +148,16 @@ impl Actions {
             return Err("Write a message first.".to_owned());
         }
         let seed = commands::title_seed(text);
-        self.dispatch(commands::message_dispatch(
+        let uploaded = self.upload_attachments(&options.attachments).await?;
+        self.dispatch(commands::message_dispatch_with(
             &commands::new_id(),
             &thread_id,
             &commands::new_id(),
             text,
             seed.as_deref(),
             selection.as_ref(),
+            &uploaded,
+            Delivery::Auto,
         ))
         .await?;
         Ok(thread_id)
@@ -225,6 +234,7 @@ mod tests {
             }),
             runtime_mode: Some(RuntimeMode::FullAccess),
             interaction_mode: Some(InteractionMode::Plan),
+            ..Default::default()
         }
     }
 

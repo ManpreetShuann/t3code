@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub(crate) mod attachments;
 pub(crate) mod branch_toolbar;
 pub(crate) mod compose_state;
 pub(crate) mod composer_menu;

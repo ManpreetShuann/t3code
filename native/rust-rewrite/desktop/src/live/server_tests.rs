@@ -529,6 +529,7 @@ fn the_composer_s_choices_reach_the_server_and_the_config_decodes() {
         model: ModelSelection::from_json(&defaults.model_selection),
         runtime_mode: Some(RuntimeMode::Auto),
         interaction_mode: Some(InteractionMode::Plan),
+        ..Default::default()
     };
     let thread_id =
         block_on(actions.start_thread_composed(PROJECT, None, "Plan the work", &options))
@@ -541,6 +542,7 @@ fn the_composer_s_choices_reach_the_server_and_the_config_decodes() {
         model: None,
         runtime_mode: Some(RuntimeMode::ApprovalRequired),
         interaction_mode: Some(InteractionMode::Default),
+        ..Default::default()
     };
     let current = session.shell.thread(&thread_id).unwrap().raw.clone();
     block_on(actions.send_composed(&thread_id, &current, "Now do it", false, &again))
@@ -663,4 +665,46 @@ fn keybinding_edits_round_trip_through_the_real_server() {
 
     let removed = call("server.removeKeybinding", target(&edited));
     assert!(find(&removed, "mod+8").is_none(), "the removed binding stayed");
+}
+
+#[test]
+fn attachments_upload_and_a_follow_up_can_be_queued() {
+    use super::compose::ComposeOptions;
+    use crate::app::logic::attachments::{self, Delivery};
+
+    let harness = Harness::new("attachments");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let endpoint = server.endpoint().clone();
+    let bearer = bearer_of(&harness.config(), &endpoint);
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions().with_upload(endpoint.origin().to_owned(), bearer);
+
+    let note = attachments::from_pasted_text(1, "x".repeat(40_000), &[]);
+    let pixel = attachments::from_pasted_image(2, "image/png", vec![0x89, b'P', b'N', b'G', 1, 2, 3], &[note.clone()]);
+    let uploaded = block_on(actions.upload_attachments(&[note, pixel])).expect("both files upload");
+    assert_eq!(uploaded.len(), 2);
+    assert_eq!(uploaded[0]["type"], "file");
+    assert_eq!(uploaded[0]["source"], json!({"_tag": "pasted-text"}));
+    assert_eq!(uploaded[1]["type"], "image");
+    assert!(uploaded.iter().all(|a| a["id"].as_str().is_some_and(|id| !id.is_empty())));
+
+    let thread_id = block_on(actions.start_thread_composed(PROJECT, None, "See the files", &ComposeOptions::default()))
+        .expect("a thread starts");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some()));
+
+    let current = session.shell.thread(&thread_id).unwrap().raw.clone();
+    let queued = ComposeOptions { delivery: Delivery::Queue, ..Default::default() };
+    block_on(actions.send_composed(&thread_id, &current, "And then this", false, &queued))
+        .expect("a queued follow-up is accepted");
+
+    let bad = ComposeOptions {
+        attachments: vec![attachments::from_path(3, "/definitely/missing.txt".into(), 5)],
+        ..Default::default()
+    };
+    let error = block_on(actions.send_composed(&thread_id, &current, "Nope", false, &bad))
+        .expect_err("an unreadable file stops the send");
+    assert!(error.contains("Could not read"), "{error}");
 }

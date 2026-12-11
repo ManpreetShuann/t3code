@@ -85,8 +85,8 @@ impl LiveMain {
         let transcript = cx.new(|cx| Transcript::new(store.clone(), cx));
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send(cx)),
-            cx.subscribe(&bar, |view, _, _: &SendClicked, cx| view.send(cx)),
+            cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send_from_enter(cx)),
+            cx.subscribe(&bar, |view, _, SendClicked(delivery): &SendClicked, cx| view.send(*delivery, cx)),
             cx.subscribe(&palette, |view, _, Run(action): &Run, cx| view.run_palette(action, cx)),
             cx.subscribe(&pairing, |view, _, _: &SendRequested, cx| view.pair(cx)),
             cx.subscribe(&rename, |view, _, _: &SendRequested, cx| {
@@ -222,13 +222,24 @@ impl LiveMain {
         .detach();
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send_from_enter(&mut self, cx: &mut Context<Self>) {
+        let running = self
+            .store
+            .read(cx)
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread.active_run_status().is_some());
+        self.send(crate::app::logic::attachments::delivery_for_enter(running), cx);
+    }
+
+    fn send(&mut self, delivery: crate::app::logic::attachments::Delivery, cx: &mut Context<Self>) {
         if !self.chat.read(cx).can_send() {
             return;
         }
         let text = self.chat.read(cx).draft().to_owned();
         let project = self.project_for_new_thread(cx);
-        let options = self.bar.read(cx).options_for_send(cx);
+        let mut options = self.bar.read(cx).options_for_send(cx);
+        options.delivery = delivery;
         self.bar.update(cx, |bar, cx| bar.sent(cx));
         let task = self.store.update(cx, |store, cx| {
             if store.selected.is_some() {

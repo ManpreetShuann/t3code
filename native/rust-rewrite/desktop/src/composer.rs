@@ -297,11 +297,21 @@ pub struct Composer {
     pointer_selecting: bool,
     locked: bool,
     menu_keys: bool,
+    paste_attachments: bool,
     prompt_history_epoch: Option<u64>,
 }
 
 impl EventEmitter<SendRequested> for Composer {}
 impl EventEmitter<MenuKey> for Composer {}
+
+/// Clipboard content the composer hands to its owner as an attachment instead of inserting it.
+#[derive(Clone, Debug)]
+pub enum PastedContent {
+    Image { mime: &'static str, bytes: Vec<u8> },
+    Text(String),
+}
+
+impl EventEmitter<PastedContent> for Composer {}
 impl EventEmitter<HistoryRequested> for Composer {}
 
 impl Composer {
@@ -357,6 +367,7 @@ impl Composer {
             pointer_selecting: false,
             locked: false,
             menu_keys: false,
+            paste_attachments: false,
             prompt_history_epoch: None,
         }
     }
@@ -376,6 +387,10 @@ impl Composer {
     /// While true, Up, Down, Enter, Tab and Escape go to the menu as `MenuKey` events.
     pub fn set_menu_keys(&mut self, active: bool) {
         self.menu_keys = active;
+    }
+
+    pub fn set_paste_attachments(&mut self, active: bool) {
+        self.paste_attachments = active;
     }
 
     pub fn caret(&self) -> usize {
@@ -1501,6 +1516,32 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &Paste, window, cx| {
                 if !input.take_selection_shortcut(cx) {
                     return;
+                }
+                if input.paste_attachments
+                    && let Some(item) = cx.read_from_clipboard()
+                {
+                    let image = item.entries().iter().find_map(|entry| match entry {
+                        gpui::ClipboardEntry::Image(image) => {
+                            Some((image.format.mime_type(), image.bytes.clone()))
+                        }
+                        _ => None,
+                    });
+                    if let Some((mime, bytes)) = image {
+                        cx.emit(PastedContent::Image { mime, bytes });
+                        return;
+                    }
+                    if let Some(text) = item.text() {
+                        let selected = input.selection();
+                        let exceeds = input.text.chars().count() - input.text[selected].chars().count()
+                            + text.chars().count()
+                            > crate::app::logic::attachments::MAX_INPUT_CHARS;
+                        if crate::app::logic::attachments::pasted_text_disposition(&text, true, exceeds)
+                            == crate::app::logic::attachments::PasteDisposition::Attachment
+                        {
+                            cx.emit(PastedContent::Text(text));
+                            return;
+                        }
+                    }
                 }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
                     && let Some(text) = clipboard_text(&text, input.multiline)

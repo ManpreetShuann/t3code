@@ -204,7 +204,11 @@ impl LiveStore {
     }
 
     pub(crate) fn actions(&self) -> Option<Actions> {
-        self.client.clone().map(Actions::new)
+        let actions = Actions::new(self.client.clone()?);
+        Some(match self.bearer() {
+            Some(bearer) => actions.with_upload(self.origin.clone(), bearer),
+            None => actions,
+        })
     }
 
     fn restart(&mut self, cx: &mut Context<Self>) {

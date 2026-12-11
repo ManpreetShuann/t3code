@@ -140,6 +140,7 @@ mod tests {
             model: Some(ModelSelection { instance_id: "codex".into(), model: "gpt-5".into() }),
             runtime_mode: Some(RuntimeMode::FullAccess),
             interaction_mode: Some(InteractionMode::Default),
+            ..Default::default()
         };
         let both = effective(&entries, &settings, Some(&thread), &chosen);
         assert_eq!(both.model_label, "5");
