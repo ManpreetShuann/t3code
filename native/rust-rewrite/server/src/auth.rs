@@ -1,3 +1,4 @@
+mod access_feed;
 mod acp_chat;
 mod acp_fixture;
 #[cfg(target_os = "linux")]

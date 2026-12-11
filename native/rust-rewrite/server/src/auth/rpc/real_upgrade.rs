@@ -20,11 +20,14 @@ use axum::{
 
 use super::{Connection, MAX_SERVICE_MESSAGE_BYTES, serve};
 use crate::auth::{
-    BrowserAuth, denied, no_store,
+    BrowserAuth,
+    access_feed::SessionAccess,
+    denied, no_store,
     real::{Failure, RealAuth},
     real_http,
     sessions::{intern_scopes, now_ms},
 };
+use crate::services::server_misc::access::AccessFeed;
 
 const INVALIDATION_POLL: Duration = Duration::from_millis(500);
 
@@ -63,6 +66,10 @@ pub(super) async fn upgrade(
     let remaining = (principal.expires_at_ms - now_ms()).max(0) as u64;
     let expiry = Instant::now() + Duration::from_millis(remaining);
     let session_id = principal.session_id;
+    let access: Arc<dyn AccessFeed> = Arc::new(SessionAccess {
+        real: real.clone(),
+        current_session_id: session_id.clone(),
+    });
     real.mark_connected(&session_id);
     no_store(
         socket
@@ -89,6 +96,7 @@ pub(super) async fn upgrade(
                             configuration,
                             can_read,
                             services,
+                            access: Some(access),
                             native_keybindings_scratch,
                             ..Default::default()
                         },

@@ -12,7 +12,11 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{chunk, failure, success};
-use crate::services::{Dispatch, ServiceContext, route, settings::ScratchStore};
+use crate::services::{
+    Dispatch, ServiceContext, route,
+    server_misc::access::{self, AccessFeed},
+    settings::ScratchStore,
+};
 
 /// Methods the existing connection code answers on every lane.
 fn answered_elsewhere(tag: &str) -> bool {
@@ -42,6 +46,7 @@ struct Active {
 pub(super) struct Calls {
     ctx: Option<Arc<ServiceContext>>,
     native_keybindings_scratch: Option<Arc<ScratchStore>>,
+    access: Option<Arc<dyn AccessFeed>>,
     viewer: String,
     replies_tx: mpsc::UnboundedSender<Value>,
     replies_rx: mpsc::UnboundedReceiver<Value>,
@@ -57,11 +62,18 @@ impl Calls {
         Self {
             ctx,
             native_keybindings_scratch,
+            access: None,
             viewer: Uuid::new_v4().to_string(),
             replies_tx,
             replies_rx,
             active: HashMap::new(),
         }
+    }
+
+    /// The access store `subscribeAuthAccess` reads, when this connection has one.
+    pub(super) fn with_access(mut self, access: Option<Arc<dyn AccessFeed>>) -> Self {
+        self.access = access;
+        self
     }
 
     pub(super) async fn next_reply(&mut self) -> Option<Value> {
@@ -124,6 +136,7 @@ impl Calls {
         let replies = self.replies_tx.clone();
         let viewer = self.viewer.clone();
         let native_keybindings_scratch = self.native_keybindings_scratch.clone();
+        let access = self.access.clone();
         let task = tokio::spawn({
             let ack = ack.clone();
             async move {
@@ -136,6 +149,8 @@ impl Calls {
                     } else {
                         None
                     }
+                } else if let (access::TAG, Some(feed)) = (tag.as_str(), access) {
+                    Some(access::subscribe(&ctx, feed, &payload))
                 } else {
                     route(&ctx, &viewer, &tag, &payload).await
                 };

@@ -985,6 +985,7 @@ struct Connection {
     metadata_compat: Option<native_metadata::ConnectionLane>,
     dormant_projection: Option<Arc<dormant_projection::DormantLane>>,
     services: Option<Arc<crate::services::ServiceContext>>,
+    access: Option<Arc<dyn crate::services::server_misc::access::AccessFeed>>,
     native_keybindings_scratch: Option<Arc<crate::services::settings::ScratchStore>>,
 }
 
@@ -1008,7 +1009,8 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
     let mut service_calls = service_lane::Calls::new(
         connection.services.clone(),
         connection.native_keybindings_scratch.clone(),
-    );
+    )
+    .with_access(connection.access.clone());
     loop {
         let poll_live = connection
             .thread_subscription

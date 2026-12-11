@@ -15,6 +15,7 @@ use std::{
 };
 
 use axum::http::{HeaderMap, header};
+use tokio::sync::watch;
 
 use super::{
     pairing::{self, ConsumeError, ConsumeInput, IssuedLink, SeededGrant},
@@ -220,11 +221,18 @@ pub(super) fn client_metadata(
     }
 }
 
+pub(super) struct AccessRows {
+    pub links: Vec<pairing::ActiveLink>,
+    pub clients: Vec<sessions::SessionRow>,
+    pub connected: Vec<String>,
+}
+
 pub(super) struct RealAuth {
     store: Mutex<Store>,
     signer: Signer,
     seeded: Option<SeededGrant>,
     connected: Connected,
+    access_changes: watch::Sender<u64>,
     pub cookie_name: String,
     pub policy: &'static str,
     pub bootstrap_methods: &'static [&'static str],
@@ -244,6 +252,7 @@ impl RealAuth {
             signer: Signer::open(state_dir)?,
             seeded: desktop_credential.map(|credential| SeededGrant::new(credential, now_ms())),
             connected: Connected::default(),
+            access_changes: watch::channel(0).0,
             cookie_name: cookie_name.to_owned(),
             policy: if desktop_credential.is_some() {
                 "desktop-managed-local"
@@ -255,6 +264,39 @@ impl RealAuth {
             } else {
                 &["one-time-token"]
             },
+        })
+    }
+
+    /// Tells every `subscribeAuthAccess` stream to look again.
+    fn access_changed(&self) {
+        self.access_changes.send_modify(|ticks| *ticks += 1);
+    }
+
+    pub(super) fn watch_access(&self) -> watch::Receiver<u64> {
+        self.access_changes.subscribe()
+    }
+
+    /// What `loadAuthAccessSnapshot` lists: the unspent pairing links and the
+    /// active sessions in `bySessionPriority` order, with the connected ids.
+    pub(super) fn access_rows(&self) -> rusqlite::Result<AccessRows> {
+        let now = now_ms();
+        let connected = self.connected.ids();
+        let db = self.db();
+        let links = pairing::list_active(db.connection(), now)?;
+        let mut clients = sessions::list_active(db.connection(), now, &connected)?;
+        drop(db);
+        // Sessions that can manage access, then connected ones, then the newest.
+        clients.sort_by_key(|row| {
+            (
+                !row.scopes.contains(&"access:write"),
+                !connected.contains(&row.session_id),
+                std::cmp::Reverse(sessions::parse_iso(&row.issued_at).unwrap_or(0)),
+            )
+        });
+        Ok(AccessRows {
+            links,
+            clients,
+            connected,
         })
     }
 
@@ -327,6 +369,8 @@ impl RealAuth {
         };
         let issued = sessions::issue(&tx, &self.signer, input).map_err(from_session)?;
         tx.commit()?;
+        drop(db);
+        self.access_changed();
         Ok(issued)
     }
 
@@ -374,6 +418,8 @@ impl RealAuth {
         };
         let issued = sessions::issue(&tx, &self.signer, input).map_err(from_session)?;
         tx.commit()?;
+        drop(db);
+        self.access_changed();
         Ok(issued)
     }
 
@@ -408,7 +454,7 @@ impl RealAuth {
     /// `startup` pairing credential: administrative scopes for a browser on this machine.
     pub(super) fn startup_pairing(&self) -> Result<IssuedLink, Failure> {
         let db = self.db();
-        pairing::issue_one_time_token(
+        let link = pairing::issue_one_time_token(
             db.connection(),
             &sessions::ADMINISTRATIVE_CLIENT_SCOPES,
             pairing::SUBJECT_ADMINISTRATIVE_BOOTSTRAP,
@@ -416,7 +462,10 @@ impl RealAuth {
             pairing::DEFAULT_ONE_TIME_TOKEN_TTL_MS,
             now_ms(),
         )
-        .map_err(|_| Failure::Internal)
+        .map_err(|_| Failure::Internal)?;
+        drop(db);
+        self.access_changed();
+        Ok(link)
     }
 
     /// The scope checks and issuance of the `pairingCredential` endpoint.
@@ -440,7 +489,7 @@ impl RealAuth {
             return Err(Failure::ScopeRequired(missing));
         }
         let db = self.db();
-        pairing::issue_one_time_token(
+        let link = pairing::issue_one_time_token(
             db.connection(),
             &delegated,
             pairing::SUBJECT_ONE_TIME,
@@ -448,7 +497,10 @@ impl RealAuth {
             pairing::DEFAULT_ONE_TIME_TOKEN_TTL_MS,
             now_ms(),
         )
-        .map_err(|_| Failure::Internal)
+        .map_err(|_| Failure::Internal)?;
+        drop(db);
+        self.access_changed();
+        Ok(link)
     }
 
     /// `revokePairingLink`.
@@ -460,7 +512,11 @@ impl RealAuth {
         if !principal.holds("access:write") {
             return Err(Failure::ScopeRequired("access:write"));
         }
-        Ok(pairing::revoke(self.db().connection(), id, now_ms())?)
+        let revoked = pairing::revoke(self.db().connection(), id, now_ms())?;
+        if revoked {
+            self.access_changed();
+        }
+        Ok(revoked)
     }
 
     /// `revokeClientSession`.
@@ -475,7 +531,11 @@ impl RealAuth {
         if principal.session_id == target {
             return Err(Failure::Forbidden("current_session_revoke_not_allowed"));
         }
-        Ok(sessions::revoke(self.db().connection(), target, now_ms())?)
+        let revoked = sessions::revoke(self.db().connection(), target, now_ms())?;
+        if revoked {
+            self.access_changed();
+        }
+        Ok(revoked)
     }
 
     /// `revokeOtherClientSessions`.
@@ -487,6 +547,9 @@ impl RealAuth {
             let db = self.db();
             sessions::revoke_all_except(db.connection(), &principal.session_id, now_ms())?
         };
+        if !revoked.is_empty() {
+            self.access_changed();
+        }
         Ok(revoked.len())
     }
 
@@ -494,6 +557,7 @@ impl RealAuth {
     pub(super) fn mark_connected(&self, session_id: &str) {
         if self.connected.open(session_id) {
             sessions::set_last_connected(self.db().connection(), session_id, now_ms());
+            self.access_changed();
         }
     }
 
@@ -501,6 +565,7 @@ impl RealAuth {
     pub(super) fn mark_disconnected(&self, session_id: &str) {
         self.connected.close(session_id);
         sessions::set_last_connected(self.db().connection(), session_id, now_ms());
+        self.access_changed();
     }
 
     /// Whether the session still exists unrevoked and unexpired (`awaitInvalidation`).

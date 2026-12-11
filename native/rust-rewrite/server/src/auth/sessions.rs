@@ -715,6 +715,14 @@ impl Connected {
         *count == 1
     }
 
+    pub(super) fn ids(&self) -> Vec<String> {
+        let map = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.keys().cloned().collect()
+    }
+
     pub(super) fn close(&self, session_id: &str) {
         let mut map = self
             .0
