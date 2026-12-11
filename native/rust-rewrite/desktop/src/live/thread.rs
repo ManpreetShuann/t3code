@@ -55,10 +55,13 @@ pub(crate) struct ThreadModel {
     pub(crate) has_snapshot: bool,
     pub(crate) synchronized: bool,
     pub(crate) has_more_history: bool,
+    pub(crate) history_cursor: Option<String>,
     thread: Value,
     items: BTreeMap<String, Value>,
     messages: BTreeMap<String, Value>,
     runs: BTreeMap<String, Value>,
+    runtime_requests: BTreeMap<String, Value>,
+    checkpoints: BTreeMap<String, Value>,
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -112,6 +115,52 @@ impl ThreadModel {
 
     pub(crate) fn runs(&self) -> impl Iterator<Item = &Value> {
         self.runs.values()
+    }
+
+    pub(crate) fn runtime_requests(&self) -> impl Iterator<Item = &Value> {
+        self.runtime_requests.values()
+    }
+
+    pub(crate) fn checkpoints(&self) -> impl Iterator<Item = &Value> {
+        self.checkpoints.values()
+    }
+
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &Value> {
+        self.messages.values()
+    }
+
+    /// The raw turn items in timeline order, for views that need more than a row's text.
+    pub(crate) fn ordered_items(&self) -> Vec<&Value> {
+        let mut items: Vec<&Value> = self.items.values().collect();
+        items.sort_by(|a, b| {
+            let ordinal = |item: &Value| item.get("ordinal").and_then(Value::as_i64).unwrap_or(0);
+            ordinal(a)
+                .cmp(&ordinal(b))
+                .then_with(|| id_of(a).cmp(&id_of(b)))
+        });
+        items
+    }
+
+    /// Add a page of older turn items fetched from the history route. Items already
+    /// held win, since a live event is newer than a page read earlier.
+    pub(crate) fn prepend_history(
+        &mut self,
+        items: &[Value],
+        cursor: Option<String>,
+        has_more: bool,
+    ) -> bool {
+        let mut changed = false;
+        for item in items {
+            if let Some(id) = id_of(item)
+                && !self.items.contains_key(id)
+            {
+                self.items.insert(id.to_owned(), item.clone());
+                changed = true;
+            }
+        }
+        self.history_cursor = cursor;
+        self.has_more_history = has_more;
+        changed
     }
 
     pub(crate) fn reset(&mut self) {
@@ -199,6 +248,8 @@ impl ThreadModel {
                 self.items.clear();
                 self.messages.clear();
                 self.runs.clear();
+                self.runtime_requests.clear();
+                self.checkpoints.clear();
                 let rows = |key: &str| -> Vec<Value> {
                     projection
                         .get(key)
@@ -224,6 +275,20 @@ impl ThreadModel {
                         self.runs.insert(id.to_owned(), run.clone());
                     }
                 }
+                for request in rows("runtimeRequests") {
+                    if let Some(id) = id_of(&request) {
+                        self.runtime_requests.insert(id.to_owned(), request.clone());
+                    }
+                }
+                for checkpoint in rows("checkpoints") {
+                    if let Some(id) = id_of(&checkpoint) {
+                        self.checkpoints.insert(id.to_owned(), checkpoint.clone());
+                    }
+                }
+                self.history_cursor = item
+                    .get("historyCursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 self.sequence = item
                     .get("snapshotSequence")
                     .and_then(Value::as_u64)
@@ -277,6 +342,20 @@ impl ThreadModel {
             "message.updated" | "message.created" => match id_of(payload) {
                 Some(id) => {
                     self.messages.insert(id.to_owned(), payload.clone());
+                    ThreadUpdate::Changed
+                }
+                None => ThreadUpdate::Unchanged,
+            },
+            "runtime-request.updated" => match id_of(payload) {
+                Some(id) => {
+                    self.runtime_requests.insert(id.to_owned(), payload.clone());
+                    ThreadUpdate::Changed
+                }
+                None => ThreadUpdate::Unchanged,
+            },
+            "checkpoint.captured" => match id_of(payload) {
+                Some(id) => {
+                    self.checkpoints.insert(id.to_owned(), payload.clone());
                     ThreadUpdate::Changed
                 }
                 None => ThreadUpdate::Unchanged,
@@ -601,5 +680,41 @@ mod tests {
         );
         let rows = model.rows();
         assert_eq!((rows[0].kind, rows[0].text.as_str()), (RowKind::User, "hi"));
+    }
+    #[test]
+    fn runtime_requests_checkpoints_and_the_history_cursor_follow_the_stream() {
+        let mut model = ThreadModel::new("t1");
+        model.apply(&json!({"kind": "snapshot", "snapshotSequence": 4,
+            "historyCursor": "c1", "hasMoreHistory": true,
+            "projection": {"thread": {"id": "t1"}, "turnItems": [user("a", 5, "hi")],
+                "runtimeRequests": [{"id": "rq1", "kind": "command", "status": "pending"}],
+                "checkpoints": [{"id": "cp1", "status": "ready"}]}}));
+        assert_eq!(model.history_cursor.as_deref(), Some("c1"));
+        assert_eq!(model.runtime_requests().count(), 1);
+        model.apply(&json!({"kind": "event", "sequence": 5, "event": {
+            "type": "runtime-request.updated",
+            "payload": {"id": "rq1", "kind": "command", "status": "resolved"}}}));
+        model.apply(&json!({"kind": "event", "sequence": 6, "event": {
+            "type": "checkpoint.captured", "payload": {"id": "cp2", "status": "ready"}}}));
+        let statuses: Vec<_> = model
+            .runtime_requests()
+            .filter_map(|request| request["status"].as_str())
+            .collect();
+        assert_eq!(statuses, ["resolved"]);
+        assert_eq!(model.checkpoints().count(), 2);
+    }
+
+    #[test]
+    fn an_older_page_adds_only_items_the_thread_does_not_hold() {
+        let mut model = ThreadModel::new("t1");
+        model.apply(&snapshot(vec![user("b", 5, "newer")]));
+        model.has_more_history = true;
+        let older = [user("a", 1, "older"), user("b", 5, "stale copy")];
+        assert!(model.prepend_history(&older, Some("c0".into()), false));
+        let texts: Vec<_> = model.rows().into_iter().map(|row| row.text).collect();
+        assert_eq!(texts, ["older", "newer"]);
+        assert_eq!(model.history_cursor.as_deref(), Some("c0"));
+        assert!(!model.has_more_history);
+        assert!(!model.prepend_history(&older, None, false));
     }
 }

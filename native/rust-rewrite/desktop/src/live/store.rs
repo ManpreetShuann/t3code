@@ -183,6 +183,26 @@ impl LiveStore {
         self.client.clone()
     }
 
+    /// The saved bearer for this server, for the plain HTTP routes the RPC socket does not carry.
+    pub(crate) fn bearer(&self) -> Option<String> {
+        self.plan.config.load(&self.origin).map(|session| session.bearer)
+    }
+
+    /// Fold an older page into the open thread, if it is still the one the page was read for.
+    pub(crate) fn apply_history(
+        &mut self,
+        thread_id: &str,
+        items: &[Value],
+        cursor: Option<String>,
+        has_more: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = self.thread.as_mut().filter(|thread| thread.thread_id == thread_id) {
+            thread.prepend_history(items, cursor, has_more);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn actions(&self) -> Option<Actions> {
         self.client.clone().map(Actions::new)
     }

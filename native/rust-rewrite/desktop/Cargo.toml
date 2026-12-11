@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 async-channel = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 clap = { version = "4", features = ["derive"] }
 gpui = "=0.2.2"
 t3-native-protocol = { path = "../protocol" }

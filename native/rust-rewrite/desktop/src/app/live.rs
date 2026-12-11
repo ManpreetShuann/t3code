@@ -8,8 +8,8 @@
 //! seen on a screen.
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, KeyDownEvent, IntoElement, Render, ScrollHandle, Subscription, Task,
-    Window, div, prelude::*, px, rgba,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, KeyDownEvent, Render,
+    Subscription, Task, Window, div, prelude::*, px, rgba,
 };
 
 use crate::{
@@ -20,11 +20,11 @@ use crate::{
         server_config::ServerConfig,
         shell::ThreadEntry,
         store::{LiveStore, Status},
-        thread::{RowKind, TranscriptRow},
     },
 };
 
 use super::{
+    chat::transcript::Transcript,
     command_palette::{CommandPalette, Run},
     composer_bar::{ComposerBar, SendClicked},
     key_event,
@@ -62,8 +62,7 @@ pub(crate) struct LiveMain {
     renaming: bool,
     /// Where a first message goes while no thread is open.
     compose_project: Option<String>,
-    scroll: ScrollHandle,
-    shown_rows: usize,
+    transcript: Entity<Transcript>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,6 +82,7 @@ impl LiveMain {
         let pairing =
             cx.new(|cx| Composer::with_placeholder("Paste the pairing link or code", false, cx));
         let rename = cx.new(|cx| Composer::with_placeholder("Thread title", false, cx));
+        let transcript = cx.new(|cx| Transcript::new(store.clone(), cx));
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send(cx)),
@@ -103,8 +103,7 @@ impl LiveMain {
             rename,
             renaming: false,
             compose_project: None,
-            scroll: ScrollHandle::new(),
-            shown_rows: 0,
+            transcript,
             _subscriptions: subscriptions,
         }
     }
@@ -345,91 +344,27 @@ impl LiveMain {
             .into_any_element()
     }
 
-    fn message_row(&self, row: &TranscriptRow, theme: Theme) -> AnyElement {
-        let text = if row.streaming {
-            format!("{}▍", row.text)
-        } else {
-            row.text.clone()
-        };
-        match row.kind {
-            RowKind::User => div()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .max_w(px(560.))
-                        .px_3()
-                        .py_2()
-                        .rounded(px(METRICS.radius_lg))
-                        .bg(rgba(theme.message_surface))
-                        .text_color(rgba(theme.message_foreground))
-                        .text_size(px(METRICS.text_sm))
-                        .child(text),
-                )
-                .into_any_element(),
-            RowKind::Assistant => div()
-                .text_size(px(METRICS.text_sm))
-                .text_color(rgba(theme.foreground))
-                .child(text)
-                .into_any_element(),
-            RowKind::Error => div()
-                .px_3()
-                .py_2()
-                .rounded(px(METRICS.radius_md))
-                .bg(rgba(theme.error_surface))
-                .text_size(px(METRICS.text_sm))
-                .text_color(rgba(theme.error_foreground))
-                .child(if text.is_empty() {
-                    row.detail
-                        .clone()
-                        .unwrap_or_else(|| "Something failed.".to_owned())
-                } else {
-                    text
-                })
-                .into_any_element(),
-            RowKind::Command | RowKind::FileChange => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.muted_foreground))
-                        .child(format!(
-                            "{} ({})",
-                            row.item_type.replace('_', " "),
-                            row.status
-                        )),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(METRICS.radius_md))
-                        .bg(rgba(theme.code_background))
-                        .text_color(rgba(theme.code_foreground))
-                        .text_size(px(METRICS.text_xs))
-                        .child(match &row.detail {
-                            Some(detail) if !detail.is_empty() => format!("{text}\n{detail}"),
-                            _ => text,
-                        }),
-                )
-                .into_any_element(),
-            RowKind::Reasoning | RowKind::Plan | RowKind::Notice | RowKind::Activity => div()
-                .text_size(px(METRICS.text_xs))
-                .text_color(rgba(theme.muted_foreground))
-                .child(if text.is_empty() {
-                    row.item_type.replace('_', " ")
-                } else {
-                    text
-                })
-                .into_any_element(),
-        }
-    }
-
     fn header(&self, entry: &ThreadEntry, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let pinned = entry.is_pinned();
         let title = entry.title.clone();
+        let (connected, reconnecting) = {
+            let store = self.store.read(cx);
+            (matches!(store.status, Status::Connected), matches!(store.status, Status::Reconnecting { .. }))
+        };
+        let dot = if connected {
+            theme.success
+        } else if reconnecting {
+            theme.warning
+        } else {
+            theme.error
+        };
+        let branch = entry
+            .raw
+            .get("branch")
+            .and_then(|branch| branch.as_str())
+            .filter(|branch| !branch.is_empty())
+            .map(str::to_owned);
+        let has_changes = self.transcript.read(cx).has_changes(cx);
         div()
             .flex()
             .flex_shrink_0()
@@ -439,6 +374,7 @@ impl LiveMain {
             .px(px(LAYOUT.header_gutter))
             .border_b_1()
             .border_color(rgba(theme.border))
+            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgba(dot)))
             .child(if self.renaming {
                 div()
                     .flex()
@@ -456,12 +392,33 @@ impl LiveMain {
                     .child(entry.title.clone())
                     .into_any_element()
             })
+            .children(branch.map(|branch| {
+                div()
+                    .px_2()
+                    .rounded(px(METRICS.radius_sm))
+                    .border_1()
+                    .border_color(rgba(theme.border))
+                    .text_size(px(METRICS.text_xs))
+                    .text_color(rgba(theme.muted_foreground))
+                    .child(branch)
+            }))
             .child(
                 div()
                     .text_size(px(METRICS.text_xs))
                     .text_color(rgba(theme.muted_foreground))
                     .child(entry.status.clone()),
             )
+            .children(has_changes.then(|| {
+                self.action_button(
+                    "thread-changes",
+                    "Changes",
+                    theme,
+                    |view, _, cx| {
+                        view.transcript.update(cx, |transcript, cx| transcript.open_thread_diff(cx));
+                    },
+                    cx,
+                )
+            }))
             .child(self.action_button(
                 "thread-rename",
                 "Rename",
@@ -525,30 +482,19 @@ impl LiveMain {
 impl Render for LiveMain {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
-        let (status, origin, notice, selected, entry, rows, working, has_project) = {
+        let (status, origin, notice, selected, entry, has_project) = {
             let store = self.store.read(cx);
             let entry = store
                 .selected
                 .as_deref()
                 .and_then(|id| store.shell.thread(id))
                 .cloned();
-            let rows = store
-                .thread
-                .as_ref()
-                .map(|thread| thread.rows())
-                .unwrap_or_default();
-            let working = store
-                .thread
-                .as_ref()
-                .and_then(|thread| thread.active_run_status().map(str::to_owned));
             (
                 store.status.clone(),
                 store.origin.clone(),
                 store.notice.clone(),
                 store.selected.clone(),
                 entry,
-                rows,
-                working,
                 !store.shell.projects().is_empty(),
             )
         };
@@ -575,54 +521,14 @@ impl Render for LiveMain {
             _ => {}
         }
         let banner = self.banner(&status, theme);
-        if rows.len() != self.shown_rows {
-            self.shown_rows = rows.len();
-            self.scroll.scroll_to_bottom();
-        }
         let header = match (&selected, &entry) {
             (Some(_), Some(entry)) => Some(self.header(entry, theme, cx)),
             _ => None,
         };
-        let empty_message = if selected.is_some() {
-            "Send a message to start the conversation."
-        } else if has_project {
-            "Select a thread in the sidebar, or write the first message of a new one."
-        } else {
-            "This server has no projects yet."
-        };
         root.child(self.palette.clone())
             .children(banner)
             .children(header)
-            .child(
-                div()
-                    .id("live-transcript")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px_4()
-                    .py_4()
-                    .gap_3()
-                    .when(rows.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .text_size(px(METRICS.text_sm))
-                                .text_color(rgba(theme.muted_foreground))
-                                .child(empty_message),
-                        )
-                    })
-                    .children(rows.iter().map(|row| self.message_row(row, theme)))
-                    .when_some(working, |list, run| {
-                        list.child(
-                            div()
-                                .text_size(px(METRICS.text_xs))
-                                .text_color(rgba(theme.muted_foreground))
-                                .child(format!("Run {run}…")),
-                        )
-                    }),
-            )
+            .child(self.transcript.clone())
             .children(notice.map(|notice| {
                 div()
                     .px_4()
