@@ -24,3 +24,5 @@ pub(crate) mod thumbs;
 pub(crate) mod vt;
 pub(crate) mod term_keys;
 pub(crate) mod terminal_session;
+pub(crate) mod terminal;
+pub(crate) mod files;
