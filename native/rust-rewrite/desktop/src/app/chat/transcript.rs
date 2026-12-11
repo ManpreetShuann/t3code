@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder, px, relative, rgba,
 };
@@ -31,6 +31,7 @@ use super::{
     history,
     markdown::{self, Block},
     markdown_view::{self, Look},
+    revert::{self, Target},
     requests::{self, Draft, PendingApproval, PendingUserInput},
     style::{self, USER_BUBBLE_JOINED_RADIUS, USER_BUBBLE_PADDING, USER_BUBBLE_RADIUS, with_alpha},
     time, timeline::{self, Plan, PlanCard, Row, Tone, WorkGroup},
@@ -42,6 +43,7 @@ pub(crate) struct Transcript {
     store: Entity<LiveStore>,
     diff: Entity<DiffPanel>,
     answer: Entity<Composer>,
+    question_focus: FocusHandle,
     scroll: ScrollHandle,
     expanded: HashSet<String>,
     parsed: HashMap<String, (u64, Rc<Vec<Block>>)>,
@@ -74,6 +76,7 @@ impl Transcript {
             store,
             diff,
             answer,
+            question_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
             parsed: HashMap::new(),
@@ -200,6 +203,35 @@ impl Transcript {
         self.advance(input, cx);
     }
 
+    /// Picks the option at `position`, as a click or a digit key does. A single
+    /// choice moves on after 200ms, as the original's panel does.
+    fn pick(&mut self, input: &PendingUserInput, position: usize, cx: &mut Context<Self>) {
+        let index = self.question.get(&input.request_id).copied().unwrap_or(0);
+        let Some(question) = input.questions.get(index) else {
+            return;
+        };
+        let Some(option) = question.options.get(position) else {
+            return;
+        };
+        let key = format!("{}/{}", input.request_id, question.id);
+        let next = requests::toggle_option(question, self.drafts.get(&key), option.answer());
+        self.drafts.insert(key, next);
+        cx.notify();
+        if question.multi_select {
+            return;
+        }
+        let input = input.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.pending(cx).user_inputs.iter().any(|pending| pending.request_id == input.request_id) {
+                    view.advance(&input, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn advance(&mut self, input: &PendingUserInput, cx: &mut Context<Self>) {
         let index = self.question.get(&input.request_id).copied().unwrap_or(0);
         if index + 1 < input.questions.len() {
@@ -291,7 +323,7 @@ impl Transcript {
         div().flex().when(align_end, |row| row.justify_end()).child(row).into_any_element()
     }
 
-    fn user_row(&mut self, message: &timeline::UserMessage, joined: bool, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn user_row(&mut self, message: &timeline::UserMessage, joined: bool, revert: Option<&Target>, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look.theme;
         let id = message.id.clone();
         let collapsible = timeline::collapses(&message.text);
@@ -341,7 +373,42 @@ impl Transcript {
                     }),
             )
             .child(self.meta(&id, message.created_at.clone().unwrap_or_default(), message.text.clone(), true, theme, window, cx))
+            .children(revert.map(|target| self.revert_controls(&id, target, theme, cx)))
             .into_any_element()
+    }
+
+    /// Rewinds the thread to before a message: `checkpoint.rollback`, with the
+    /// files restored or the conversation alone.
+    fn revert_controls(&mut self, id: &str, target: &Target, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("revert-{id}");
+        let open = self.expanded.contains(&key);
+        let toggle_key = key.clone();
+        let busy = self.responding.contains(&key);
+        let thread_id = self.store.read(cx).selected.clone().unwrap_or_default();
+        let choice = |this: &Self, label: &'static str, restore: bool, cx: &mut Context<Self>| -> AnyElement {
+            let command = requests::checkpoint_rollback(&thread_id, &target.scope_id, &target.checkpoint_id, Some(restore));
+            let request_key = key.clone();
+            let _ = this;
+            widgets::ghost(SharedString::from(format!("{key}-{restore}")), label, theme)
+                .when(busy, |button| button.opacity(0.5))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if !view.responding.contains(&request_key) {
+                        view.expanded.remove(&request_key);
+                        view.dispatch(request_key.clone(), command.clone(), cx);
+                    }
+                }))
+                .into_any_element()
+        };
+        let mut row = div().flex().items_center().justify_end().gap(px(6.)).text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground));
+        row = if open {
+            row.child("Rewind to before this message?")
+                .child(choice(self, "Restore files", true, cx))
+                .child(choice(self, "Conversation only", false, cx))
+                .child(widgets::ghost(SharedString::from(format!("{key}-cancel")), "Cancel", theme).on_click(cx.listener(move |view, _, _, cx| view.toggle(&toggle_key, cx))))
+        } else {
+            row.child(widgets::ghost(SharedString::from(format!("{key}-open")), "Revert", theme).on_click(cx.listener(move |view, _, _, cx| view.toggle(&toggle_key, cx))))
+        };
+        row.into_any_element()
     }
 
     fn assistant_row(&mut self, message: &timeline::AssistantMessage, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -466,8 +533,13 @@ impl Transcript {
         column.into_any_element()
     }
 
-    fn plan_row(&mut self, card: &PlanCard, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn plan_row(&mut self, card: &PlanCard, implementable: bool, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look.theme;
+        let implement_markdown = match &card.plan {
+            Plan::Proposed { markdown } => markdown.clone(),
+            Plan::Todo { .. } => String::new(),
+        };
+        let implementable = implementable && card.plan_id.is_some() && matches!(card.plan, Plan::Proposed { .. });
         let (title, copy, body): (String, String, AnyElement) = match &card.plan {
             Plan::Proposed { markdown } => {
                 let title = timeline::plan_title(markdown).unwrap_or_else(|| "Proposed plan".into());
@@ -548,7 +620,30 @@ impl Transcript {
                             )
                             .child(div().truncate().text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM).child(title)),
                     )
-                    .child(widgets::copy_button(format!("plan-copy-{}", card.id), copy, theme, window, cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(implementable, |row| {
+                                let plan_id = card.plan_id.clone().unwrap_or_default();
+                                let markdown = implement_markdown.clone();
+                                let request_key = format!("implement-{}", card.id);
+                                let thread_id = self.store.read(cx).selected.clone().unwrap_or_default();
+                                row.child(
+                                    widgets::ghost(SharedString::from(request_key.clone()), "Implement plan", theme)
+                                        .bg(rgba(theme.primary))
+                                        .text_color(rgba(theme.primary_foreground))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if !view.responding.contains(&request_key) {
+                                                let command = requests::plan_implementation(&thread_id, &plan_id, &markdown);
+                                                view.dispatch(request_key.clone(), command, cx);
+                                            }
+                                        })),
+                                )
+                            })
+                            .child(widgets::copy_button(format!("plan-copy-{}", card.id), copy, theme, window, cx)),
+                    ),
             )
             .child(body)
             .into_any_element()
@@ -691,9 +786,7 @@ impl Transcript {
         let mut options = div().flex().flex_col().gap(px(4.));
         for (position, option) in question.options.iter().enumerate() {
             let selected = requests::is_selected(&question, draft.as_ref(), option.answer());
-            let value = option.answer().to_owned();
-            let question_for_click = question.clone();
-            let draft_key = key.clone();
+            let input_for_pick = input.clone();
             let marker = match (question.multi_select, selected) {
                 (true, true) => "\u{2611}",
                 (true, false) => "\u{2610}",
@@ -713,10 +806,9 @@ impl Transcript {
                     .border_1()
                     .border_color(rgba(if selected { theme.primary } else { theme.border }))
                     .hover(move |style| style.bg(rgba(theme.accent)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let next = requests::toggle_option(&question_for_click, view.drafts.get(&draft_key), &value);
-                        view.drafts.insert(draft_key.clone(), next);
-                        cx.notify();
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.question_focus);
+                        view.pick(&input_for_pick, position, cx);
                     }))
                     .child(div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground)).child(format!("{marker} {}", position + 1)))
                     .child(
@@ -734,7 +826,19 @@ impl Transcript {
         let input_for_dismiss = input.request_id.clone();
         let request_back = input.request_id.clone();
         let thread_id = self.store.read(cx).selected.clone().unwrap_or_default();
+        let input_for_keys = input.clone();
+        let option_count = question.options.len();
         div()
+            .id("pending-question")
+            .track_focus(&self.question_focus)
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                if view.answer.read(cx).is_focused(window) || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                if let Some(position) = requests::digit_option(&event.keystroke.key, option_count) {
+                    view.pick(&input_for_keys, position, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -866,7 +970,7 @@ impl Render for Transcript {
         let theme = theme::current(cx);
         let fonts = style::fonts(cx);
         let look = Look::new(theme, fonts.clone(), with_alpha(theme.foreground, style::PROSE_FOREGROUND_ALPHA));
-        let (rows, working_since, has_more, selected, has_project) = {
+        let (rows, working_since, has_more, selected, has_project, reverts) = {
             let store = self.store.read(cx);
             let selected = store.selected.clone();
             let has_project = !store.shell.projects().is_empty();
@@ -876,15 +980,18 @@ impl Render for Transcript {
                     let items = thread.ordered_items();
                     let runs: Vec<&Value> = thread.runs().collect();
                     let active = thread.thread().get("activeRunId").and_then(Value::as_str);
+                    let checkpoints: Vec<&Value> = thread.checkpoints().collect();
+                    let reverts = if running { HashMap::new() } else { revert::targets(&items, &checkpoints, None) };
                     (
                         timeline::build(&items, running),
                         running.then(|| timeline::working_since(&runs, active)).flatten(),
                         thread.has_more_history,
                         selected,
                         has_project,
+                        reverts,
                     )
                 }
-                None => (Vec::new(), None, false, selected, has_project),
+                None => (Vec::new(), None, false, selected, has_project, HashMap::new()),
             }
         };
         let working = working_since.is_some() || self.store.read(cx).thread.as_ref().is_some_and(|thread| thread.active_run_status().is_some());
@@ -943,13 +1050,17 @@ impl Render for Transcript {
                     }),
             );
         }
+        let latest_plan = rows.iter().rev().find_map(|row| match row {
+            Row::Plan(card) if matches!(card.plan, Plan::Proposed { .. }) => Some(card.id.clone()),
+            _ => None,
+        });
         for index in 0..rows.len() {
             let joined = timeline::joins_previous_user(&rows, index);
             let element = match &rows[index] {
-                Row::User(message) => self.user_row(message, joined, &look, window, cx),
+                Row::User(message) => self.user_row(message, joined, reverts.get(&message.id), &look, window, cx),
                 Row::Assistant(message) => self.assistant_row(message, &look, window, cx),
                 Row::Work(group) => self.work_row(group, &look, window, cx),
-                Row::Plan(card) => self.plan_row(card, &look, window, cx),
+                Row::Plan(card) => self.plan_row(card, !working && latest_plan.as_deref() == Some(card.id.as_str()), &look, window, cx),
                 Row::Checkpoint(card) => self.checkpoint_row(card, theme, &fonts, cx),
                 Row::Notice { text, tone, .. } => div()
                     .text_size(px(METRICS.text_xs))
