@@ -298,6 +298,41 @@ fn config_enabled_flag(config: Option<&Value>) -> Option<bool> {
     config?.as_object()?.get("enabled")?.as_bool()
 }
 
+/// `resolveProjectProviderInstanceEnabled` (`packages/contracts/src/settings.ts`):
+/// a project's own override wins over the instance's setting, and an instance
+/// with no saved config is on only for the two defaults that ship enabled.
+pub fn project_instance_enabled(
+    settings: &Map<String, Value>,
+    project_id: &str,
+    instance_id: &str,
+) -> bool {
+    let config = settings
+        .get("providerInstances")
+        .and_then(Value::as_object)
+        .and_then(|instances| instances.get(instance_id));
+    if config
+        .and_then(|config| config.get("driver"))
+        .and_then(Value::as_str)
+        == Some("grok")
+    {
+        return false;
+    }
+    let project_override = settings
+        .get("projectSettingsOverrides")
+        .and_then(|overrides| overrides.get(project_id))
+        .and_then(|project| project.get("providerInstances"))
+        .and_then(|instances| instances.get(instance_id))
+        .and_then(|instance| instance.get("enabled"))
+        .and_then(Value::as_bool);
+    if let Some(enabled) = project_override {
+        return enabled;
+    }
+    match config {
+        Some(config) => resolve_instance_enabled(config),
+        None => matches!(instance_id, "codex" | "claudeAgent"),
+    }
+}
+
 /// `resolveProviderInstanceEnabled`.
 fn resolve_instance_enabled(entry: &Value) -> bool {
     let driver = entry

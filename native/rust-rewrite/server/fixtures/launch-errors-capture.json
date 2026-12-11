@@ -1,0 +1,65 @@
+[
+  {
+    "label": "the project is gone",
+    "wire": {
+      "_tag": "OrchestrationV2ThreadLaunchError",
+      "commandId": "command:launch",
+      "projectId": "project:launch",
+      "message": "Failed to launch thread",
+      "cause": {
+        "name": "ThreadLaunchError",
+        "message": "Thread launch command:launch failed during resolve-project.",
+        "cause": "Project not found."
+      }
+    }
+  },
+  {
+    "label": "the requested thread id belongs to another thread",
+    "wire": {
+      "_tag": "OrchestrationV2ThreadLaunchError",
+      "commandId": "command:launch",
+      "projectId": "project:launch",
+      "message": "Failed to launch thread",
+      "cause": {
+        "name": "ThreadLaunchError",
+        "message": "Thread launch command:launch failed during create-thread.",
+        "cause": {
+          "name": "OrchestratorThreadAlreadyExistsError",
+          "message": "Thread thread:launch already exists. Use a new thread id."
+        }
+      },
+      "threadIdTaken": true
+    }
+  },
+  {
+    "label": "the provider instance is disabled for the project",
+    "wire": {
+      "_tag": "OrchestrationV2ThreadLaunchError",
+      "commandId": "command:launch",
+      "projectId": "project:launch",
+      "message": "Provider instance \"codex\" is disabled for project project:launch.",
+      "cause": {
+        "name": "ThreadManagementProviderInstanceDisabledError",
+        "message": "Provider instance \"codex\" is disabled for project project:launch."
+      }
+    }
+  },
+  {
+    "label": "the message is refused by the orchestrator",
+    "wire": {
+      "_tag": "OrchestrationV2ThreadLaunchError",
+      "commandId": "command:launch",
+      "projectId": "project:launch",
+      "message": "Failed to launch thread",
+      "cause": {
+        "name": "ThreadLaunchError",
+        "message": "Thread launch command:launch failed during dispatch-message.",
+        "cause": {
+          "name": "OrchestratorDispatchError",
+          "message": "Failed to dispatch orchestration command message.dispatch (command:launch).",
+          "cause": "Project not found."
+        }
+      }
+    }
+  }
+]

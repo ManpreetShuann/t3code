@@ -1207,8 +1207,8 @@ fn the_routing_table_covers_the_command_catalog_exactly() {
 #[tokio::test]
 async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
     assert!(orch_engine::owns(orch_engine::DISPATCH_COMMAND));
+    assert!(orch_engine::owns("orchestration.launchThread"));
     for tag in [
-        "orchestration.launchThread",
         "orchestration.forceStopThread",
         "orchestration.stopWorkflow",
         "orchestration.subscribeCommandOutput",
@@ -1228,11 +1228,14 @@ async fn dispatch_command_is_owned_and_unported_commands_are_refused() {
     }
     .context(&["orchestration:operate", "orchestration:read"]);
     let payload = json!({"type": "thread.archive", "commandId": "c", "threadId": THREAD});
-    assert!(
-        orch_engine::dispatch(&context, "orchestration.launchThread", &payload)
-            .await
-            .is_none()
-    );
+    // A launch payload that does not decode is refused as the lane refuses any
+    // payload its schema does not accept.
+    let Some(Dispatch::Failure(refused)) =
+        orch_engine::dispatch(&context, "orchestration.launchThread", &payload).await
+    else {
+        panic!("launchThread must answer");
+    };
+    assert_eq!(refused["_tag"], "RpcInvalidPayload");
     let Some(Dispatch::Failure(error)) =
         orch_engine::dispatch(&context, orch_engine::DISPATCH_COMMAND, &payload).await
     else {
