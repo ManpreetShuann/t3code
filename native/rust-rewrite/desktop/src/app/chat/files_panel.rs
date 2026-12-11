@@ -26,7 +26,7 @@ use crate::{
 use super::{
     files::{self, Crumb, Entry, Line, Preview, Tree},
     markdown_view,
-    style::{self, CODE_SIZE, ChatFonts, with_alpha},
+    style::{self, ChatFonts, with_alpha},
     syntax::SyntaxPalette,
     widgets,
 };
@@ -364,7 +364,8 @@ impl FilesPanel {
             Some(Opened::Ready { preview, lines }) => {
                 let lines = lines.clone();
                 let count = lines.len();
-                let width = files::gutter_width(count) as f32 * CODE_SIZE * 0.6 + 12.;
+                let width = files::gutter_width(count) as f32 * fonts.code_size * 0.6 + 12.;
+                let code_size = fonts.code_size;
                 let palette = SyntaxPalette::for_dark(dark);
                 let mono = fonts.mono.clone();
                 let list = uniform_list("file-lines", count, move |range, _, _: &mut App| {
@@ -385,7 +386,7 @@ impl FilesPanel {
                                 .flex()
                                 .h(px(LINE_HEIGHT))
                                 .font_family(mono.clone())
-                                .text_size(px(CODE_SIZE))
+                                .text_size(px(code_size))
                                 .child(div().w(px(width)).flex_shrink_0().pr(px(8.)).flex().justify_end().text_color(rgba(theme.muted_foreground)).child((index + 1).to_string()))
                                 .child(div().whitespace_nowrap().text_color(rgba(palette.foreground)).child(if line.text.is_empty() {
                                     div().into_any_element()

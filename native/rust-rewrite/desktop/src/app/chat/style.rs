@@ -161,6 +161,8 @@ pub(crate) fn diff_colors(theme: &Theme, dark: bool) -> DiffColors {
 pub(crate) struct ChatFonts {
     pub(crate) sans: Option<SharedString>,
     pub(crate) mono: SharedString,
+    /// `--font-size-code` at the saved Code font size.
+    pub(crate) code_size: f32,
 }
 
 struct FontsGlobal(ChatFonts);
@@ -168,12 +170,17 @@ struct FontsGlobal(ChatFonts);
 impl Global for FontsGlobal {}
 
 pub(crate) fn fonts(cx: &mut App) -> ChatFonts {
+    let code_size = crate::app::logic::appearance_interface::Row::FontSizeCode
+        .value(crate::app::client_settings::current(cx).values())
+        .as_f64()
+        .map_or(CODE_SIZE, |size| size as f32);
     if let Some(found) = cx.try_global::<FontsGlobal>() {
-        return found.0.clone();
+        return ChatFonts { code_size, ..found.0.clone() };
     }
     let fonts = ChatFonts {
         sans: theme::family(cx, SANS_STACK),
         mono: theme::family(cx, MONO_STACK).unwrap_or_else(|| "monospace".into()),
+        code_size,
     };
     cx.set_global(FontsGlobal(fonts.clone()));
     fonts

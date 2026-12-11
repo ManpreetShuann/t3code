@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     diff::{self, Change, FileDiff, Line, LineKind},
-    style::{self, CODE_SIZE, ChatFonts, with_alpha},
+    style::{self, ChatFonts, with_alpha},
     syntax::{self, SyntaxPalette},
     widgets,
 };
@@ -414,7 +414,7 @@ fn code(line: &Line, extension: &str, theme: Theme, dark: bool, fonts: &ChatFont
         .flex_1()
         .min_w_0()
         .font_family(fonts.mono.clone())
-        .text_size(px(CODE_SIZE))
+        .text_size(px(fonts.code_size))
         .line_height(px(20.))
         .text_color(rgba(if line.kind == LineKind::Note { theme.muted_foreground } else { palette.foreground }));
     if !wrap {
@@ -459,7 +459,7 @@ fn stacked(line: &Line, extension: &str, theme: Theme, dark: bool, fonts: &ChatF
         .items_start()
         .child(number(line.old_number, theme, fonts))
         .child(number(line.new_number, theme, fonts))
-        .child(div().w(px(14.)).flex_shrink_0().font_family(fonts.mono.clone()).text_size(px(CODE_SIZE)).line_height(px(20.)).text_color(rgba(theme.muted_foreground)).child(sign(line.kind)))
+        .child(div().w(px(14.)).flex_shrink_0().font_family(fonts.mono.clone()).text_size(px(fonts.code_size)).line_height(px(20.)).text_color(rgba(theme.muted_foreground)).child(sign(line.kind)))
         .child(code(line, extension, theme, dark, fonts, wrap));
     match line_background(line.kind, &theme, dark) {
         Some(background) => row.bg(rgba(background)),
