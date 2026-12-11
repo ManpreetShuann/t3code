@@ -16,4 +16,5 @@ pub(crate) mod scheduled_tasks;
 pub(crate) mod server_settings;
 pub(crate) mod storage_cleanup;
 pub(crate) mod tools;
+pub(crate) mod voice_input;
 pub(crate) mod work_lists;
