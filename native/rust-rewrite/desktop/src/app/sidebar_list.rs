@@ -68,6 +68,7 @@ pub(crate) struct SidebarList {
     menu: Option<OpenMenu>,
     custom: Entity<Composer>,
     problem: Option<String>,
+    presets: Vec<snooze::PresetSetting>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,8 +88,27 @@ impl SidebarList {
             menu: None,
             custom,
             problem: None,
+            presets: snooze::DEFAULT_PRESETS.to_vec(),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn load_presets(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.store.read(cx).client() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if let Ok(settings) = client.request("server.getSettings", serde_json::json!({})).recv().await {
+                let presets = snooze::presets_from_settings(&settings);
+                let _ = this.update(cx, |list, cx| {
+                    if list.presets != presets {
+                        list.presets = presets;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn snooze_until(&mut self, thread_id: String, until_ms: i64, cx: &mut Context<Self>) {
@@ -135,9 +155,8 @@ impl SidebarList {
             MenuAction::Unarchive => thread(ThreadAction::Unarchive, self, cx),
             MenuAction::Snooze(preset) => {
                 let clock = snooze::system_clock();
-                let shown = snooze::resolve_presets(&snooze::DEFAULT_PRESETS, clock);
-                if let Some(picked) =
-                    snooze::pick_preset(&shown, &preset.id, &snooze::DEFAULT_PRESETS, clock)
+                let shown = snooze::resolve_presets(&self.presets, clock);
+                if let Some(picked) = snooze::pick_preset(&shown, &preset.id, &self.presets, clock)
                 {
                     self.snooze_until(id, picked.snoozed_until, cx);
                 } else {
@@ -212,7 +231,7 @@ impl SidebarList {
 
     fn menu_view(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let presets = snooze::resolve_presets(&snooze::DEFAULT_PRESETS, snooze::system_clock());
+        let presets = snooze::resolve_presets(&self.presets, snooze::system_clock());
         let items = sidebar::thread_menu(&menu.row, &presets);
         let custom = menu.custom;
         Some(
@@ -346,6 +365,7 @@ impl SidebarList {
                 MouseButton::Right,
                 cx.listener(move |list, _, _, cx| {
                     list.problem = None;
+                    list.load_presets(cx);
                     list.menu = Some(OpenMenu {
                         row: menu_row.clone(),
                         confirm_delete: false,

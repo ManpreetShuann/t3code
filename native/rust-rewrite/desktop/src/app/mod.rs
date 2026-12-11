@@ -10,6 +10,7 @@
 //! screen never waits on a sign-in to draw. A server that refuses leaves the
 //! screens with no client, and each shows its own unreachable state.
 
+mod app_menu;
 mod branch_picker;
 pub(crate) mod client_settings;
 mod chat;
@@ -17,6 +18,7 @@ mod command_palette;
 mod composer_bar;
 mod connections_panel;
 mod icons;
+mod window_memory;
 mod icons_data;
 mod key_event;
 mod keybinding_editor;
@@ -36,7 +38,7 @@ mod widgets;
 
 use std::net::SocketAddr;
 
-use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{AppContext, Application, WindowOptions};
 
 pub(crate) use registry::{AppState, Screen};
 
@@ -171,10 +173,12 @@ pub(crate) fn run(
             cx,
             theme::Theme::of(appearance, gpui::WindowAppearance::Dark),
         );
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        app_menu::install(cx);
+        let memory = window_memory::Memory::open(cx);
         let opened = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(memory.initial_bounds(cx)),
+                window_min_size: Some(window_memory::min_size()),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("T3 Code".into()),
                     ..Default::default()
@@ -188,7 +192,9 @@ pub(crate) fn run(
                 if let Some(plan) = live.clone() {
                     state.live = Some(cx.new(|cx| LiveStore::start(plan, window_slot.clone(), cx)));
                 }
-                cx.new(|cx| shell::Shell::open(&state, &screen, window, cx))
+                let shell = cx.new(|cx| shell::Shell::open(&state, &screen, window, cx));
+                memory.follow(&shell, window, cx);
+                shell
             },
         );
         match opened {

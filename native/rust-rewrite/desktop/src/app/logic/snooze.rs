@@ -121,6 +121,47 @@ pub(crate) fn system_clock() -> Clock {
     Clock { now_ms, offset_minutes }
 }
 
+const MAX_PRESET_MINUTES: i64 = 30 * 24 * 60;
+const MAX_PRESETS: usize = 8;
+
+fn parse_setting(entry: &serde_json::Value) -> Option<PresetSetting> {
+    match entry.get("kind")?.as_str()? {
+        "after" => {
+            let minutes = entry.get("minutes")?.as_i64()?;
+            (1..=MAX_PRESET_MINUTES)
+                .contains(&minutes)
+                .then_some(PresetSetting::After { minutes })
+        }
+        "at" => {
+            let day = match entry.get("day")?.as_str()? {
+                "today" => Day::Today,
+                "tomorrow" => Day::Tomorrow,
+                name => Day::Weekday(
+                    WEEKDAYS.iter().position(|day| day.eq_ignore_ascii_case(name))? as u8,
+                ),
+            };
+            let (hour, minute) = parse_time(entry.get("time")?.as_str()?)?;
+            if hour > 23 || minute > 59 {
+                return None;
+            }
+            Some(PresetSetting::At { day, hour: hour as u8, minute: minute as u8 })
+        }
+        _ => None,
+    }
+}
+
+/// The `snoozePresets` setting: an invalid or oversized list falls back to the defaults.
+pub(crate) fn presets_from_settings(settings: &serde_json::Value) -> Vec<PresetSetting> {
+    let Some(entries) = settings.get("snoozePresets").and_then(serde_json::Value::as_array) else {
+        return DEFAULT_PRESETS.to_vec();
+    };
+    let parsed: Option<Vec<PresetSetting>> = entries.iter().map(parse_setting).collect();
+    match parsed {
+        Some(parsed) if parsed.len() <= MAX_PRESETS => parsed,
+        _ => DEFAULT_PRESETS.to_vec(),
+    }
+}
+
 pub(crate) fn preset_id(setting: PresetSetting) -> String {
     match setting {
         PresetSetting::After { minutes } => format!("after:{minutes}"),
@@ -533,6 +574,34 @@ mod tests {
         assert!(!effective_snoozed(Some("2026-03-11T11:00:00.000Z"), true, now));
         assert!(!effective_snoozed(Some("2026-03-11T09:00:00.000Z"), false, now));
         assert!(!effective_snoozed(None, false, now));
+    }
+
+    #[test]
+    fn the_snooze_presets_setting_decodes_like_the_contract() {
+        use serde_json::json;
+        assert_eq!(presets_from_settings(&json!({})), DEFAULT_PRESETS.to_vec());
+        let custom = presets_from_settings(&json!({"snoozePresets": [
+            {"kind": "after", "minutes": 15},
+            {"kind": "at", "day": "friday", "time": "17:30"},
+            {"kind": "at", "day": "today", "time": "08:05"},
+        ]}));
+        assert_eq!(
+            custom,
+            vec![
+                PresetSetting::After { minutes: 15 },
+                PresetSetting::At { day: Day::Weekday(5), hour: 17, minute: 30 },
+                PresetSetting::At { day: Day::Today, hour: 8, minute: 5 },
+            ]
+        );
+        assert!(presets_from_settings(&json!({"snoozePresets": []})).is_empty());
+        for bad in [
+            json!([{"kind": "after", "minutes": 0}]),
+            json!([{"kind": "at", "day": "someday", "time": "09:00"}]),
+            json!([{"kind": "at", "day": "today", "time": "24:00"}]),
+            json!(vec![json!({"kind": "after", "minutes": 5}); 9]),
+        ] {
+            assert_eq!(presets_from_settings(&json!({"snoozePresets": bad})), DEFAULT_PRESETS.to_vec());
+        }
     }
 
     #[test]
