@@ -21,3 +21,6 @@ pub(crate) mod empty;
 pub(crate) mod announce;
 pub(crate) mod toasts;
 pub(crate) mod thumbs;
+pub(crate) mod vt;
+pub(crate) mod term_keys;
+pub(crate) mod terminal_session;
