@@ -31,6 +31,9 @@ use super::{
     history,
     markdown::{self, Block},
     markdown_view::{self, Look},
+    announce::{self, Memory},
+    empty,
+    toasts::{self, Stack, Tone as ToastTone},
     revert::{self, Target},
     requests::{self, Draft, PendingApproval, PendingUserInput},
     style::{self, USER_BUBBLE_JOINED_RADIUS, USER_BUBBLE_PADDING, USER_BUBBLE_RADIUS, with_alpha},
@@ -44,6 +47,8 @@ pub(crate) struct Transcript {
     diff: Entity<DiffPanel>,
     answer: Entity<Composer>,
     question_focus: FocusHandle,
+    announced: Memory,
+    toasts: Stack,
     scroll: ScrollHandle,
     expanded: HashSet<String>,
     parsed: HashMap<String, (u64, Rc<Vec<Block>>)>,
@@ -68,7 +73,10 @@ impl Transcript {
         let diff = cx.new(|_| DiffPanel::new(store.clone()));
         let answer = cx.new(|cx| Composer::with_placeholder("Type your own answer", false, cx));
         let subscriptions = vec![
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |view, _, cx| {
+                view.announce_changes(cx);
+                cx.notify();
+            }),
             cx.observe(&diff, |_, _, cx| cx.notify()),
             cx.subscribe(&answer, |view, _, _: &SendRequested, cx| view.submit_custom(cx)),
         ];
@@ -77,6 +85,8 @@ impl Transcript {
             diff,
             answer,
             question_focus: cx.focus_handle(),
+            announced: Memory::new(),
+            toasts: Stack::default(),
             scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
             parsed: HashMap::new(),
@@ -89,6 +99,102 @@ impl Transcript {
             ticker: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Other threads' status changes become toasts; opening a thread clears its own.
+    fn announce_changes(&mut self, cx: &mut Context<Self>) {
+        let (snapshots, open) = {
+            let store = self.store.read(cx);
+            let now = time::now_ms();
+            let snapshots: Vec<_> = store.shell.threads().iter().filter_map(|thread| announce::snapshot(&thread.raw, now)).collect();
+            (snapshots, store.selected.clone())
+        };
+        let (memory, found) = announce::next(&self.announced, &snapshots, open.as_deref());
+        self.announced = memory;
+        if let Some(open) = &open {
+            self.toasts.dismiss_thread(open);
+        }
+        for announcement in found {
+            if let Some(id) = self.toasts.push(&announcement) {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(toasts::DISMISS_AFTER_MS)).await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.toasts.dismiss(id);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn toast_stack(&mut self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let items: Vec<AnyElement> = self
+            .toasts
+            .items()
+            .iter()
+            .map(|toast| {
+                let id = toast.id;
+                let thread_key = toast.thread_key.clone();
+                let color = match toast.tone {
+                    ToastTone::Success => theme.success,
+                    ToastTone::Warning => theme.warning,
+                    ToastTone::Error => theme.error,
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(METRICS.radius_lg))
+                    .border_1()
+                    .border_color(rgba(theme.border))
+                    .bg(rgba(theme.popover))
+                    .text_color(rgba(theme.popover_foreground))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgba(color)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(div().text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM).child(toast.title))
+                                    .child(
+                                        div()
+                                            .text_size(px(METRICS.text_xs))
+                                            .text_color(rgba(theme.muted_foreground))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(toast.description.clone()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(4.))
+                            .child(widgets::ghost(SharedString::from(format!("toast-dismiss-{id}")), "Dismiss", theme).on_click(cx.listener(move |view, _, _, cx| {
+                                view.toasts.dismiss(id);
+                                cx.notify();
+                            })))
+                            .child(widgets::ghost(SharedString::from(format!("toast-open-{id}")), "Open thread", theme).on_click(cx.listener(move |view, _, _, cx| {
+                                view.toasts.dismiss(id);
+                                let key = thread_key.clone();
+                                view.store.update(cx, |store, cx| store.select_thread(key, cx));
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div().absolute().bottom(px(16.)).right(px(16.)).w(px(360.)).flex().flex_col().gap(px(8.)).children(items).into_any_element()
     }
 
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -1036,18 +1142,13 @@ impl Render for Transcript {
                     .on_click(cx.listener(|view, _, _, cx| view.load_older(cx))),
             ));
         }
-        if rows.is_empty() {
+        let hero = empty::hero(selected.is_some(), has_project);
+        if rows.is_empty() && hero.is_none() {
             lane = lane.child(
                 div()
                     .text_size(px(METRICS.text_sm))
                     .text_color(rgba(theme.muted_foreground))
-                    .child(if selected.is_some() {
-                        "Send a message to start the conversation."
-                    } else if has_project {
-                        "Select a thread in the sidebar, or write the first message of a new one."
-                    } else {
-                        "This server has no projects yet."
-                    }),
+                    .child("Send a message to start the conversation."),
             );
         }
         let latest_plan = rows.iter().rev().find_map(|row| match row {
@@ -1122,7 +1223,9 @@ impl Render for Transcript {
         }
         let notice = self.notice.clone();
         let diff_open = self.diff.read(cx).is_open();
+        let toast_stack = (!self.toasts.items().is_empty()).then(|| self.toast_stack(theme, cx));
         div()
+            .relative()
             .flex()
             .flex_1()
             .min_h_0()
@@ -1134,15 +1237,17 @@ impl Render for Transcript {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(
-                        div()
+                    .child(match hero {
+                        Some(hero) => crate::app::widgets::empty_hero(theme, hero.title, hero.description, Vec::new()).into_any_element(),
+                        None => div()
                             .id("live-transcript")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .child(lane),
-                    )
+                            .child(lane)
+                            .into_any_element(),
+                    })
                     .when(!cards.is_empty() || notice.is_some(), |column| {
                         column.child(
                             div()
@@ -1160,5 +1265,6 @@ impl Render for Transcript {
                     }),
             )
             .when(diff_open, |row| row.child(self.diff.clone()))
+            .children(toast_stack)
     }
 }
