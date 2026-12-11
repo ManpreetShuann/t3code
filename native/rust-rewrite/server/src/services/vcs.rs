@@ -282,7 +282,7 @@ fn worktrees_dir(ctx: &ServiceContext) -> PathBuf {
 /// The original accepts any folder the client names for `vcs.*`, and the workspace root or a
 /// known workspace for `review.*`. This port bounds every method the same way: the workspace
 /// root, or a managed worktree under `<state_dir>/worktrees`.
-fn bounded(ctx: &ServiceContext, raw: &str) -> Option<PathBuf> {
+pub(super) fn bounded(ctx: &ServiceContext, raw: &str) -> Option<PathBuf> {
     let candidate = resolve(&ctx.workspace_root, raw);
     let roots = [
         resolve(&ctx.workspace_root, "."),

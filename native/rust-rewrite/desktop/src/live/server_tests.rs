@@ -754,6 +754,27 @@ fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
     let refused = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options))
         .expect_err("a new worktree is not available on this server yet");
     assert!(refused.contains("worktree workspace is not available"), "{refused}");
+
+    git(&["worktree", "add", "-q", "linked", "main"]);
+    let linked = repo.join("linked").canonicalize().unwrap();
+    let existing = |path: &std::path::Path, branch: &str| ComposeOptions {
+        workspace: Some(Workspace::ExistingWorktree {
+            path: path.to_string_lossy().into_owned(),
+            branch: Some(branch.into()),
+        }),
+        ..Default::default()
+    };
+    for invalid in [existing(&linked, "stale"), existing(&repo.join("other"), "main")] {
+        assert!(block_on(actions.start_thread_composed(PROJECT, None, "Rejected", &invalid)).is_err());
+    }
+    let mut session = LiveSession::open(client);
+    let id = block_on(actions.start_thread_composed(PROJECT, None, "Linked", &existing(&linked, "main"))).unwrap();
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&id).is_some()));
+    session.select_thread(&id);
+    assert!(session.wait_until(WAIT, |s| s.thread.as_ref().is_some_and(|t| {
+        t.thread()["worktreePath"] == json!(linked) && t.thread()["branch"] == "main"
+            && t.messages().any(|m| m["text"] == "Linked")
+    })));
 }
 
 #[test]

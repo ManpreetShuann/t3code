@@ -2,10 +2,9 @@
 //! first message and answers its projection.
 //!
 //! Ported from the `launchThread` handler (`ws.ts`) and
-//! `ThreadLaunchService.launch`. Launching into the project's own folder (the
-//! `root` strategy) is ported end to end; a launch that must provision a git
-//! worktree or reuse one is refused with the original's own error shape, since
-//! this server provisions none. A project folder that is not a git repository
+//! `ThreadLaunchService.launch`. Existing checkouts must be registered with
+//! the project's repository and inside the server's workspace bounds.
+//! A project folder that is not a git repository
 //! turns a worktree request into a root launch, as `resolveClientWorkspaceStrategy`
 //! does.
 //!
@@ -369,22 +368,38 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
         validate_reusable_thread(&store, input, &thread_id)?;
     }
 
-    if !matches!(field(&strategy, "type"), Some("root")) {
-        return Err(failed(
-            input,
-            "provision-worktree",
-            json!(format!(
-                "A {} workspace is not available on this server yet.",
-                field(&strategy, "type").unwrap_or_default()
-            )),
-            false,
-        ));
-    }
-    let branch = match field(&strategy, "branch") {
-        Some(branch) => json!(branch),
-        None => current_branch(Path::new(&root))
-            .await
-            .map_or(Value::Null, Value::from),
+    let (worktree, branch) = match field(&strategy, "type") {
+        Some("root") => {
+            let branch = match field(&strategy, "branch") {
+                Some(branch) => json!(branch),
+                None => json!(current_branch(Path::new(&root)).await),
+            };
+            (Value::Null, branch)
+        }
+        Some("existing_worktree") if !input.reuse_existing_thread => {
+            let invalid = || unavailable("provision-worktree", "Select a registered project worktree with its current branch.");
+            let path = field(&strategy, "worktreePath").ok_or_else(invalid)?;
+            let checkout = super::super::vcs::bounded(ctx, path)
+                .and_then(|path| path.canonicalize().ok())
+                .filter(|path| path.is_dir())
+                .ok_or_else(invalid)?;
+            let path = checkout.to_str().ok_or_else(invalid)?;
+            let registered = git(Path::new(&root), &["worktree", "list", "--porcelain", "-z"])
+                .await
+                .ok_or_else(invalid)?;
+            if !registered.split('\0').any(|line| line.strip_prefix("worktree ") == Some(path))
+                || git(&checkout, &["rev-parse", "--show-toplevel"]).await.as_deref()
+                    .and_then(|line| line.strip_suffix('\n')) != Some(path)
+            {
+                return Err(invalid());
+            }
+            let branch = current_branch(&checkout).await;
+            if field(&strategy, "branch").is_some_and(|expected| branch.as_deref() != Some(expected)) {
+                return Err(invalid());
+            }
+            (json!(path), json!(branch))
+        }
+        _ => return Err(unavailable("provision-worktree", "A new worktree workspace is not available on this server yet.")),
     };
 
     let message_id = input.initial_message.as_ref().map(|message| {
@@ -426,7 +441,7 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
             "type": "thread.create", "commandId": input.command_id, "threadId": thread_id,
             "projectId": input.project_id, "title": input.title,
             "modelSelection": input.model_selection, "runtimeMode": input.runtime_mode,
-            "interactionMode": input.interaction_mode, "branch": branch, "worktreePath": null,
+            "interactionMode": input.interaction_mode, "branch": branch, "worktreePath": worktree,
             "createdBy": "user", "creationSource": input.creation_source,
         });
         if let Some(group) = &input.group {
