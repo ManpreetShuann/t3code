@@ -10,11 +10,11 @@
 //! patches and are gated on the scope the server checks for that patch.
 //!
 //! Gaps: the Tools page has no add or edit dialog or sign-in; select rows show every option as a button instead of opening a menu;
-//! the scheduled-task editor, webhook tools and the licenses page are not
-//! ported.
+//! the licenses page is not ported.
 
 mod projects;
 mod system;
+mod task_form;
 mod tools;
 
 use gpui::{
@@ -78,6 +78,7 @@ pub(crate) struct View {
     diagnostics: system::Diagnostics,
     cleanup: system::Cleanup,
     tools: tools::Tools,
+    form: Option<task_form::TaskForm>,
     work: Vec<Task<()>>,
 }
 
@@ -100,6 +101,7 @@ impl Screen for View {
             diagnostics: system::Diagnostics::default(),
             cleanup: system::Cleanup::default(),
             tools: tools::Tools::default(),
+            form: None,
             work: Vec::new(),
         };
         view.local = client_settings::current(cx).values().clone();
@@ -449,6 +451,13 @@ impl View {
         if let Some(problem) = &self.scheduled_problem {
             sections.push(note(theme, problem));
         }
+        let new_task = widgets::settings_row(
+            theme,
+            "New task",
+            "Run a prompt on an interval, at a fixed time, once, or when a webhook is called.",
+            self.button("new-task", "New task", theme, |view, _, cx| view.open_task_form(None, cx), cx),
+        );
+        sections.push(widgets::settings_section(theme, "Create", vec![new_task]).into_any_element());
         if tasks.is_empty() {
             sections.push(widgets::empty_hero(theme, "No scheduled tasks", "Scheduled tasks run a prompt on a schedule or from a webhook.", Vec::new()).into_any_element());
             return sections;
@@ -461,6 +470,7 @@ impl View {
                 let toggle_id = task.id.clone();
                 let run_id = task.id.clone();
                 let delete_id = task.id.clone();
+                let raw = task.raw.clone();
                 let confirming = self.confirm.as_deref() == Some(task.id.as_str());
                 let mut description = task.summary(now);
                 if let Some(reason) = &task.blocked_by_policy {
@@ -473,6 +483,7 @@ impl View {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(self.button(SharedString::from(format!("edit-{}", task.id)), "Edit", theme, move |view, _, cx| view.open_task_form(Some(raw.clone()), cx), cx))
                     .child(self.button(SharedString::from(format!("run-{}", task.id)), "Run now", theme, move |view, _, cx| view.task_call(scheduled_tasks::run_now_request(&run_id), cx), cx))
                     .child(self.button(
                         SharedString::from(format!("remove-{}", task.id)),
@@ -545,6 +556,7 @@ impl Render for View {
         let theme = theme::current(cx);
         let mut sections = match self.route {
             "archived" => self.archived_page(theme, cx),
+            "scheduled-tasks" if self.form.is_some() => self.task_form_page(theme, cx),
             "scheduled-tasks" => self.scheduled_page(theme, cx),
             "about" => self.about_page(theme, cx),
             "diagnostics" => self.diagnostics_page(theme, cx),

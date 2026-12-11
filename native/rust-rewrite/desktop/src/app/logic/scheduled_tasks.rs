@@ -19,6 +19,8 @@ pub(crate) struct Task {
     pub(crate) last_run_error: Option<String>,
     pub(crate) run_count: u64,
     pub(crate) blocked_by_policy: Option<String>,
+    /// The task as the server sent it, for the editor.
+    pub(crate) raw: Value,
 }
 
 pub(crate) struct Listing {
@@ -128,6 +130,7 @@ pub(crate) fn parse_listing(chunk: &Value) -> Listing {
                         last_run_error: text("lastRunError"),
                         run_count: task.get("runCount").and_then(Value::as_u64).unwrap_or(0),
                         blocked_by_policy: text("blockedByPolicy"),
+                        raw: task.clone(),
                     })
                 })
                 .collect()

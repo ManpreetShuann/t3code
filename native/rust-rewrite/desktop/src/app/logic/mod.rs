@@ -23,6 +23,7 @@ pub(crate) mod new_thread_workspace;
 pub(crate) mod search_ranking;
 pub(crate) mod sidebar;
 pub(crate) mod snooze;
+pub(crate) mod scheduled_task_editor;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod server_settings;
 pub(crate) mod storage_cleanup;
