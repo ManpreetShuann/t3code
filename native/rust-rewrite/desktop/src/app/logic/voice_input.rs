@@ -117,6 +117,18 @@ impl Default for Options {
 }
 
 impl Options {
+    /// The recognition preferences in the device's client settings.
+    pub(crate) fn from_settings(settings: &Value) -> Self {
+        let defaults = Self::default();
+        let flag = |key: &str, default: bool| settings.get(key).and_then(Value::as_bool).unwrap_or(default);
+        Self {
+            language: settings.get("speechLanguage").and_then(Value::as_str).filter(|language| !language.is_empty()).map_or(defaults.language, str::to_owned),
+            translate_to_english: flag("speechTranslateToEnglish", defaults.translate_to_english),
+            remove_filler_words: flag("speechRemoveFillerWords", defaults.remove_filler_words),
+            silence_filtering: flag("speechSilenceFiltering", defaults.silence_filtering),
+        }
+    }
+
     fn json(&self) -> Value {
         json!({
             "speechLanguage": self.language,
@@ -221,6 +233,14 @@ mod tests {
     fn the_limit_is_five_minutes_of_samples() {
         assert!(!State::limit_reached(16_000 * 300 - 1));
         assert!(State::limit_reached(16_000 * 300));
+    }
+
+    #[test]
+    fn options_come_from_client_settings_with_the_original_defaults() {
+        assert_eq!(Options::from_settings(&json!({})), Options::default());
+        let saved = json!({"speechLanguage": "de", "speechTranslateToEnglish": true, "speechRemoveFillerWords": false, "speechSilenceFiltering": false});
+        assert_eq!(Options::from_settings(&saved), Options { language: "de".into(), translate_to_english: true, remove_filler_words: false, silence_filtering: false });
+        assert_eq!(Options::from_settings(&json!({"speechLanguage": ""})).language, "auto");
     }
 
     #[test]

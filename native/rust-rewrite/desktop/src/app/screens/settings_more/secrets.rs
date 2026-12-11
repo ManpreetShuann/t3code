@@ -69,6 +69,15 @@ impl View {
         }
     }
 
+    /// The Voice page's provider keys; entering one needs a masked field, which this client lacks.
+    pub(super) fn cloud_speech_section(&self, theme: Theme) -> AnyElement {
+        let rows = secrets::CLOUD_SPEECH
+            .iter()
+            .map(|(provider, label)| widgets::settings_row(theme, label, secrets::cloud_credential_state(&self.settings, provider), div()).into_any_element())
+            .collect();
+        widgets::settings_section(theme, "Cloud transcription", rows).into_any_element()
+    }
+
     pub(super) fn secrets_page(&mut self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match &self.load {
             Load::Loading => return vec![note(theme, "Reading settings\u{2026}")],

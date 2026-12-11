@@ -160,8 +160,6 @@ fn is_reference_to(value: &Map<String, Value>, provider: &str) -> bool {
     value.get("provider").and_then(Value::as_str) == Some(provider) && value.get("reference").is_some_and(Value::is_string)
 }
 
-const VOICE_LABELS: [(&str, &str); 4] = [("openai", "OpenAI"), ("xai", "Grok Voice Transcribe"), ("openrouter", "OpenRouter"), ("elevenlabs", "ElevenLabs")];
-
 fn owner_name(settings: &Value, path: &[String]) -> String {
     let record = path.first().map_or("", String::as_str);
     let id = path.get(1).map_or("", String::as_str);
@@ -179,7 +177,7 @@ fn collect(settings: &Value, node: &Value, provider: &str, path: &mut Vec<String
             let label = match path.first().map(String::as_str) {
                 Some("cloudSpeechCredentials") => {
                     let key = path.get(1).map_or("", String::as_str);
-                    let name = VOICE_LABELS.iter().find(|(id, _)| *id == key).map_or(key, |(_, label)| label);
+                    let name = CLOUD_SPEECH.iter().find(|(id, _)| *id == key).map_or(key, |(_, label)| label);
                     format!("Voice \u{b7} {name}")
                 }
                 Some("providerInstances" | "usageLimitSources" | "textGenerators") if path.len() >= 3 => {
@@ -228,6 +226,17 @@ pub(crate) fn removal_description(label: &str, uses: &[String]) -> String {
     }
 }
 
+pub(crate) const CLOUD_SPEECH: [(&str, &str); 4] = [("openai", "OpenAI"), ("xai", "Grok Voice Transcribe"), ("openrouter", "OpenRouter"), ("elevenlabs", "ElevenLabs")];
+
+/// What the settings hold for a cloud speech provider; the key itself never reaches clients.
+pub(crate) fn cloud_credential_state(settings: &Value, provider: &str) -> &'static str {
+    match settings.pointer(&format!("/cloudSpeechCredentials/{provider}")) {
+        Some(Value::Object(_)) => "Reads from a secret provider",
+        Some(Value::String(value)) if !value.is_empty() => "Key saved",
+        _ => "No key saved",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +277,15 @@ mod tests {
         assert_eq!(issues.account.as_deref(), Some("1Password account must be a shorthand, sign-in address, or ID with no spaces."));
         assert_eq!(entry_from_draft("x", "", &existing, None).unwrap_err().account.as_deref(), Some("Enter the 1Password account."));
         assert_eq!(entry_from_draft("Work", "a", &existing, Some("work")).unwrap().0, "work");
+    }
+
+    #[test]
+    fn cloud_credentials_report_without_revealing_keys() {
+        let settings = json!({"cloudSpeechCredentials": {"openai": "__redacted__", "xai": "", "openrouter": {"provider": "work", "reference": "op://v/i/f"}}});
+        assert_eq!(cloud_credential_state(&settings, "openai"), "Key saved");
+        assert_eq!(cloud_credential_state(&settings, "xai"), "No key saved");
+        assert_eq!(cloud_credential_state(&settings, "elevenlabs"), "No key saved");
+        assert_eq!(cloud_credential_state(&settings, "openrouter"), "Reads from a secret provider");
     }
 
     #[test]

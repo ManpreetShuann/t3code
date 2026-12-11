@@ -52,6 +52,9 @@ pub(crate) struct Field {
 
 impl Field {
     pub(crate) fn title(&self) -> String {
+        if let Some((_, title)) = EXTRA_TITLES.iter().find(|(id, _)| *id == self.id) {
+            return (*title).to_owned();
+        }
         row(self.id).map_or_else(|| self.id.to_owned(), |row| row.title.clone())
     }
 
@@ -226,6 +229,15 @@ const fn described(field: Field, text: &'static str) -> Field {
 }
 
 
+/// Rows the original has no search entry for, so the catalog lacks them.
+const EXTRA_TITLES: &[(&str, &str)] = &[("translate-to-english", "Translate to English")];
+
+const SHORTCUT_MODES: &[(&str, &str, &str)] = &[
+    ("auto", "Auto", "Tap to toggle, hold to talk."),
+    ("hold", "Hold", "Record while held."),
+    ("toggle", "Toggle", "Tap to start, tap to stop."),
+];
+
 const FEEDBACK: &[(&str, &str, &str)] = &[
     ("off", "Off", "Agents send no feedback to the T3 team."),
     ("on-request", "When I ask", "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve."),
@@ -314,6 +326,23 @@ pub(crate) const PAGES: &[Page] = &[
                 fields: &[local_switch("proactive-panels", &["proactivePanelsEnabled"], false)],
             },
         ],
+    },
+    Page {
+        route: "voice",
+        title: "Voice",
+        sections: &[Section {
+            title: "Dictation",
+            fields: &[
+                local_choice("dictation-shortcut-mode", &["voiceShortcutMode"], SHORTCUT_MODES, "auto"),
+                described(local_switch("translate-to-english", &["speechTranslateToEnglish"], false), "Speak any language and get English text."),
+                described(local_switch("speech-silence-filtering", &["speechSilenceFiltering"], true), "Skip silence and background noise before transcribing."),
+                described(local_switch("remove-filler-words", &["speechRemoveFillerWords"], true), "Drop \u{201c}um\u{201d} and \u{201c}uh\u{201d} from transcripts."),
+                described(
+                    local_switch("speech-streaming", &["speechStreaming"], true),
+                    "Transcribe while recording. Turn off to transcribe after stopping, which may help when live transcription falls behind.",
+                ),
+            ],
+        }],
     },
     Page {
         route: "threads",
@@ -422,7 +451,7 @@ mod tests {
     #[test]
     fn every_row_has_a_pinned_title_and_a_description() {
         let missing: Vec<&str> = all()
-            .filter(|field| row(field.id).is_none() || field.description(&json!({})).is_empty())
+            .filter(|field| (row(field.id).is_none() && !EXTRA_TITLES.iter().any(|(id, _)| *id == field.id)) || field.description(&json!({})).is_empty())
             .map(|field| field.id)
             .collect();
         assert!(missing.is_empty(), "no catalog row or description: {missing:?}");

@@ -10,7 +10,9 @@
 //! patches and are gated on the scope the server checks for that patch.
 //!
 //! Gaps: select rows show every option as a button instead of opening a menu;
-//! the licenses page is not ported.
+//! the Voice page has no microphone list, destination, language list, model
+//! browser or cloud key entry (audio capture is not available); the open source
+//! licenses page is not ported because its manifest is a web build artifact.
 
 mod projects;
 mod secrets;
@@ -42,7 +44,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 13] = [
+const NAV: [(&str, &str); 14] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -51,6 +53,7 @@ const NAV: [(&str, &str); 13] = [
     ("scheduled-tasks", "Scheduled tasks"),
     ("browser", "Browser"),
     ("tools", "Tools"),
+    ("voice", "Voice"),
     ("secrets", "Secrets"),
     ("maintenance", "Maintenance"),
     ("diagnostics", "Diagnostics"),
@@ -579,6 +582,9 @@ impl Render for View {
                     let mut sections = self.server_page(page, theme, cx);
                     if route == "maintenance" && matches!(self.load, Load::Ready) {
                         sections.extend(self.storage_sections(theme, cx));
+                    }
+                    if route == "voice" && matches!(self.load, Load::Ready) {
+                        sections.push(self.cloud_speech_section(theme));
                     }
                     sections
                 }
