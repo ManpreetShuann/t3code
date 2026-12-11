@@ -13,6 +13,7 @@
 //! the scheduled-task editor, webhook tools and the licenses page are not
 //! ported.
 
+mod projects;
 mod system;
 
 use gpui::{
@@ -38,9 +39,10 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 10] = [
+const NAV: [(&str, &str); 11] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
+    ("projects", "Projects"),
     ("threads", "Threads"),
     ("archived", "Archived threads"),
     ("scheduled-tasks", "Scheduled tasks"),
@@ -541,6 +543,7 @@ impl Render for View {
             "scheduled-tasks" => self.scheduled_page(theme, cx),
             "about" => self.about_page(theme, cx),
             "diagnostics" => self.diagnostics_page(theme, cx),
+            "projects" => self.projects_page(theme, cx),
             route => match server_settings::page(route) {
                 Some(page) => {
                     let mut sections = self.server_page(page, theme, cx);
@@ -601,7 +604,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }
