@@ -42,12 +42,24 @@ pub(crate) const ISSUE_STATES: [(&str, &str); 3] = [("open", "Open"), ("closed",
 pub(crate) const PULL_REQUEST_STATES: [(&str, &str); 4] =
     [("open", "Open"), ("merged", "Merged"), ("closed", "Closed"), ("all", "All")];
 
-pub(crate) fn issues_request(state: &str) -> (&'static str, Value) {
-    ("issues.list", json!({"state": state, "limit": 50}))
+pub(crate) const ISSUE_INVOLVEMENT: [(&str, &str); 4] = [("all", "Anyone"), ("assigned", "Assigned to me"), ("authored", "Created by me"), ("mentioned", "Mentioning me")];
+pub(crate) const PULL_REQUEST_INVOLVEMENT: [(&str, &str); 3] = [("all", "Anyone"), ("reviewing", "Reviewing"), ("authored", "Created by me")];
+
+/// `involvement` of `all` is the default and is left off the wire.
+fn listing(state: &str, involvement: &str) -> Value {
+    let mut input = json!({"state": state, "limit": 50});
+    if involvement != "all" {
+        input["involvement"] = json!(involvement);
+    }
+    input
 }
 
-pub(crate) fn pull_requests_request(state: &str) -> (&'static str, Value) {
-    ("pullRequests.list", json!({"state": state, "limit": 50}))
+pub(crate) fn issues_request(state: &str, involvement: &str) -> (&'static str, Value) {
+    ("issues.list", listing(state, involvement))
+}
+
+pub(crate) fn pull_requests_request(state: &str, involvement: &str) -> (&'static str, Value) {
+    ("pullRequests.list", listing(state, involvement))
 }
 
 pub(crate) fn workflows_request() -> (&'static str, Value) {
@@ -341,8 +353,10 @@ mod tests {
 
     #[test]
     fn requests_match_the_contracts() {
-        assert_eq!(issues_request("open"), ("issues.list", json!({"state": "open", "limit": 50})));
-        assert_eq!(pull_requests_request("merged").0, "pullRequests.list");
+        assert_eq!(issues_request("open", "all"), ("issues.list", json!({"state": "open", "limit": 50})));
+        assert_eq!(issues_request("closed", "assigned").1, json!({"state": "closed", "limit": 50, "involvement": "assigned"}));
+        assert_eq!(pull_requests_request("merged", "reviewing").1["involvement"], "reviewing");
+        assert_eq!(pull_requests_request("merged", "all").0, "pullRequests.list");
         assert_eq!(workflows_request(), ("workflows.subscribe", json!({})));
     }
 

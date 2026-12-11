@@ -6,7 +6,7 @@
 //! `pullRequests.list`, `workflows.subscribe`, `server.getUsageSummary`) and
 //! shows the rows the originals' lists lead with. Issues and pull requests
 //! open a detail view (`work/detail.rs`) with comments, issue state changes,
-//! pull request actions and reviews. Gaps: no filters beyond the state, no
+//! pull request actions and reviews. Filters are state and involvement. Gaps: no
 //! create actions, no charts or limits tab on Usage, and listings stop at one
 //! page of 50.
 
@@ -42,6 +42,7 @@ pub(crate) struct View {
     client: Option<Client>,
     route: &'static str,
     state: &'static str,
+    involvement: &'static str,
     days: u32,
     rows: Load<Vec<Row>>,
     usage: Load<UsageTotals>,
@@ -58,6 +59,7 @@ impl Screen for View {
             client: app.client.clone(),
             route: NAV[0].0,
             state: "open",
+            involvement: "all",
             days: 30,
             rows: Load::Idle,
             usage: Load::Idle,
@@ -87,6 +89,7 @@ impl View {
     fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
         self.route = route;
         self.state = "open";
+        self.involvement = "all";
         self.open = None;
         self.refresh(cx);
     }
@@ -154,9 +157,9 @@ impl View {
             _ => {
                 self.rows = Load::Loading;
                 let (tag, payload) = if route == "issues" {
-                    work_lists::issues_request(self.state)
+                    work_lists::issues_request(self.state, self.involvement)
                 } else {
-                    work_lists::pull_requests_request(self.state)
+                    work_lists::pull_requests_request(self.state, self.involvement)
                 };
                 let call = client.request(tag, payload);
                 self.fetch = Some(cx.spawn(async move |view, cx| {
@@ -199,6 +202,15 @@ impl View {
                     let value: &'static str = value;
                     chips.push(chip(format!("work-state-{value}"), label, self.state == value, cx, Box::new(move |view, cx| {
                         view.state = value;
+                        view.refresh(cx);
+                    })));
+                }
+                let involvement: &[(&'static str, &'static str)] =
+                    if self.route == "issues" { &work_lists::ISSUE_INVOLVEMENT } else { &work_lists::PULL_REQUEST_INVOLVEMENT };
+                for (value, label) in involvement {
+                    let value: &'static str = value;
+                    chips.push(chip(format!("work-involvement-{value}"), label, self.involvement == value, cx, Box::new(move |view, cx| {
+                        view.involvement = value;
                         view.refresh(cx);
                     })));
                 }
