@@ -690,6 +690,19 @@ pub(super) fn revoke_all_except(
         .collect()
 }
 
+/// `AuthSessionRepository.revokeByProofKey`: how many sessions it revoked.
+pub(super) fn revoke_by_proof_key(
+    conn: &Connection,
+    proof_key_thumbprint: &str,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE auth_sessions SET revoked_at = ?2 WHERE proof_key_thumbprint = ?1 \
+         AND revoked_at IS NULL",
+        params![proof_key_thumbprint, iso(now)],
+    )
+}
+
 /// `AuthSessionRepository.setLastConnectedAt`.
 pub(super) fn set_last_connected(conn: &Connection, session_id: &str, now: i64) {
     let _ = conn.execute(

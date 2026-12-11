@@ -11,7 +11,7 @@
 mod decode;
 mod host;
 mod input;
-mod schedule;
+pub(crate) mod schedule;
 pub(crate) mod store;
 mod tasks;
 mod time;

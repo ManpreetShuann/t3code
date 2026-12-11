@@ -27,6 +27,19 @@ pub(super) fn routes(enabled: bool) -> Router<BrowserAuth> {
 }
 
 async fn cloud_key_status(State(auth): State<BrowserAuth>, headers: HeaderMap) -> Response {
+    if auth.real.is_some() {
+        let Some(lane) = auth.workspace_services.as_ref() else {
+            return no_store(StatusCode::NOT_FOUND);
+        };
+        let caller = match super::real_routes::caller(&auth, &headers) {
+            Ok(caller) => caller,
+            Err(response) => return response,
+        };
+        if let Err(response) = caller.require(SCOPE) {
+            return response;
+        }
+        return key_flags(lane.state_dir.clone()).await;
+    }
     if !auth.local_request(&headers)
         || match unique_header(&headers, header::ORIGIN) {
             Some(Some(origin)) => origin != auth.shared.origin,
@@ -63,7 +76,10 @@ async fn cloud_key_status(State(auth): State<BrowserAuth>, headers: HeaderMap) -
             ));
         }
     }
-    let state_dir = lane.state_dir.clone();
+    key_flags(lane.state_dir.clone()).await
+}
+
+async fn key_flags(state_dir: std::path::PathBuf) -> Response {
     match tokio::task::spawn_blocking(move || read_cloud_voice_key_flags(&state_dir)).await {
         Ok(Ok([openai, xai, openrouter, elevenlabs])) => no_store(Json(json!({
             "openai": openai,
