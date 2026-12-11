@@ -50,11 +50,7 @@ pub(crate) fn format_of(mime_type: &str, name: &str) -> Option<ImageFormat> {
 
 /// Blocking; call it from a background task.
 pub(crate) fn download(origin: &str, relative_url: &str) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = crate::rpc::http_agent(origin, Duration::from_secs(30));
     let mut response = agent
         .get(format!("{}{relative_url}", origin.trim_end_matches('/')))
         .call()

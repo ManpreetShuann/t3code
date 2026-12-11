@@ -163,11 +163,7 @@ pub(crate) fn parse_transcript(reply: &Value) -> Result<String, String> {
 
 /// Blocking; call it from a background task.
 pub(crate) fn transcribe(origin: &str, bearer: &str, body: &[u8]) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = crate::rpc::http_agent(origin, Duration::from_secs(120));
     let mut response = agent
         .post(format!("{origin}{TRANSCRIBE_PATH}"))
         .header("Origin", origin)

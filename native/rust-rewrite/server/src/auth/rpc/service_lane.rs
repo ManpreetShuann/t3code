@@ -2,6 +2,8 @@
 //! families. Each request runs on its own task, like the original server, so
 //! a slow Git command does not hold up a terminal write on the same socket.
 
+mod live_config;
+
 use std::{collections::HashMap, sync::Arc};
 
 use serde_json::{Value, json};
@@ -44,6 +46,7 @@ struct Active {
 }
 
 pub(super) struct Calls {
+    pub(super) configuration: Option<Arc<Value>>,
     ctx: Option<Arc<ServiceContext>>,
     native_keybindings_scratch: Option<Arc<ScratchStore>>,
     access: Option<Arc<dyn AccessFeed>>,
@@ -63,6 +66,7 @@ impl Calls {
             ctx,
             native_keybindings_scratch,
             access: None,
+            configuration: None,
             viewer: Uuid::new_v4().to_string(),
             replies_tx,
             replies_rx,
@@ -121,7 +125,10 @@ impl Calls {
         let Some(tag) = frame.get("tag").and_then(Value::as_str) else {
             return Handled::NotMine;
         };
-        if answered_elsewhere(tag) {
+        let config = self.configuration.as_ref()
+            .filter(|_| matches!(tag, "server.getConfig" | "subscribeServerConfig"))
+            .cloned();
+        if config.is_none() && answered_elsewhere(tag) {
             return Handled::NotMine;
         }
         let Some((id, key)) = request_key(frame, "id") else {
@@ -143,7 +150,9 @@ impl Calls {
                 use crate::services::settings::{
                     owns_scratch_keybindings, scratch_keybindings_dispatch,
                 };
-                let reply = if owns_scratch_keybindings(&tag) {
+                let reply = if let Some(base) = config {
+                    Some(live_config::dispatch(ctx, base, &tag, &payload).await)
+                } else if owns_scratch_keybindings(&tag) {
                     if let Some(store) = native_keybindings_scratch {
                         Some(scratch_keybindings_dispatch(&ctx, &store, &tag, &payload).await)
                     } else {

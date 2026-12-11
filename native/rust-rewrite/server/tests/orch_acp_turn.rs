@@ -170,11 +170,14 @@ async fn settle_run(dir: &Path, start: &EffectId, ordinal: u32) {
 enum Peer {
     Replies,
     BadTerminal,
+    WaitForStop,
 }
 
 #[derive(Default)]
 struct Seen {
     sessions: AtomicUsize,
+    cancelled: tokio::sync::Notify,
+    confirm: tokio::sync::Notify,
     prompts: Mutex<Vec<String>>,
 }
 
@@ -229,6 +232,23 @@ async fn serve(stream: DuplexStream, behavior: Peer, seen: Arc<Seen>) {
         })
         .await
         .unwrap();
+        if behavior == Peer::WaitForStop && replies == 1 {
+            assert!(matches!(peer.read_frame().await.unwrap(),
+                Some(Frame::Notification {method, params: Some(params)})
+                    if method == "session/cancel" && params == json!({"sessionId":NATIVE})
+            ));
+            seen.cancelled.notify_one();
+            seen.confirm.notified().await;
+            peer.write_frame(&Frame::Notification {
+                method: "session/update".into(),
+                params: Some(json!({"sessionId": NATIVE, "update": {
+                    "sessionUpdate":"state_update", "state":"idle", "stopReason":"cancelled"
+                }})),
+            })
+            .await
+            .unwrap();
+            continue;
+        }
         for update in [
             json!({
                 "sessionUpdate": "agent_message_chunk", "messageId": format!("peer-reply-{replies}"),
@@ -236,7 +256,7 @@ async fn serve(stream: DuplexStream, behavior: Peer, seen: Arc<Seen>) {
             }),
             json!({
                 "sessionUpdate": "state_update", "state": "idle",
-                "stopReason": if behavior == Peer::Replies { "end_turn" } else { "fixture_invalid_stop_reason" },
+                "stopReason": if behavior != Peer::BadTerminal { "end_turn" } else { "fixture_invalid_stop_reason" },
             }),
         ] {
             peer.write_frame(&Frame::Notification {
@@ -475,37 +495,50 @@ async fn an_adapter_that_refuses_the_session_is_retried_and_the_last_attempt_fai
     .unwrap();
     acp_turn::register_adapter(dir.path(), Arc::new(refusing));
 
+    // The automatic worker may already own the row when a manual drain
+    // returns. Capture each committed retry in the disposable database
+    // instead of racing the worker to observe a transient pending state.
+    let db = Store::open(dir.path()).unwrap();
+    db.connection().execute_batch(
+        "CREATE TABLE retry_log(attempt INTEGER, state TEXT, error TEXT, run_state TEXT);
+         CREATE TRIGGER capture_retry AFTER UPDATE OF status ON orchestration_v2_effect_outbox
+         WHEN NEW.effect_type='provider-turn.start' AND NEW.status='pending' AND OLD.status='running'
+         BEGIN
+           INSERT INTO retry_log SELECT NEW.attempt_count, NEW.status, NEW.last_error, status
+             FROM orchestration_v2_projection_runs WHERE run_id=json_extract(NEW.payload_json, '$.runId');
+           UPDATE orchestration_v2_effect_outbox SET available_at='2000-01-01T00:00:00.000Z'
+             WHERE effect_id=NEW.effect_id;
+         END;"
+    ).unwrap();
     dispatch(&ctx, &send("cmd-send", "message-1", "hello"))
         .await
         .unwrap();
     let start = start_effect("cmd-send", 1);
-    timeout(LIMIT, async {
-        effect_worker::drain(dir.path()).await.unwrap();
-    })
-    .await
-    .unwrap();
-    let (status, attempts, error) = effect(dir.path(), &start).await.unwrap();
-    assert_eq!((status, attempts), (EffectStatus::Pending, 1));
-    assert!(error.unwrap().contains("ACP input is unavailable"));
-    assert_eq!(projection(&ctx).await["runs"][0]["status"], "starting");
-
-    // The original gives up on the last of its five attempts.
-    Store::open(dir.path())
-        .unwrap()
+    settled(dir.path(), &start).await;
+    assert_eq!(opened.load(Ordering::SeqCst), 5);
+    let mut query = db
         .connection()
-        .execute(
-            "UPDATE orchestration_v2_effect_outbox
-             SET attempt_count = 4, available_at = '2000-01-01T00:00:00.000Z'
-             WHERE effect_id = ?1",
-            [start.as_str()],
-        )
+        .prepare("SELECT attempt, state, error, run_state FROM retry_log ORDER BY attempt")
         .unwrap();
-    timeout(LIMIT, async {
-        effect_worker::drain(dir.path()).await.unwrap();
-        settled(dir.path(), &start).await;
-    })
-    .await
-    .unwrap();
+    let retries = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, u32>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(retries.len(), 4);
+    for (index, (attempt, status, error, run)) in retries.iter().enumerate() {
+        assert_eq!(*attempt, index as u32 + 1);
+        assert_eq!(status, "pending");
+        assert!(error.contains("ACP input is unavailable"));
+        assert_eq!(run, "starting");
+    }
     let (status, attempts, _) = effect(dir.path(), &start).await.unwrap();
     assert_eq!((status, attempts), (EffectStatus::Succeeded, 5));
     let read = projection(&ctx).await;
@@ -595,4 +628,69 @@ async fn effects_nobody_can_run_stay_pending() {
     );
     assert_eq!(projection(&ctx).await["runs"][0]["status"], "starting");
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn stop_waits_for_confirmation_and_the_session_can_run_again() {
+    use orch_engine::store::Store as _;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = thread(dir.path(), INSTANCE, MODEL, "approval-required").await;
+    let seen = Arc::new(Seen::default());
+    acp_turn::register_adapter(dir.path(), adapter(Peer::WaitForStop, &seen));
+    let store = orch_engine::sqlite_store::shared(dir.path()).unwrap();
+    let mut log = store.subscribe_committed();
+    dispatch(&ctx, &send("cmd-send", "message-1", "hello"))
+        .await
+        .unwrap();
+    let turn = timeout(LIMIT, async {
+        loop {
+            let entry = log.recv().await.unwrap();
+            if entry.event.kind.as_str() == "provider-turn.updated"
+                && entry.event.payload["status"] == "running"
+            {
+                break entry.event.payload["id"].as_str().unwrap().to_owned();
+            }
+        }
+    })
+    .await
+    .expect("running provider turn");
+    let stop = json!({"type":"thread.stop","commandId":"cmd-stop","threadId":THREAD});
+    dispatch(&ctx, &stop).await.expect("stop dispatched");
+    timeout(LIMIT, seen.cancelled.notified())
+        .await
+        .expect("cancel received");
+    assert_eq!(
+        rows(&projection(&ctx).await, "runs")[0]["status"],
+        "running"
+    );
+    seen.confirm.notify_one();
+    timeout(LIMIT, acp_turn::wait_idle(dir.path()))
+        .await
+        .expect("confirmed");
+    let read = projection(&ctx).await;
+    for key in ["runs", "attempts", "providerTurns"] {
+        assert_eq!(rows(&read, key)[0]["status"], "interrupted", "{key}");
+    }
+    assert_eq!(rows(&read, "providerThreads")[0]["status"], "idle");
+    let result = rows(&read, "turnItems")
+        .iter()
+        .find(|item| item["type"] == "run_interrupt_result")
+        .unwrap();
+    assert_eq!(result["status"], "interrupted");
+    assert_eq!(result["ordinal"], 1_000_003); // Projected after user message and Stop request.
+    assert_eq!(result["message"], "Stopped by user");
+    settled(dir.path(), &capture_effect(1)).await;
+    let effect_id = EffectId::new(format!("effect:cmd-stop:provider-turn.interrupt:{turn}"));
+    settled(dir.path(), &effect_id).await;
+    assert_eq!(effect(dir.path(), &effect_id).await.unwrap().1, 1);
+    dispatch(&ctx, &stop).await.expect("replay");
+    dispatch(&ctx, &send("cmd-next", "message-2", "continue"))
+        .await
+        .unwrap();
+    settle_run(dir.path(), &start_effect("cmd-next", 2), 2).await;
+    assert_eq!(
+        rows(&projection(&ctx).await, "runs")[1]["status"],
+        "completed"
+    );
+    assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
 }

@@ -54,10 +54,26 @@ const START_GAVE_UP_MESSAGE: &str = "T3 Code could not start this turn. Send the
 const ADAPTER_DRIVER: &str = "acp";
 
 struct Live {
+    owner: ThreadId,
+    app_thread: String,
     instance: ProviderInstanceId,
     session: Arc<dyn ProviderSession>,
     /// The thread record in the adapter's own id space.
     thread: Value,
+}
+
+pub(super) async fn sessions_for(state_dir: &Path, owner: &ThreadId) -> Vec<(String, String)> {
+    let Some(runtime) = existing(state_dir) else {
+        return Vec::new();
+    };
+    runtime
+        .sessions
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, live)| &live.owner == owner)
+        .map(|(id, live)| (id.clone(), live.app_thread.clone()))
+        .collect()
 }
 
 struct AcpRuntime {
@@ -196,6 +212,9 @@ pub(super) async fn run_next(outbox: &SqliteOutbox, state_dir: &Path) -> Stored<
         return Ok(false);
     }
     let store = sqlite_store::shared(state_dir)?;
+    if deliver_interrupt(&runtime, &store, outbox).await? {
+        return Ok(true);
+    }
     let candidates =
         store.read(|sql| Ok(pending_effects(sql, "provider-turn.start", &instances)?))?;
     for candidate in candidates {
@@ -435,6 +454,8 @@ async fn start(
                 sessions.insert(
                     session_id.clone(),
                     Live {
+                        owner: thread_id.clone(),
+                        app_thread: app_thread_id.clone(),
                         instance: instance.clone(),
                         session: Arc::clone(&session),
                         thread: loaded.clone(),
@@ -795,6 +816,12 @@ async fn ingest(
                     .to_owned();
                 let broken = event.str_field("threadDisposition") == Some("broken");
                 break match event.str_field("status") {
+                    Some("interrupted") => Settle {
+                        status: "interrupted",
+                        provider_turn,
+                        broken,
+                        ..Settle::completed()
+                    },
                     Some("completed") => Settle {
                         provider_turn,
                         ..Settle::completed()
@@ -989,11 +1016,33 @@ fn settle(
             }),
         )?);
     }
+    if settled.status == "interrupted" {
+        let prefix = format!(
+            "turn-item:run:{}:signal",
+            encode_id_component(turn.run.as_str())
+        );
+        let request = format!("{prefix}:interrupt-request");
+        let reason = by_id(&state.turn_items, &request)
+            .and_then(|item| field(item, "message"))
+            .unwrap_or("Stopped by the provider");
+        let ordinal = run["ordinal"]
+            .as_u64()
+            .and_then(|n| n.checked_mul(100)?.checked_add(98))
+            .ok_or("invalid interrupted run ordinal")?;
+        events.push(stamp.of_run("turn-item.updated", json!({
+            "id": format!("{prefix}:interrupt-result"), "threadId": turn.thread,
+            "runId": turn.run, "nodeId": turn.root, "providerThreadId": turn.app_provider_thread,
+            "providerTurnId": node["providerTurnId"], "nativeItemRef": null,
+            "parentItemId": request, "ordinal": ordinal, "status": "interrupted",
+            "title": "Interrupted", "startedAt": completed_at, "completedAt": completed_at,
+            "updatedAt": completed_at, "type": "run_interrupt_result", "message": reason,
+        }))?);
+    }
     events.push(stamp.of_run("run.updated", finalized_run)?);
     events.push(stamp.of_run("node.updated", finalized_node)?);
     events.push(stamp.of_thread("provider-thread.updated", finalized_thread)?);
 
-    let effects = if settled.status == "completed" {
+    let effects = if matches!(settled.status, "completed" | "interrupted") {
         let id = EffectId::new(format!("effect:checkpoint.capture:{}", turn.run));
         vec![PendingEffect {
             command_id: CommandId::new(format!("command:{id}")),
@@ -1102,4 +1151,78 @@ fn fail_starting_run(
         )
         .map(drop)
         .map_err(|error| error.0)
+}
+
+/// Only the session that owns this app thread may receive the request. The
+/// adapter checks the exact turn id again before sending session/cancel.
+/// Delivery settles the outbox row. Ingestion alone settles the run.
+async fn deliver_interrupt(
+    runtime: &AcpRuntime,
+    store: &SqliteEngineStore,
+    outbox: &SqliteOutbox,
+) -> Stored<bool> {
+    let pending = store.read(|sql| {
+        let mut stmt = sql.prepare(
+            "SELECT effect_id, command_id, thread_id,
+                    json_extract(payload_json, '$.providerSessionId'),
+                    json_extract(payload_json, '$.providerThreadId')
+             FROM orchestration_v2_effect_outbox
+             WHERE effect_type='provider-turn.interrupt' AND status='pending'
+             ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                EffectId::new(row.get::<_, String>(0)?),
+                CommandId::new(row.get::<_, String>(1)?),
+                ThreadId::new(row.get::<_, String>(2)?),
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    for (effect, command, thread, session_id, app_thread) in pending {
+        let (session, mut provider_thread) = {
+            let sessions = runtime.sessions.lock().await;
+            let Some(live) = sessions.get(&session_id) else {
+                continue;
+            };
+            if live.owner != thread || live.app_thread != app_thread {
+                continue;
+            }
+            (Arc::clone(&live.session), live.thread.clone())
+        };
+        let worker_id = uuid::Uuid::new_v4().to_string();
+        let request = ClaimRequest {
+            worker_id: worker_id.clone(),
+            ..Default::default()
+        };
+        let Some(row) = outbox
+            .claim_scoped_interrupt(&request, &effect, &command, &thread)
+            .await?
+        else {
+            continue;
+        };
+        let payload = row.request.to_wire();
+        if payload["providerSessionId"] != session_id || payload["providerThreadId"] != app_thread {
+            outbox
+                .fail(&row.id, &worker_id, "Interrupt target changed")
+                .await?;
+            return Ok(true);
+        }
+        provider_thread["status"] = json!("active");
+        let input = super::provider::InterruptInput {
+            provider_thread,
+            provider_turn_id: super::ids::ProviderTurnId::new(
+                payload["providerTurnId"].as_str().unwrap_or_default(),
+            ),
+            rest: Map::new(),
+        };
+        match session.interrupt_turn(input).await {
+            Ok(()) => outbox.succeed(&row.id, &worker_id).await?,
+            Err(error) => outbox.fail(&row.id, &worker_id, &error.message).await?,
+        };
+        return Ok(true);
+    }
+    Ok(false)
 }

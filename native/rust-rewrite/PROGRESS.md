@@ -43,8 +43,12 @@ real T3 user state are not changed by these passes.
   mirrors the original (replay only the missing events, or fall back to a
   snapshot or `snapshot-required`), and thread live updates are coalesced as
   in the original. The descriptor advertises orchestration protocol 2. Shell
-  opt-in trims, bounded thread paging, the wire projection and live
-  `subscribeServerConfig` updates are not ported.
+  opt-in trims, bounded thread paging and the wire projection remain open.
+- **Live configuration.** On authenticated workspace connections,
+  `server.getConfig` reads current settings, providers and shortcuts.
+  `subscribeServerConfig` sends a snapshot and polls for changes. The GPUI
+  client applies settings, provider lists and keybindings without reconnecting.
+  Provider health deltas and discovery updates remain open.
 - **ACP provider turns:** `orch_engine/acp_turn.rs` runs `provider-turn.start`
   for ACP instances that have an adapter registered. It writes the original's
   start records, sends the prompt over the Rust ACP adapter, ingests reply,
@@ -53,8 +57,13 @@ real T3 user state are not changed by these passes.
   `failStartingRun` follow the original. `checkpoint.capture` is enqueued but
   failed at once because no workspace runtime exists. Nothing registers an
   adapter in production, so real servers keep these effects pending. Non-ACP
-  providers, queue draining, restart recovery, Stop, runtime requests,
-  checkpoint baseline and capture, and history injection are not ported.
+  providers, restart recovery, runtime requests, checkpoint baseline and
+  capture, and history injection remain open.
+- **Stop during a registered ACP turn.** The server can interrupt a running
+  root turn on its owning session. The adapter must confirm cancellation
+  before the run is marked interrupted. The injected peer test covers the
+  request, result, replay and reuse of the session. Delegated and background
+  stops and a real external provider still need verification.
 - **Real auth:** with `--workspace-services` the server persists pairing links
   and sessions in `statev2.sqlite`, signs tokens with a key under `secrets/`,
   stores pairing codes hashed, and prints a startup `pairingUrl`.
@@ -97,7 +106,8 @@ real T3 user state are not changed by these passes.
 - **GPUI desktop client on the real server:** `--app` pairs with the startup
   pairing link, keeps a bearer per origin, follows `subscribeShell` and
   `subscribeThread`, and sends commands through `dispatchCommand`. Drawn
-  surfaces (logic headless-tested, nothing seen on a screen): markdown
+  surfaces (Home and Keybindings inspected on Linux with Mesa, matched
+  visual comparisons still pending) include markdown
   transcript, work log, approvals and questions, diff panel, files panel,
   terminals, composer with model and mode pickers, `@` and slash menus,
   attachments, drafts, branch strip, command palette, keybindings, sidebar
@@ -587,7 +597,6 @@ real T3 user state are not changed by these passes.
   The CLI smoke exercises the native transport rather than a graphical
   window. Full file, diff and terminal workflows are not verified.
 
-
 ### Native file content and diff previews
 
 - Selecting a file in the GPUI Files panel loads its sample text on the
@@ -603,7 +612,6 @@ real T3 user state are not changed by these passes.
 - Next: wire real, constrained project selection and add the original
   per-file diff navigation; keep the opt-in preview isolated.
 
-
 ### Native ACP draft display names
 
 - Providers can edit the display name of a disabled local or registry ACP
@@ -615,7 +623,6 @@ real T3 user state are not changed by these passes.
 - The native headless and real HTTP checks cover rename, clear, stale and
   missing drafts, and unchanged peers. This uses only the temporary
   scratch store; it is not a settings import or evidence of live ACP parity.
-
 
 ### Native Files search and local workspace boundary
 
@@ -635,7 +642,6 @@ real T3 user state are not changed by these passes.
   the clipboard for this action. Original directive transforms and grouped
   row eligibility are not ported here.
 
-
 ### Read-only approved local workspace on Linux
 
 - The separate native viewer can read text from an explicit manifest inside
@@ -649,7 +655,6 @@ real T3 user state are not changed by these passes.
 - The launcher and native headless entry point are covered using generated
   local files in temporary directories. Graphical behavior, general project
   integration, original diff operations, and other platforms remain open.
-
 
 ### Native light and dark appearance
 
@@ -665,7 +670,6 @@ real T3 user state are not changed by these passes.
   passed. Rendering, interaction and 95% per-capture similarity still
   require matched screenshots on a graphical host.
 
-
 ### Native find in the loaded thread
 
 - Find searches committed messages already loaded in the GPUI conversation.
@@ -680,7 +684,6 @@ real T3 user state are not changed by these passes.
   server transcript. Original server-wide thread search, inline occurrence
   highlight, rich-content search and graphical interaction remain open.
 
-
 ### Include earlier messages in native Find
 
 - When there is more stored test history, Find offers **Include older**.
@@ -694,7 +697,6 @@ real T3 user state are not changed by these passes.
   after loading older entries. No user database is touched.
 - This covers all history of the disposable test thread, not the original's
   general search RPC, rich results, or database migration.
-
 
 ### Follow system appearance in GPUI
 
@@ -1476,7 +1478,6 @@ performance, or live provider validation was performed.
   reports the post-dispatch count.
 - The disposable root thread and ready fake session are still seeded. This
   has not been wired into native project Send or to a live provider.
-
 
 ### Trigger a scripted Send from the native preview
 

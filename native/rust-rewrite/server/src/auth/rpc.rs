@@ -848,7 +848,7 @@ impl ConfigSource {
         let bindings = if fixture_keybindings {
             default_keybinding_state()
         } else {
-            resolved = self.resolved_keybindings();
+            resolved = Self::resolved_keybindings(&self.state_dir);
             &resolved
         };
         json!({
@@ -879,8 +879,8 @@ impl ConfigSource {
 impl ConfigSource {
     /// `Keybindings.loadConfigState`: the defaults, with the rules in the
     /// keybindings file placed over them; a missing file leaves the defaults.
-    fn resolved_keybindings(&self) -> crate::keybinding_config::KeybindingsState {
-        let text = match std::fs::read_to_string(self.state_dir.join("keybindings.json")) {
+    fn resolved_keybindings(state_dir: &std::path::Path) -> crate::keybinding_config::KeybindingsState {
+        let text = match std::fs::read_to_string(state_dir.join("keybindings.json")) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => Some(String::new()),
@@ -1011,6 +1011,9 @@ async fn serve(socket: &mut WebSocket, mut connection: Connection) -> Option<&'s
         connection.native_keybindings_scratch.clone(),
     )
     .with_access(connection.access.clone());
+    if connection.access.is_some() {
+        service_calls.configuration = connection.configuration.take().map(Arc::new);
+    }
     loop {
         let poll_live = connection
             .thread_subscription

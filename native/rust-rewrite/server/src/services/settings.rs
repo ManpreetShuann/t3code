@@ -148,7 +148,7 @@ fn checked(ctx: &ServiceContext, tag: &str, payload: &Value, scope: &str) -> Res
     expect_empty_struct(tag, payload).and_then(|()| require(ctx, scope))
 }
 
-fn get_settings(ctx: &ServiceContext, payload: &Value) -> Dispatch {
+pub(crate) fn get_settings(ctx: &ServiceContext, payload: &Value) -> Dispatch {
     if let Err(rejected) = checked(ctx, "server.getSettings", payload, ORCHESTRATION_READ) {
         return rejected;
     }

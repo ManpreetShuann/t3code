@@ -29,7 +29,7 @@ use async_channel::{Receiver, Sender, TrySendError};
 use serde_json::Value;
 use tungstenite::Message;
 
-pub(crate) use auth::{Endpoint, Scopes, exchange_pairing};
+pub(crate) use auth::{Endpoint, Scopes, exchange_pairing, http_agent};
 pub(crate) use frames::RpcError;
 
 use frames::Incoming;
@@ -327,6 +327,7 @@ fn run(mut socket: tungstenite::WebSocket<std::net::TcpStream>, inbox: Receiver<
             Err(_) => break,
         }
     }
+    close_inbox(&inbox);
     for (_, call) in pending.drain() {
         call.finish(Err(RpcError::Closed));
     }
@@ -339,3 +340,38 @@ fn send(socket: &mut tungstenite::WebSocket<std::net::TcpStream>, text: String) 
 
 #[cfg(test)]
 pub(crate) mod live;
+
+// A request may arrive between the last inbox poll and a failed socket read.
+// Close first so a racing sender either gets rejected or is drained here.
+// Dropping the receiver alone leaves queued reply senders alive in the channel.
+fn close_inbox(inbox: &Receiver<Command>) {
+    inbox.close();
+    while let Ok(command) = inbox.try_recv() {
+        match command {
+            Command::Request { reply, .. } => Pending::Call(reply),
+            Command::Stream { events, .. } => Pending::Stream(events),
+            Command::Interrupt { .. } => continue,
+        }
+        .finish(Err(RpcError::Closed));
+    }
+}
+
+#[test]
+fn disconnect_finishes_queued_calls_and_streams_and_rejects_new_ones() {
+    let (commands, inbox) = async_channel::unbounded();
+    let client = Client {
+        commands,
+        next_id: Arc::new(AtomicU64::new(1)),
+        scopes: Scopes::default(),
+    };
+    let call = client.request("server.getSettings", Value::Null);
+    let stream = client.stream("subscribeServerConfig", Value::Null);
+    close_inbox(&inbox);
+    assert!(matches!(call.try_recv(), Some(Err(RpcError::Closed))));
+    assert!(matches!(
+        stream.try_next(),
+        Some(StreamEvent::End(Err(RpcError::Closed)))
+    ));
+    let late = client.request("server.getConfig", Value::Null);
+    assert!(matches!(late.try_recv(), Some(Err(RpcError::Closed))));
+}

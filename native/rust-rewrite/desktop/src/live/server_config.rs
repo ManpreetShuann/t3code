@@ -14,6 +14,7 @@ use crate::app::logic::{
     model_picker::{ProviderEntry, entries_from_providers, sort_entries},
 };
 
+use crate::rpc::StreamEvent;
 use super::store::{LiveStore, Status};
 
 #[derive(Clone, Debug, Default)]
@@ -24,6 +25,29 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn apply(&mut self, event: &Value) -> bool {
+        if event["version"] != 1 {
+            return false;
+        }
+        let payload = &event["payload"];
+        match event["type"].as_str() {
+            Some("snapshot") if event["config"].is_object() => {
+                *self = Self::from_values(&event["config"], None);
+            }
+            Some("settingsUpdated") if payload["settings"].is_object() => {
+                self.settings = payload["settings"].clone();
+            }
+            Some("keybindingsUpdated") if payload["keybindings"].is_array() => {
+                self.rules = Self::from_values(payload, None).rules;
+            }
+            Some("providerStatuses") if payload["providers"].is_array() => {
+                self.providers = sort_entries(entries_from_providers(&payload["providers"]));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// `settings` falls back to the copy `server.getConfig` embeds.
     pub(crate) fn from_values(config: &Value, settings: Option<&Value>) -> Self {
         let settings = settings
@@ -54,6 +78,7 @@ pub(crate) struct ServerConfig {
     pub(crate) error: Option<String>,
     store: Entity<LiveStore>,
     was_connected: bool,
+    _stream: Option<Task<()>>,
     _load: Option<Task<()>>,
     _subscription: gpui::Subscription,
 }
@@ -64,6 +89,9 @@ impl ServerConfig {
             let connected = store.read(cx).status == Status::Connected;
             if connected && !this.was_connected {
                 this.reload(cx);
+            }
+            if !connected {
+                this._stream = None;
             }
             this.was_connected = connected;
         });
@@ -77,6 +105,7 @@ impl ServerConfig {
             error: None,
             store,
             was_connected: false,
+            _stream: None,
             _load: None,
             _subscription: subscription,
         };
@@ -93,27 +122,37 @@ impl ServerConfig {
         let Some(client) = self.store.read(cx).client() else {
             return;
         };
-        self._load = Some(cx.spawn(async move |this, cx| {
-            let config = client.request("server.getConfig", json!({}));
-            let settings = client.request("server.getSettings", json!({}));
-            let config = config.recv().await;
-            let settings = settings.recv().await.ok();
-            let _ = this.update(cx, |this, cx| {
-                match config {
-                    Ok(config) => {
-                        this.snapshot = Snapshot::from_values(&config, settings.as_ref());
-                        this.loaded = true;
-                        this.error = None;
+        self._stream = Some(cx.spawn(async move |this, cx| {
+            let stream = client.stream("subscribeServerConfig", json!({}));
+            loop {
+                match stream.next().await {
+                    StreamEvent::Chunk(event) => {
+                        if this.update(cx, |this, cx| {
+                            if this.snapshot.apply(&event) {
+                                this.loaded = true;
+                                this.error = None;
+                                cx.notify();
+                            }
+                        }).is_err() {
+                            return;
+                        }
                     }
-                    Err(error) => this.error = Some(error.message()),
+                    StreamEvent::End(result) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(match result {
+                                Err(error) => error.message(),
+                                Ok(()) => "Configuration stream ended".to_owned(),
+                            });
+                            cx.notify();
+                        });
+                        return;
+                    }
                 }
-                cx.notify();
-            });
+            }
         }));
     }
 
-    /// `server.upsertKeybinding` or `server.removeKeybinding`. The reply carries the resolved rules;
-    /// `server.getConfig` of the native server does not carry user keybindings.
+    /// Apply the resolved rules immediately, before the next stream update.
     pub(crate) fn edit_keybinding(&mut self, tag: &'static str, payload: Value, cx: &mut Context<Self>) {
         let Some(client) = self.store.read(cx).client() else {
             return;
@@ -138,7 +177,7 @@ impl ServerConfig {
         }));
     }
 
-    /// `server.updateSettings` with a patch, then reload. The original sends
+    /// Send a patch and let the subscription deliver the result. The original sends
     /// only the changed keys.
     pub(crate) fn update_settings(&mut self, patch: Value, cx: &mut Context<Self>) {
         let Some(client) = self.store.read(cx).client() else {
@@ -149,7 +188,7 @@ impl ServerConfig {
             let result = reply.recv().await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(_) => this.reload(cx),
+                    Ok(_) => { this.error = None; cx.notify(); }
                     Err(error) => {
                         this.error = Some(error.message());
                         cx.notify();

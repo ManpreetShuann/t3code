@@ -65,11 +65,7 @@ pub(crate) fn url(origin: &str, thread_id: &str, cursor: &str) -> String {
 
 /// Blocking; call it from a background task.
 pub(crate) fn fetch(origin: &str, bearer: &str, thread_id: &str, cursor: &str) -> Result<Page, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = crate::rpc::http_agent(origin, Duration::from_secs(15));
     let mut response = agent
         .get(url(origin, thread_id, cursor))
         .header("Origin", origin)

@@ -934,3 +934,75 @@ fn providers_toggle_and_the_access_stream_reports_clients_on_the_real_server() {
         StreamEvent::End(result) => panic!("the access stream ended: {result:?}"),
     }
 }
+
+#[test]
+fn config_stream_follows_a_second_clients_edits_without_reconnecting() {
+    use crate::{
+        app::logic::{keybinding_edit::upsert_payload, provider_status::create_payload},
+        rpc::StreamEvent,
+    };
+
+    let harness = Harness::new("config-stream");
+    let server = harness.start(any_port());
+    let reader = pair(&harness, &server);
+    let writer = connect(&harness.config(), server.endpoint(), None, DEVICE_LABEL)
+        .unwrap_or_else(|e| panic!("{}", e.message()))
+        .client;
+    let stream = reader.stream("subscribeServerConfig", json!({}));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let StreamEvent::Chunk(event) = stream.next_blocking() else {
+                break;
+            };
+            if tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || rx.recv_timeout(WAIT).expect("config stream update");
+    let mut snapshot = super::server_config::Snapshot::default();
+    let initial = next();
+    assert_eq!(initial["type"], "snapshot");
+    assert!(snapshot.apply(&initial));
+    let saved = writer
+        .request(
+            "server.upsertKeybinding",
+            upsert_payload("chat.new", "mod+9", "", None),
+        )
+        .recv_blocking()
+        .expect("save binding");
+    let changed = next();
+    assert_eq!(changed["type"], "keybindingsUpdated");
+    assert_eq!(changed["payload"]["keybindings"], saved["keybindings"]);
+    assert!(snapshot.apply(&changed));
+    let mut create = create_payload("acp-atlas", "acpRegistry", "Work");
+    create["providerInstanceMutation"]["instance"]["config"] = json!({"agentId": "atlas"});
+    writer
+        .request("server.updateSettings", create)
+        .recv_blocking()
+        .expect("create instance");
+    let settings = next();
+    assert_eq!(settings["type"], "settingsUpdated");
+    assert!(snapshot.apply(&settings));
+    assert_eq!(
+        snapshot.settings["providerInstances"]["acp-atlas"]["displayName"],
+        "Work"
+    );
+    let providers = next();
+    assert_eq!(providers["type"], "providerStatuses");
+    assert!(snapshot.apply(&providers));
+    assert!(
+        snapshot
+            .providers
+            .iter()
+            .any(|entry| entry.instance_id == "acp-atlas")
+    );
+    worker.join().unwrap();
+    let config = reader
+        .request("server.getConfig", json!({}))
+        .recv_blocking()
+        .expect("refresh");
+    assert_eq!(config["settings"], snapshot.settings);
+    assert_eq!(config["keybindings"], saved["keybindings"]);
+}

@@ -332,6 +332,11 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         }
     };
     let policy = decider::RuntimePolicy {
+        acp_sessions: if matches!(command.type_tag(), "thread.stop" | "run.interrupt") {
+            acp_turn::sessions_for(&ctx.state_dir, command.thread_id()).await
+        } else {
+            Vec::new()
+        },
         granted_scopes: ctx.granted_scopes.clone(),
         thread_groups_enabled,
         provider_instances,

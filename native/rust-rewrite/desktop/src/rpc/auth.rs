@@ -80,6 +80,8 @@ fn ticket_token(value: &str) -> bool {
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
         .timeout_global(Some(TIMEOUT))
         .build()
         .into()
@@ -175,13 +177,22 @@ fn encode_form(value: &str) -> String {
     out
 }
 
-/// An agent that hands back 4xx bodies, so a refusal can say why.
-fn status_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .http_status_as_error(false)
-        .build()
-        .into()
+/// The spawned server is on this computer, even in a proxied desktop
+/// session. Keep credentials local and never follow a redirect off loopback.
+fn local_origin(origin: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("http://") else { return false };
+    authority.parse::<SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback())
+        || authority.strip_prefix("localhost:").is_some_and(|port| port.parse::<u16>().is_ok())
+}
+
+pub(crate) fn http_agent(origin: &str, timeout: Duration) -> ureq::Agent {
+    let mut builder = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false);
+    if local_origin(origin) {
+        builder = builder.proxy(None).max_redirects(0);
+    }
+    builder.build().into()
 }
 
 fn refusal(status: u16, body: &str) -> RpcError {
@@ -232,7 +243,7 @@ pub(crate) fn exchange_pairing(
         encode_form("urn:ietf:params:oauth:token-type:access_token"),
         encode_form(label),
     );
-    let mut response = status_agent()
+    let mut response = http_agent(endpoint.origin(), TIMEOUT)
         .post(format!("{}/oauth/token", endpoint.origin))
         .header("Origin", &endpoint.origin)
         .content_type("application/x-www-form-urlencoded")
@@ -263,7 +274,7 @@ pub(crate) fn exchange_pairing(
 /// `GET /api/auth/session` with a bearer: what the stored session may still
 /// do. A revoked, expired or foreign token answers `authenticated: false`.
 pub(crate) fn bearer_scopes(endpoint: &Endpoint, bearer: &str) -> Result<Scopes, RpcError> {
-    let mut response = status_agent()
+    let mut response = http_agent(endpoint.origin(), TIMEOUT)
         .get(format!("{}/api/auth/session", endpoint.origin))
         .header("Origin", &endpoint.origin)
         .header("Authorization", format!("Bearer {bearer}"))
@@ -286,7 +297,7 @@ fn ticketed_socket(
     endpoint: &Endpoint,
     credential_header: (&str, String),
 ) -> Result<WebSocket<TcpStream>, RpcError> {
-    let mut response = status_agent()
+    let mut response = http_agent(endpoint.origin(), TIMEOUT)
         .post(format!("{}/api/auth/websocket-ticket/rpc", endpoint.origin))
         .header("Origin", &endpoint.origin)
         .header(credential_header.0, credential_header.1)
@@ -320,8 +331,8 @@ fn ticketed_socket(
     let stream = TcpStream::connect_timeout(&endpoint.address, TIMEOUT)
         .and_then(|stream| {
             stream.set_nodelay(true)?;
-            // The reader wakes on this cadence to send what the views asked for.
-            stream.set_read_timeout(Some(Duration::from_millis(50)))?;
+            // The HTTP upgrade can take longer than one reader polling interval.
+            stream.set_read_timeout(Some(TIMEOUT))?;
             stream.set_write_timeout(Some(TIMEOUT))?;
             Ok::<_, io::Error>(stream)
         })
@@ -330,7 +341,14 @@ fn ticketed_socket(
         .max_frame_size(Some(MAX_FRAME))
         .max_message_size(Some(MAX_FRAME));
     let (socket, _) = client_with_config(request, stream, Some(config))
-        .map_err(|_| transport("The server rejected the RPC ticket."))?;
+        .map_err(|error| match error {
+            tungstenite::HandshakeError::Failure(tungstenite::Error::Http(_)) =>
+                transport("The server rejected the RPC ticket."),
+            _ => transport("The RPC socket handshake did not complete."),
+        })?;
+    // Once connected, wake regularly to flush requests from the UI.
+    socket.get_ref().set_read_timeout(Some(Duration::from_millis(50)))
+        .map_err(|_| transport("Could not configure the RPC socket."))?;
     Ok(socket)
 }
 
@@ -446,5 +464,15 @@ mod tests {
             RpcError::Unauthorized("scope_not_granted".into())
         );
         assert!(matches!(refusal(502, ""), RpcError::Transport(_)));
+    }
+}
+
+#[test]
+fn only_literal_loopback_origins_use_direct_local_http() {
+    for local in ["http://127.0.0.1:43831", "http://[::1]:80", "http://localhost:3773"] {
+        assert!(local_origin(local));
+    }
+    for remote in ["http://localhost.example:80", "http://127.0.0.1:80@host:80", "http://10.1.2.3:80"] {
+        assert!(!local_origin(remote));
     }
 }

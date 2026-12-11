@@ -199,7 +199,7 @@ fn run_interrupt(mut input: DecideInput<'_>) -> Step<Plan> {
     Ok(plan)
 }
 
-/// `dispatchRunInterrupt`, for a run with no provider turn to interrupt.
+/// `dispatchRunInterrupt` for an active root ACP turn or a pre-provider run.
 fn interrupt(
     input: &mut DecideInput<'_>,
     plan: &mut Plan,
@@ -267,8 +267,33 @@ fn interrupt(
                 .flatten()
         });
     if provider_turn.is_some() {
-        // Asks the provider runtime for the turn's session before interrupting it.
-        return Err(Refusal::Unported);
+        let (session, _) = input
+            .policy
+            .acp_sessions
+            .iter()
+            .find(|(_, thread)| thread == provider_thread_id)
+            .ok_or(Refusal::Unported)?;
+        let active = stop::plan_root_interrupt(
+            DecideInput {
+                state,
+                command,
+                policy: input.policy,
+                ids: input.ids,
+                now: input.now.clone(),
+            },
+            stop::ActiveInterrupt {
+                live_session_id: session,
+                supports_interrupt: true,
+                next_turn_item_ordinal: next_turn_item_ordinal(state, plan),
+            },
+            super::ids::RunId::new(run_id),
+        )
+        .map_err(|_| Refusal::Unported)?;
+        *plan = active;
+        if hold {
+            hold_stopped_thread(input, plan, &[run_id], reason)?;
+        }
+        return Ok(None);
     }
     if !is_live_run(run) {
         // Force stop picked this run before it settled.

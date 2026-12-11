@@ -68,6 +68,8 @@ pub struct RuntimePolicy {
     /// send must wait for, so `message.dispatch` need not refuse a queue it
     /// could not start. Set by `execute`, never by a caller.
     pub queue_drain_settled: bool,
+    /// Current ACP session and provider thread for the target app thread.
+    pub acp_sessions: Vec<(String, String)>,
 }
 
 /// The fields of a `ProjectStoreV2` row a decider reads.

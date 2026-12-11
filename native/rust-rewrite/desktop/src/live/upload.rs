@@ -28,11 +28,7 @@ fn read_bytes(source: &Source) -> Result<Vec<u8>, String> {
 }
 
 fn post_body(target: &UploadTarget, relative_url: &str, mime: &str, bytes: Vec<u8>) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(UPLOAD_TIMEOUT))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = crate::rpc::http_agent(&target.origin, UPLOAD_TIMEOUT);
     let response = agent
         .post(format!("{}{relative_url}", target.origin))
         .header("Origin", &target.origin)

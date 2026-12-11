@@ -51,7 +51,7 @@ pub(crate) fn encode_id_component(value: &str) -> String {
 /// Plan the narrow normal interrupt path: a running root turn with an
 /// interruptible live session and no queue hold or delegated cohort.
 pub fn plan_active_interrupt(
-    mut input: DecideInput<'_>,
+    input: DecideInput<'_>,
     facts: ActiveInterrupt<'_>,
 ) -> Result<Plan, InterruptUnavailable> {
     use InterruptUnavailable as Unavailable;
@@ -70,6 +70,17 @@ pub fn plan_active_interrupt(
     let id = cmd
         .id_field::<RunId>("runId")
         .map_err(|_| Unavailable::RunNotInterruptible)?;
+    plan_root_interrupt(input, facts, id)
+}
+
+pub(super) fn plan_root_interrupt(
+    mut input: DecideInput<'_>,
+    facts: ActiveInterrupt<'_>,
+    id: RunId,
+) -> Result<Plan, InterruptUnavailable> {
+    use InterruptUnavailable as Unavailable;
+    let cmd = input.command;
+    let state = input.state;
     let run = state.run(&id).ok_or(Unavailable::RunNotInterruptible)?;
     if field(run, "status") != Some("running") {
         return Err(Unavailable::RunNotInterruptible);
