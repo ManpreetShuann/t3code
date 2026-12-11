@@ -41,6 +41,7 @@ pub(crate) struct Row {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) pinned: bool,
+    pub(crate) pin_order_key: Option<String>,
     pub(crate) archived: bool,
     pub(crate) pill: Option<Pill>,
     pub(crate) snoozed: Option<String>,
@@ -64,6 +65,7 @@ fn row(thread: &ThreadEntry, now_ms: i64) -> Row {
         id: thread.id.clone(),
         title: thread.title.clone(),
         pinned: thread.is_pinned(),
+        pin_order_key: thread.pin_order_key.clone(),
         archived: thread.archived_at.is_some(),
         pill: status_pill(thread),
         snoozed,
@@ -303,6 +305,7 @@ mod tests {
         let clock = Clock { now_ms: NOW, offset_minutes: 0 };
         let presets = snooze::resolve_presets(&snooze::DEFAULT_PRESETS, clock);
         let plain = Row {
+            pin_order_key: None,
             id: "t".into(),
             title: "T".into(),
             pinned: false,

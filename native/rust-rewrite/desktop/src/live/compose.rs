@@ -214,6 +214,28 @@ impl Actions {
 }
 
 impl LiveStore {
+    /// Run the commands of a sidebar drop in order, stopping at the first the server refuses.
+    pub(crate) fn dispatch_in_order(
+        &mut self,
+        commands: Vec<Value>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let Some(actions) = self.actions() else {
+            return Task::ready(Err("The server is not connected.".to_owned()));
+        };
+        cx.spawn(async move |this, cx| {
+            let mut result = Ok(());
+            for command in commands {
+                if let Err(error) = actions.dispatch(command).await {
+                    result = Err(error);
+                    break;
+                }
+            }
+            let _ = this.update(cx, |store, cx| store.finish(&result, cx));
+            result
+        })
+    }
+
     /// The composer's Send in the open thread, with its controls.
     pub(crate) fn send_composed(
         &mut self,

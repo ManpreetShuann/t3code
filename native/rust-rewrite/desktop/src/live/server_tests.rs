@@ -755,3 +755,61 @@ fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
         assert!(!message.is_empty());
     }
 }
+
+#[test]
+fn dropping_threads_pins_and_reorders_them_on_the_real_server() {
+    use crate::app::logic::sidebar_drag::{Member, plan_drop};
+
+    let harness = Harness::new("pin-drag");
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions();
+    let mut ids = Vec::new();
+    for title in ["one", "two", "three"] {
+        let id = block_on(actions.create_thread(PROJECT, None, Some(title))).expect("thread.create");
+        ids.push(id);
+    }
+    assert!(session.wait_until(WAIT, |s| s.shell.sidebar()[0].threads.len() == 3));
+
+    let run = |session: &mut LiveSession, active: &str, target: &str| {
+        let sidebar = session.shell.sidebar();
+        let members: Vec<Member<'_>> = sidebar[0]
+            .threads
+            .iter()
+            .map(|thread| Member {
+                id: &thread.id,
+                pinned: thread.is_pinned(),
+                key: thread.pin_order_key.as_deref(),
+            })
+            .collect();
+        let steps = plan_drop(&members, active, target);
+        assert!(!steps.is_empty(), "{active} on {target} planned nothing");
+        for step in steps {
+            block_on(actions.dispatch(step.command(&commands::new_id()))).expect("the drop's command");
+        }
+    };
+    let order = |session: &LiveSession| -> Vec<String> {
+        session.shell.sidebar()[0].threads.iter().map(|thread| thread.id.clone()).collect()
+    };
+
+    block_on(actions.thread_action(ThreadAction::Pin, &ids[0])).expect("pin");
+    assert!(session.wait_until(WAIT, |s| s.shell.thread(&ids[0]).is_some_and(|t| t.is_pinned())));
+    let rest: Vec<String> = order(&session).into_iter().filter(|id| *id != ids[0]).collect();
+
+    run(&mut session, &rest[0], &ids[0]);
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.thread(&rest[0]).is_some_and(|t| t.is_pinned())),
+        "the dropped thread was never pinned"
+    );
+    assert_eq!(order(&session)[..2], [rest[0].clone(), ids[0].clone()], "the pin went above its target");
+
+    run(&mut session, &ids[0], &rest[0]);
+    assert!(
+        session.wait_until(WAIT, |s| s.shell.sidebar()[0].threads[0].id == ids[0]),
+        "the reorder never reached the sidebar: {:?}",
+        order(&session)
+    );
+}

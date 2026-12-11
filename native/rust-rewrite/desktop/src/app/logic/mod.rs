@@ -11,6 +11,7 @@ pub(crate) mod model_picker;
 pub(crate) mod palette;
 pub(crate) mod palette_search;
 pub(crate) mod pin_order;
+pub(crate) mod sidebar_drag;
 pub(crate) mod project_picker;
 pub(crate) mod pull_request_ref;
 pub(crate) mod new_thread_workspace;

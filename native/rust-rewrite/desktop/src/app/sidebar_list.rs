@@ -1,6 +1,8 @@
 //! The sidebar's project and thread list with its archived view, row menu and snooze, after
 //! `Sidebar.tsx`. What it lists and offers is `logic::sidebar`. Nothing here has been seen on a screen.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, MouseButton, Render, SharedString,
     Subscription, Window, div, prelude::*, px, rgba,
@@ -15,6 +17,7 @@ use crate::{
 use super::{
     logic::{
         sidebar::{self, MenuAction, MenuItem, Row},
+        sidebar_drag::{self, Member},
         snooze,
     },
     theme::{METRICS, Theme, current},
@@ -27,6 +30,31 @@ pub(crate) struct NewThread(pub(crate) String);
 pub(crate) const ROW_HEIGHT: f32 = 32.;
 pub(crate) const PROJECT_ROW_HEIGHT: f32 = 28.;
 pub(crate) const MENU_ROW_HEIGHT: f32 = 28.;
+
+/// A thread row being dragged: it can drop on another row of its project.
+struct DraggedThread {
+    id: String,
+    project_id: String,
+    title: SharedString,
+}
+
+impl Render for DraggedThread {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = current(cx);
+        div()
+            .px_2()
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .rounded(px(METRICS.radius_md))
+            .border_1()
+            .border_color(rgba(theme.sidebar_border))
+            .bg(rgba(theme.sidebar_control_surface))
+            .text_size(px(METRICS.text_sm))
+            .text_color(rgba(theme.sidebar_foreground))
+            .child(self.title.clone())
+    }
+}
 
 struct OpenMenu {
     row: Row,
@@ -219,8 +247,39 @@ impl SidebarList {
         )
     }
 
-    fn thread_row(&self, row: Row, selected: bool, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// A thread dropped on another row of its project: pin, move within the pins, or unpin.
+    fn drop_thread(&mut self, dragged: &DraggedThread, target: &Row, siblings: &[Member<'_>], cx: &mut Context<Self>) {
+        let steps = sidebar_drag::plan_drop(siblings, &dragged.id, &target.id);
+        if steps.is_empty() {
+            return;
+        }
+        let commands = steps
+            .iter()
+            .map(|step| step.command(&crate::live::commands::new_id()))
+            .collect();
+        self.store
+            .update(cx, |store, cx| store.dispatch_in_order(commands, cx))
+            .detach();
+    }
+
+    fn thread_row(
+        &self,
+        row: Row,
+        project_id: String,
+        siblings: Rc<Vec<Row>>,
+        selected: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let open = row.id.clone();
+        let dragged = DraggedThread {
+            id: row.id.clone(),
+            project_id: project_id.clone(),
+            title: row.title.clone().into(),
+        };
+        let drop_target = row.clone();
+        let drop_project = project_id.clone();
+        let siblings_for_drop = siblings.clone();
         let menu_row = row.clone();
         let menu_open = self.menu.as_ref().is_some_and(|menu| menu.row.id == row.id);
         let item = div()
@@ -252,6 +311,32 @@ impl SidebarList {
                         .text_color(rgba(theme.sidebar_muted_foreground))
                         .child(pill.label),
                 )
+            })
+            .when(!self.archived, |el| {
+                el.on_drag(dragged, |dragged, _, _, cx| {
+                    cx.new(|_| DraggedThread {
+                        id: dragged.id.clone(),
+                        project_id: dragged.project_id.clone(),
+                        title: dragged.title.clone(),
+                    })
+                })
+                .drag_over::<DraggedThread>(move |style, dragged, _, _| {
+                    if dragged.project_id == project_id {
+                        style.bg(rgba(theme.sidebar_row_hover))
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |list, dragged: &DraggedThread, _, cx| {
+                    if dragged.project_id != drop_project {
+                        return;
+                    }
+                    let members: Vec<Member<'_>> = siblings_for_drop
+                        .iter()
+                        .map(|row| Member { id: &row.id, pinned: row.pinned, key: row.pin_order_key.as_deref() })
+                        .collect();
+                    list.drop_thread(dragged, &drop_target, &members, cx);
+                }))
             })
             .on_click(cx.listener(move |list, _, _, cx| {
                 list.menu = None;
@@ -352,10 +437,18 @@ impl Render for SidebarList {
                                         )
                                     }),
                             )
-                            .children(group.rows.into_iter().map(|row| {
-                                let active = selected.as_deref() == Some(row.id.as_str());
-                                self.thread_row(row, active, theme, cx)
-                            }))
+                            .children({
+                                let project_id = group.project_id.clone();
+                                let siblings = Rc::new(group.rows.clone());
+                                group
+                                    .rows
+                                    .into_iter()
+                                    .map(|row| {
+                                        let active = selected.as_deref() == Some(row.id.as_str());
+                                        self.thread_row(row, project_id.clone(), siblings.clone(), active, theme, cx)
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
                     }))
                     .when(empty, |el| {
                         el.child(
