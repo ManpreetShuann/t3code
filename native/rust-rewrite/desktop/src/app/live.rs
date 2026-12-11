@@ -657,7 +657,7 @@ impl Render for LiveMain {
                 store.notice.clone(),
                 store.selected.clone(),
                 entry,
-                !store.shell.projects().is_empty(),
+                store.shell.projects().iter().any(|p| p.archived_at.is_none()),
             )
         };
         if self.renaming != selected { self.renaming = None; }

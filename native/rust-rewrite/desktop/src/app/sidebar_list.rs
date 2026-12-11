@@ -1,7 +1,7 @@
 //! The sidebar's project and thread list with its archived view, row menu and snooze, after
 //! `Sidebar.tsx`. What it lists and offers is `logic::sidebar`. Nothing here has been seen on a screen.
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, MouseButton, Render, SharedString,
@@ -11,7 +11,7 @@ use gpui::{
 use crate::{
     appearance::LAYOUT,
     composer::{Composer, SendRequested},
-    live::{commands::ThreadAction, store::LiveStore},
+    live::{commands::{self, ThreadAction}, store::LiveStore},
 };
 
 use super::{
@@ -66,6 +66,11 @@ struct OpenMenu {
 pub(crate) struct SidebarList {
     store: Entity<LiveStore>,
     archived: bool,
+    collapsed: HashSet<String>,
+    project_menu: Option<String>,
+    project_name: Entity<Composer>,
+    updating: bool,
+    project_error: Option<String>,
     folder: Entity<Composer>,
     adding: bool,
     saving: bool,
@@ -84,7 +89,9 @@ impl SidebarList {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
         let custom = cx.new(|cx| Composer::with_placeholder("90m, 2h, 1d or 2026-03-12 09:30", true, cx));
         let folder = cx.new(|cx| Composer::with_placeholder("Folder on server", false, cx));
+        let project_name = cx.new(|cx| Composer::with_placeholder("Project name", false, cx));
         let subscriptions = vec![
+            cx.subscribe(&project_name, |list, _, _: &SendRequested, cx| list.save_name(cx)),
             cx.subscribe(&folder, |list, _, _: &SendRequested, cx| list.add_project(cx)),
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&custom, |list, _, _: &SendRequested, cx| list.submit_custom(cx)),
@@ -92,6 +99,11 @@ impl SidebarList {
         Self {
             store,
             archived: false,
+            collapsed: HashSet::new(),
+            project_menu: None,
+            project_name,
+            updating: false,
+            project_error: None,
             folder,
             adding: false,
             saving: false,
@@ -102,6 +114,83 @@ impl SidebarList {
             presets: snooze::DEFAULT_PRESETS.to_vec(),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn save_name(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.project_menu.clone() else { return; };
+        let name = self.project_name.read(cx).draft().trim().to_owned();
+        if name.is_empty() {
+            self.project_error = Some("Enter a project name.".into());
+            cx.notify();
+            return;
+        }
+        self.update_project(commands::project_rename(&commands::new_id(), &id, &name), cx);
+    }
+
+    fn update_project(&mut self, change: serde_json::Value, cx: &mut Context<Self>) {
+        if self.updating { return; }
+        let Some(actions) = self.store.read(cx).actions() else {
+            self.project_error = Some("Reconnect to the server and try again.".into());
+            cx.notify();
+            return;
+        };
+        let archive = (change["archived"] == true)
+            .then(|| change["projectId"].as_str().map(str::to_owned)).flatten();
+        self.updating = true;
+        self.project_error = None;
+        self.project_name.update(cx, |input, cx| input.set_pending(true, false, cx));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = actions.mutate_project(change).await;
+            let _ = this.update(cx, |list, cx| {
+                list.updating = false;
+                list.project_name.update(cx, |input, cx| input.set_pending(false, false, cx));
+                match result {
+                    Ok(_) => {
+                        list.project_menu = None;
+                        if let Some(project) = archive {
+                            list.store.update(cx, |store, cx| {
+                                if store.selected.as_deref().and_then(|id| store.shell.thread(id))
+                                    .is_some_and(|thread| thread.project_id == project) {
+                                    store.clear_selection(cx);
+                                }
+                            });
+                        }
+                    }
+                    Err(error) => list.project_error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn project_controls(&self, id: String, pinned: bool, path: String, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let archive_id = id.clone();
+        let action = |name: &'static str, label: &'static str| div().id(name)
+            .px_2().py_1().rounded(px(METRICS.radius_sm)).cursor_pointer()
+            .hover(|style| style.bg(rgba(theme.accent))).child(label);
+        div().flex().flex_col().gap_1().p_2().rounded(px(METRICS.radius_lg))
+            .border_1().border_color(rgba(theme.border)).bg(rgba(theme.card))
+            .text_size(px(METRICS.text_xs))
+            .child(self.project_name.clone())
+            .child(div().text_color(rgba(theme.muted_foreground)).overflow_hidden().child(path.clone()))
+            .child(div().flex().items_center().gap_1()
+                .child(action("rename-project", if self.updating { "Saving…" } else { "Save" })
+                    .text_color(rgba(theme.primary)).on_click(cx.listener(|list, _, _, cx| list.save_name(cx))))
+                .child(action("pin-project", if pinned { "Unpin" } else { "Pin" })
+                    .on_click(cx.listener(move |list, _, _, cx| {
+                        list.update_project(commands::project_flag(&commands::new_id(), &id, "pinned", !pinned), cx);
+                    })))
+                .child(action("copy-project-path", "Copy path")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                    }))))
+            .child(action("archive-project", "Archive project")
+                .on_click(cx.listener(move |list, _, _, cx| {
+                    list.update_project(commands::project_flag(&commands::new_id(), &archive_id, "archived", true), cx);
+                })))
+            .children(self.project_error.clone().map(|message| div().text_color(rgba(theme.error)).child(message)))
+            .into_any_element()
     }
 
     fn add_project(&mut self, cx: &mut Context<Self>) {
@@ -119,15 +208,19 @@ impl SidebarList {
             return;
         };
         let existing = store.shell.projects().iter()
-            .find(|p| p.workspace_root == path && p.archived_at.is_none())
-            .map(|p| p.id.clone());
+            .filter(|p| p.workspace_root == path)
+            .min_by_key(|p| p.archived_at.is_some())
+            .map(|p| (p.id.clone(), p.archived_at.is_some()));
         self.saving = true;
         self.add_error = None;
         self.folder.update(cx, |field, cx| field.set_pending(true, false, cx));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = match existing {
-                Some(id) => Ok(id),
+                Some((id, false)) => Ok(id),
+                Some((id, true)) => actions.mutate_project(commands::project_flag(
+                    &commands::new_id(), &id, "archived", false,
+                )).await.map(|_| id),
                 None => actions.add_project(&title, &path).await,
             };
             let _ = this.update(cx, |list, cx| {
@@ -137,6 +230,7 @@ impl SidebarList {
                     Ok(id) => {
                         list.adding = false;
                         list.archived = false;
+                        list.collapsed.remove(&id);
                         cx.emit(NewThread(id));
                     }
                     Err(error) => list.add_error = Some(error),
@@ -519,7 +613,10 @@ impl Render for SidebarList {
             )
         };
         let archived = self.archived;
-        let empty = groups.is_empty();
+        let hidden: Vec<_> = self.store.read(cx).shell.projects().iter()
+            .filter(|p| archived && p.archived_at.is_some())
+            .map(|p| (p.id.clone(), p.title.clone())).collect();
+        let empty = groups.is_empty() && hidden.is_empty();
         div()
             .flex()
             .flex_col()
@@ -539,8 +636,11 @@ impl Render for SidebarList {
                     .hover(|style| style.text_color(rgba(theme.sidebar_foreground)))
                     .gap_2()
                     .child(icon(if archived { Icon::ChevronLeft } else { Icon::RotateCcw }, 14., theme.sidebar_icon))
-                    .child(if archived { "Back to threads" } else { "Archived threads" })
+                    .child(if archived { "Back to threads" } else { "Archive" })
                     .on_click(cx.listener(|list, _, _, cx| {
+                        if list.updating { return; }
+                        list.project_menu = None;
+                        list.project_error = None;
                         list.archived = !list.archived;
                         list.menu = None;
                         cx.notify();
@@ -555,8 +655,32 @@ impl Render for SidebarList {
                     .min_h_0()
                     .overflow_y_scroll()
                     .gap_1()
+                    .children(if archived { self.project_error.clone() } else { None }
+                        .map(|e| div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.error)).child(e)))
+                    .children(hidden.into_iter().map(|(id, title)| {
+                        div().flex().items_center().gap_2().px_2().py_1()
+                            .text_size(px(METRICS.text_xs))
+                            .child(icon(Icon::Folder, 14., theme.sidebar_icon))
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(title))
+                            .child(div().id(SharedString::from(format!("restore-project-{id}")))
+                                .cursor_pointer().text_color(rgba(theme.primary)).child("Restore")
+                                .on_click(cx.listener(move |list, _, _, cx| {
+                                    list.update_project(commands::project_flag(
+                                        &commands::new_id(), &id, "archived", false,
+                                    ), cx);
+                                })))
+                    }))
                     .children(groups.into_iter().map(|group| {
                         let new_id = group.project_id.clone();
+                        let toggle_id = new_id.clone();
+                        let edit_id = new_id.clone();
+                        let title = group.title.clone();
+                        let collapsed = self.collapsed.contains(&new_id);
+                        let project = self.store.read(cx).shell.project(&new_id);
+                        let pinned = project.is_some_and(|p| p.pinned_at.is_some());
+                        let controls = project.filter(|_| self.project_menu.as_ref() == Some(&new_id))
+                            .map(|p| p.workspace_root.clone())
+                            .map(|path| self.project_controls(new_id.clone(), pinned, path, theme, cx));
                         div()
                             .flex()
                             .flex_col()
@@ -569,10 +693,34 @@ impl Render for SidebarList {
                                     .text_size(px(METRICS.text_xs))
                                     .text_color(rgba(theme.sidebar_muted_foreground))
                                     .gap_2().mt_2()
-                                    .child(icon(Icon::Folder, 15., theme.sidebar_icon))
-                                    .child(div().flex_1().min_w_0().overflow_hidden()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgba(theme.sidebar_foreground)).child(group.title))
+                                    .child(div().id(SharedString::from(format!("project-{toggle_id}")))
+                                        .flex().flex_1().gap_2().items_center().min_w_0().overflow_hidden().cursor_pointer()
+                                        .font_weight(gpui::FontWeight::MEDIUM).text_color(rgba(theme.sidebar_foreground))
+                                        .child(icon(if collapsed { Icon::ChevronRight } else { Icon::Folder },
+                                            15., if pinned { theme.primary } else { theme.sidebar_icon }))
+                                        .child(group.title)
+                                        .on_click(cx.listener(move |list, _, _, cx| {
+                                            if !list.collapsed.remove(&toggle_id) { list.collapsed.insert(toggle_id.clone()); }
+                                            cx.notify();
+                                        })))
+                                    .when(!archived, |el| el.child(
+                                        div().id(SharedString::from(format!("edit-project-{edit_id}")))
+                                            .px_1().cursor_pointer().child("•••")
+                                            .hover(|s| s.text_color(rgba(theme.sidebar_foreground)))
+                                            .on_click(cx.listener(move |list, _, window, cx| {
+                                                if list.updating { return; }
+                                                list.project_error = None;
+                                                if list.project_menu.as_ref() == Some(&edit_id) {
+                                                    list.project_menu = None;
+                                                } else {
+                                                    list.project_menu = Some(edit_id.clone());
+                                                    list.project_name.update(cx, |input, cx| {
+                                                        input.set_draft(&title, cx);
+                                                        input.focus(window);
+                                                    });
+                                                }
+                                                cx.notify();
+                                            }))))
                                     .when(!archived, |el| {
                                         el.child(
                                             div()
@@ -583,13 +731,16 @@ impl Render for SidebarList {
                                                     style.text_color(rgba(theme.sidebar_foreground))
                                                 })
                                                 .child(icon(Icon::Plus, 15., theme.sidebar_icon))
-                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                .on_click(cx.listener(move |list, _, _, cx| {
+                                                    list.collapsed.remove(&new_id);
+                                                    cx.notify();
                                                     cx.emit(NewThread(new_id.clone()));
                                                 })),
                                         )
                                     }),
                             )
-                            .children({
+                            .children(controls)
+                            .when(!collapsed, |container| container.children({
                                 let project_id = group.project_id.clone();
                                 let siblings = Rc::new(group.rows.clone());
                                 group
@@ -600,7 +751,7 @@ impl Render for SidebarList {
                                         self.thread_row(row, project_id.clone(), siblings.clone(), active, theme, cx)
                                     })
                                     .collect::<Vec<_>>()
-                            })
+                            }))
                     }))
                     .when(empty, |el| {
                         el.child(
@@ -609,7 +760,7 @@ impl Render for SidebarList {
                                 .py_2()
                                 .text_size(px(METRICS.text_xs))
                                 .text_color(rgba(theme.sidebar_muted_foreground))
-                                .child(if archived { "No archived threads" } else { "No projects yet" }),
+                                .child(if archived { "No archived projects or threads" } else { "No projects yet" }),
                         )
                     }),
             )
