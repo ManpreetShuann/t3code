@@ -79,6 +79,8 @@ pub(crate) struct View {
     cleanup: system::Cleanup,
     tools: tools::Tools,
     form: Option<task_form::TaskForm>,
+    rename_inputs: std::collections::HashMap<String, Entity<crate::composer::Composer>>,
+    rename_subscriptions: Vec<gpui::Subscription>,
     work: Vec<Task<()>>,
 }
 
@@ -102,6 +104,8 @@ impl Screen for View {
             cleanup: system::Cleanup::default(),
             tools: tools::Tools::default(),
             form: None,
+            rename_inputs: std::collections::HashMap::new(),
+            rename_subscriptions: Vec::new(),
             work: Vec::new(),
         };
         view.local = client_settings::current(cx).values().clone();
