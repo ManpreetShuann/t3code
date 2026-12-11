@@ -840,14 +840,20 @@ impl ConfigSource {
         fixture_catalog: bool,
         fixture_keybindings: bool,
     ) -> Value {
-        let bindings = fixture_keybindings.then(default_keybinding_state);
+        let resolved;
+        let bindings = if fixture_keybindings {
+            default_keybinding_state()
+        } else {
+            resolved = self.resolved_keybindings();
+            &resolved
+        };
         json!({
             "environment": self.environment,
             "auth": auth,
             "cwd": self.cwd.to_string_lossy(),
             "keybindingsConfigPath": self.state_dir.join("keybindings.json").to_string_lossy(),
-            "keybindings": bindings.map(|config| config.keybindings.as_slice()).unwrap_or_default(),
-            "issues": bindings.map(|config| config.issues.as_slice()).unwrap_or_default(),
+            "keybindings": bindings.keybindings,
+            "issues": bindings.issues,
             "providers": if fixture_catalog {
                 public_provider_catalog(true)
             } else {
@@ -863,6 +869,19 @@ impl ConfigSource {
             },
             "settings": {},
         })
+    }
+}
+
+impl ConfigSource {
+    /// `Keybindings.loadConfigState`: the defaults, with the rules in the
+    /// keybindings file placed over them; a missing file leaves the defaults.
+    fn resolved_keybindings(&self) -> crate::keybinding_config::KeybindingsState {
+        let text = match std::fs::read_to_string(self.state_dir.join("keybindings.json")) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(String::new()),
+        };
+        crate::keybinding_config::resolve_keybindings(text.as_deref())
     }
 }
 
@@ -1594,6 +1613,29 @@ mod tests {
         assert_eq!(config["providers"].as_array().unwrap().len(), 1);
         let fixture = source.snapshot(descriptor(), true, false);
         assert_eq!(fixture["providers"][0]["instanceId"], "rust-fixture-codex");
+
+        let defaults = crate::keybinding_config::resolve_keybindings(None);
+        assert!(!defaults.keybindings.is_empty());
+        assert_eq!(
+            config["keybindings"],
+            serde_json::to_value(&defaults.keybindings).unwrap()
+        );
+        assert_eq!(config["issues"], json!([]));
+        std::fs::write(
+            dir.path().join("keybindings.json"),
+            r#"[{"key":"mod+j","command":"terminal.toggle"}, {"nope": 1}]"#,
+        )
+        .unwrap();
+        let custom = source.snapshot(descriptor(), false, false);
+        let rules = custom["keybindings"].as_array().unwrap();
+        let last = rules.last().unwrap();
+        assert_eq!(last["command"], "terminal.toggle");
+        assert_eq!(last["shortcut"]["key"], "j");
+        assert_eq!(custom["issues"][0]["kind"], "keybindings.invalid-entry");
+        std::fs::write(dir.path().join("keybindings.json"), "{").unwrap();
+        let malformed = source.snapshot(descriptor(), false, false);
+        assert_eq!(malformed["issues"][0]["kind"], "keybindings.malformed-config");
+        assert_eq!(malformed["keybindings"].as_array().unwrap().len(), defaults.keybindings.len());
     }
 
     #[test]
