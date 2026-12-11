@@ -11,8 +11,10 @@
 //! patches and are gated on the scope the server checks for that patch.
 //!
 //! Gaps: select rows show every option as a button instead of opening a menu;
-//! the Voice page has no microphone list, destination, language list, model
-//! browser or cloud key entry (audio capture is not available).
+//! the Voice page has cloud key entry and the OpenRouter model list but no
+//! microphone list, destination choice, language list or local model browser
+//! (audio capture is not available and the server's local speech routes
+//! answer `speech_unavailable`).
 
 mod licenses;
 mod projects;
@@ -589,7 +591,7 @@ impl Render for View {
                         sections.extend(self.storage_sections(theme, cx));
                     }
                     if route == "voice" && matches!(self.load, Load::Ready) {
-                        sections.push(self.cloud_speech_section(theme));
+                        sections.extend(self.cloud_speech_section(theme, cx));
                     }
                     sections
                 }

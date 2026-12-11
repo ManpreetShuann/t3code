@@ -4,6 +4,7 @@ pub(crate) mod app_menu;
 pub(crate) mod appearance_interface;
 pub(crate) mod attachments;
 pub(crate) mod branch_toolbar;
+pub(crate) mod cloud_speech;
 pub(crate) mod compose_state;
 pub(crate) mod diagnostics;
 pub(crate) mod composer_menu;
