@@ -18,7 +18,9 @@ pub(crate) enum Tone {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Attachment {
+    pub(crate) id: String,
     pub(crate) name: String,
+    pub(crate) mime_type: String,
     pub(crate) is_image: bool,
     pub(crate) size: String,
 }
@@ -133,6 +135,8 @@ fn attachments_of(item: &Value) -> Vec<Attachment> {
             attachments
                 .iter()
                 .map(|attachment| Attachment {
+                    id: text(attachment, "id").unwrap_or_default(),
+                    mime_type: text(attachment, "mimeType").unwrap_or_default(),
                     name: text(attachment, "name").unwrap_or_else(|| "attachment".into()),
                     is_image: attachment.get("type").and_then(Value::as_str) == Some("image"),
                     size: attachment_size(
@@ -538,13 +542,13 @@ mod tests {
         let rows = build_all(
             &[
                 json!({"id": "u1", "type": "user_message", "text": "a", "ordinal": 1,
-                    "attachments": [{"type": "image", "name": "shot.png", "sizeBytes": 2048}, {"type": "file", "name": "n.txt", "sizeBytes": 0}]}),
+                    "attachments": [{"type": "image", "id": "a1", "mimeType": "image/png", "name": "shot.png", "sizeBytes": 2048}, {"type": "file", "name": "n.txt", "sizeBytes": 0}]}),
                 json!({"id": "u2", "type": "user_message", "text": "b", "ordinal": 2}),
             ],
             false,
         );
         let Row::User(first) = &rows[0] else { panic!("user") };
-        assert_eq!(first.attachments[0], Attachment { name: "shot.png".into(), is_image: true, size: "2 KB".into() });
+        assert_eq!(first.attachments[0], Attachment { id: "a1".into(), name: "shot.png".into(), mime_type: "image/png".into(), is_image: true, size: "2 KB".into() });
         assert_eq!(first.attachments[1].size, "0 bytes");
         assert!(!joins_previous_user(&rows, 0));
         assert!(joins_previous_user(&rows, 1));

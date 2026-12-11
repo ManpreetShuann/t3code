@@ -20,3 +20,4 @@ pub(crate) mod revert;
 pub(crate) mod empty;
 pub(crate) mod announce;
 pub(crate) mod toasts;
+pub(crate) mod thumbs;

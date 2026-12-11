@@ -9,11 +9,12 @@ use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, AppContext, Context, Entity, Image, ObjectFit, StyledImage, img, FocusHandle, FontWeight, KeyDownEvent, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder, px, relative, rgba,
 };
@@ -33,6 +34,7 @@ use super::{
     markdown_view::{self, Look},
     announce::{self, Memory},
     empty,
+    thumbs::{self, Layout},
     toasts::{self, Stack, Tone as ToastTone},
     revert::{self, Target},
     requests::{self, Draft, PendingApproval, PendingUserInput},
@@ -49,6 +51,7 @@ pub(crate) struct Transcript {
     question_focus: FocusHandle,
     announced: Memory,
     toasts: Stack,
+    pictures: HashMap<String, Picture>,
     scroll: ScrollHandle,
     expanded: HashSet<String>,
     parsed: HashMap<String, (u64, Rc<Vec<Block>>)>,
@@ -60,6 +63,12 @@ pub(crate) struct Transcript {
     seen: (usize, usize),
     ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+enum Picture {
+    Loading,
+    Ready(Arc<Image>),
+    Failed,
 }
 
 fn hash_of(text: &str) -> u64 {
@@ -87,6 +96,7 @@ impl Transcript {
             question_focus: cx.focus_handle(),
             announced: Memory::new(),
             toasts: Stack::default(),
+            pictures: HashMap::new(),
             scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
             parsed: HashMap::new(),
@@ -195,6 +205,71 @@ impl Transcript {
             })
             .collect();
         div().absolute().bottom(px(16.)).right(px(16.)).w(px(360.)).flex().flex_col().gap(px(8.)).children(items).into_any_element()
+    }
+
+    /// Starts the download of an image attachment the first time a row shows it.
+    fn load_picture(&mut self, attachment: &timeline::Attachment, cx: &mut Context<Self>) {
+        if self.pictures.contains_key(&attachment.id) || attachment.id.is_empty() {
+            return;
+        }
+        let Some(format) = thumbs::format_of(&attachment.mime_type, &attachment.name) else {
+            self.pictures.insert(attachment.id.clone(), Picture::Failed);
+            return;
+        };
+        let (client, origin) = {
+            let store = self.store.read(cx);
+            (store.client(), store.origin.clone())
+        };
+        let Some(client) = client else { return };
+        self.pictures.insert(attachment.id.clone(), Picture::Loading);
+        let id = attachment.id.clone();
+        let (tag, payload) = thumbs::create_url_request(&attachment.id, &attachment.name, &attachment.mime_type);
+        cx.spawn(async move |this, cx| {
+            let url = client.request(tag, payload).recv().await.ok().and_then(|reply| thumbs::relative_url(&reply));
+            let bytes = match url {
+                Some(url) => cx.background_executor().spawn(async move { thumbs::download(&origin, &url) }).await.ok(),
+                None => None,
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.pictures.insert(
+                    id,
+                    match bytes {
+                        Some(bytes) => Picture::Ready(Arc::new(Image::from_bytes(format, bytes))),
+                        None => Picture::Failed,
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn picture(&self, attachment: &timeline::Attachment, width: Option<f32>, height: Option<f32>, theme: Theme) -> AnyElement {
+        let frame = div().overflow_hidden().rounded(px(METRICS.radius_lg)).bg(rgba(with_alpha(theme.background, 0.7)));
+        let frame = match width {
+            Some(width) => frame.w(px(width)),
+            None => frame,
+        };
+        let frame = match height {
+            Some(height) => frame.h(px(height)),
+            None => frame,
+        };
+        match self.pictures.get(&attachment.id) {
+            Some(Picture::Ready(image)) => frame.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)).into_any_element(),
+            _ => frame
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(rgba(with_alpha(theme.border, 0.8)))
+                .text_size(px(METRICS.text_xs))
+                .text_color(rgba(theme.muted_foreground))
+                .child(match self.pictures.get(&attachment.id) {
+                    Some(Picture::Failed) => attachment.name.clone(),
+                    _ => "Loading\u{2026}".to_owned(),
+                })
+                .into_any_element(),
+        }
     }
 
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -436,7 +511,37 @@ impl Transcript {
         let expanded = self.expanded.contains(&format!("full-{id}"));
         let user_look = Look { color: theme.message_foreground, ..look.clone() };
         let body = self.markdown(&format!("user-{id}"), &message.text, true, &user_look, window, cx);
-        let attachments = message.attachments.iter().map(|attachment| {
+        for attachment in message.attachments.iter().filter(|attachment| attachment.is_image) {
+            self.load_picture(attachment, cx);
+        }
+        let images: Vec<&timeline::Attachment> = message.attachments.iter().filter(|attachment| attachment.is_image).collect();
+        let standalone = message.text.trim().is_empty() && images.len() == message.attachments.len();
+        let media = match (images.len(), thumbs::layout(images.len(), standalone)) {
+            (0, _) => None,
+            (_, Layout::Lone) => Some(div().max_w_full().child(self.picture(images[0], None, Some(thumbs::LONE_HEIGHT), theme)).into_any_element()),
+            (_, Layout::Collage { height, tiles }) => Some(
+                div()
+                    .relative()
+                    .w(px(thumbs::COLLAGE_WIDTH))
+                    .h(px(height))
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .children(images.iter().zip(tiles).map(|(attachment, tile)| {
+                        div().absolute().left(px(tile.x)).top(px(tile.y)).child(self.picture(attachment, Some(tile.width), Some(tile.height), theme))
+                    }))
+                    .into_any_element(),
+            ),
+            (_, Layout::Grid { tile_width }) => Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(thumbs::GRID_GAP))
+                    .max_w(px(thumbs::GRID_WIDTH))
+                    .children(images.iter().map(|attachment| self.picture(attachment, Some(tile_width), Some(tile_width * 0.75), theme)))
+                    .into_any_element(),
+            ),
+        };
+        let files = message.attachments.iter().filter(|attachment| !attachment.is_image).map(|attachment| {
             div()
                 .flex()
                 .items_center()
@@ -446,7 +551,7 @@ impl Transcript {
                 .rounded(px(METRICS.radius_md))
                 .bg(rgba(with_alpha(theme.message_foreground, 0.1)))
                 .text_size(px(METRICS.text_xs))
-                .child(if attachment.is_image { "Image" } else { "File" })
+                .child("File")
                 .child(attachment.name.clone())
                 .child(div().text_color(rgba(with_alpha(theme.message_foreground, 0.6))).child(attachment.size.clone()))
         });
@@ -464,12 +569,16 @@ impl Transcript {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .p(px(USER_BUBBLE_PADDING))
-                    .rounded(px(USER_BUBBLE_RADIUS))
-                    .when(joined, |bubble| bubble.rounded_tr(px(USER_BUBBLE_JOINED_RADIUS)))
-                    .bg(rgba(theme.message_surface))
+                    .when(!standalone, |bubble| {
+                        bubble
+                            .p(px(USER_BUBBLE_PADDING))
+                            .rounded(px(USER_BUBBLE_RADIUS))
+                            .when(joined, |bubble| bubble.rounded_tr(px(USER_BUBBLE_JOINED_RADIUS)))
+                            .bg(rgba(theme.message_surface))
+                    })
                     .text_color(rgba(theme.message_foreground))
-                    .children(attachments)
+                    .children(media)
+                    .children(files)
                     .child(div().id(SharedString::from(format!("body-{id}"))).when(collapsible && !expanded, |body| body.max_h(px(176.)).overflow_hidden()).child(body))
                     .when(collapsible, |bubble| {
                         bubble.child(
