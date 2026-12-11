@@ -1,0 +1,448 @@
+[
+ {
+  "name": "plain",
+  "kind": "pull",
+  "input": "[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1}]",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "plain",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1}]}",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "trailingNewline",
+  "kind": "pull",
+  "input": "[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\\n\",\"additions\":1,\"deletions\":1}]",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "trailingNewline",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\\n\",\"additions\":1,\"deletions\":1}]}",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "added",
+  "kind": "pull",
+  "input": "[{\"filename\":\"new.txt\",\"status\":\"added\",\"patch\":\"@@ -0,0 +1 @@\\n+x\",\"additions\":1,\"deletions\":0}]",
+  "output": {
+   "patch": "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "added",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"new.txt\",\"status\":\"added\",\"patch\":\"@@ -0,0 +1 @@\\n+x\",\"additions\":1,\"deletions\":0}]}",
+  "output": {
+   "patch": "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "removed",
+  "kind": "pull",
+  "input": "[{\"filename\":\"gone.txt\",\"status\":\"removed\",\"patch\":\"@@ -1 +0,0 @@\\n-x\",\"additions\":0,\"deletions\":1}]",
+  "output": {
+   "patch": "diff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "removed",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"gone.txt\",\"status\":\"removed\",\"patch\":\"@@ -1 +0,0 @@\\n-x\",\"additions\":0,\"deletions\":1}]}",
+  "output": {
+   "patch": "diff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "renamedPure",
+  "kind": "pull",
+  "input": "[{\"filename\":\"b.txt\",\"status\":\"renamed\",\"patch\":null,\"additions\":0,\"deletions\":0,\"previous_filename\":\"a.txt\"}]",
+  "output": {
+   "patch": "diff --git a/a.txt b/b.txt\nsimilarity index 100%\nrename from a.txt\nrename to b.txt\n--- a/a.txt\n+++ b/b.txt\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "renamedPure",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"b.txt\",\"status\":\"renamed\",\"patch\":null,\"additions\":0,\"deletions\":0,\"previous_filename\":\"a.txt\"}]}",
+  "output": {
+   "patch": "diff --git a/a.txt b/b.txt\nsimilarity index 100%\nrename from a.txt\nrename to b.txt\n--- a/a.txt\n+++ b/b.txt\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "renamedChanged",
+  "kind": "pull",
+  "input": "[{\"filename\":\"b.txt\",\"status\":\"renamed\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1,\"previous_filename\":\"a.txt\"}]",
+  "output": {
+   "patch": "diff --git a/a.txt b/b.txt\nsimilarity index 0%\nrename from a.txt\nrename to b.txt\n--- a/a.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "renamedChanged",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"b.txt\",\"status\":\"renamed\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1,\"previous_filename\":\"a.txt\"}]}",
+  "output": {
+   "patch": "diff --git a/a.txt b/b.txt\nsimilarity index 0%\nrename from a.txt\nrename to b.txt\n--- a/a.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "renamedNoPrevious",
+  "kind": "pull",
+  "input": "[{\"filename\":\"b.txt\",\"status\":\"renamed\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1,\"previous_filename\":\"\"}]",
+  "output": {
+   "patch": "diff --git a/b.txt b/b.txt\nsimilarity index 0%\nrename from b.txt\nrename to b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "renamedNoPrevious",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"b.txt\",\"status\":\"renamed\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1,\"previous_filename\":\"\"}]}",
+  "output": {
+   "patch": "diff --git a/b.txt b/b.txt\nsimilarity index 0%\nrename from b.txt\nrename to b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "binary",
+  "kind": "pull",
+  "input": "[{\"filename\":\"img.png\",\"status\":\"added\",\"additions\":0,\"deletions\":0}]",
+  "output": {
+   "patch": "diff --git a/img.png b/img.png\nnew file mode 100644\n--- /dev/null\n+++ b/img.png\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "binary",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"img.png\",\"status\":\"added\",\"additions\":0,\"deletions\":0}]}",
+  "output": {
+   "patch": "diff --git a/img.png b/img.png\nnew file mode 100644\n--- /dev/null\n+++ b/img.png\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "largeModified",
+  "kind": "pull",
+  "input": "[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"additions\":0,\"deletions\":0}]",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n",
+   "truncated": true,
+   "rawCount": 1,
+   "omittedFileStats": [
+    {
+     "path": "src/a.ts",
+     "additions": 0,
+     "deletions": 0
+    }
+   ]
+  }
+ },
+ {
+  "name": "largeModified",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"additions\":0,\"deletions\":0}]}",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n",
+   "truncated": true,
+   "rawCount": 1,
+   "omittedFileStats": [
+    {
+     "path": "src/a.ts",
+     "additions": 0,
+     "deletions": 0
+    }
+   ]
+  }
+ },
+ {
+  "name": "changedNoPatch",
+  "kind": "pull",
+  "input": "[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"\",\"additions\":3,\"deletions\":1}]",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n",
+   "truncated": true,
+   "rawCount": 1,
+   "omittedFileStats": [
+    {
+     "path": "src/a.ts",
+     "additions": 3,
+     "deletions": 1
+    }
+   ]
+  }
+ },
+ {
+  "name": "changedNoPatch",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"\",\"additions\":3,\"deletions\":1}]}",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n",
+   "truncated": true,
+   "rawCount": 1,
+   "omittedFileStats": [
+    {
+     "path": "src/a.ts",
+     "additions": 3,
+     "deletions": 1
+    }
+   ]
+  }
+ },
+ {
+  "name": "statusSpaces",
+  "kind": "pull",
+  "input": "[{\"filename\":\"src/a.ts\",\"status\":\"  RENAMED \",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1,\"previous_filename\":\"old.ts\"}]",
+  "output": {
+   "patch": "diff --git a/old.ts b/src/a.ts\nsimilarity index 0%\nrename from old.ts\nrename to src/a.ts\n--- a/old.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "statusSpaces",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"src/a.ts\",\"status\":\"  RENAMED \",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1,\"previous_filename\":\"old.ts\"}]}",
+  "output": {
+   "patch": "diff --git a/old.ts b/src/a.ts\nsimilarity index 0%\nrename from old.ts\nrename to src/a.ts\n--- a/old.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "quoted",
+  "kind": "pull",
+  "input": "[{\"filename\":\"we \\\"ird\\\"\\tname\\u0001.txt\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1},{\"filename\":\"café/🚀.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1}]",
+  "output": {
+   "patch": "diff --git \"a/we \\\"ird\\\"\\tname\\001.txt\" \"b/we \\\"ird\\\"\\tname\\001.txt\"\n--- \"a/we \\\"ird\\\"\\tname\\001.txt\"\n+++ \"b/we \\\"ird\\\"\\tname\\001.txt\"\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/café/🚀.ts b/café/🚀.ts\n--- a/café/🚀.ts\n+++ b/café/🚀.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 2,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "quoted",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"we \\\"ird\\\"\\tname\\u0001.txt\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1},{\"filename\":\"café/🚀.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1}]}",
+  "output": {
+   "patch": "diff --git \"a/we \\\"ird\\\"\\tname\\001.txt\" \"b/we \\\"ird\\\"\\tname\\001.txt\"\n--- \"a/we \\\"ird\\\"\\tname\\001.txt\"\n+++ \"b/we \\\"ird\\\"\\tname\\001.txt\"\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/café/🚀.ts b/café/🚀.ts\n--- a/café/🚀.ts\n+++ b/café/🚀.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 2,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "nullFields",
+  "kind": "pull",
+  "input": "[{\"filename\":\"src/a.ts\",\"status\":null,\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":null,\"deletions\":null,\"previous_filename\":null}]",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "nullFields",
+  "kind": "commit",
+  "input": "{\"files\":[{\"filename\":\"src/a.ts\",\"status\":null,\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":null,\"deletions\":null,\"previous_filename\":null}]}",
+  "output": {
+   "patch": "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 1,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "invalidEntries",
+  "kind": "pull",
+  "input": "[null,5,\"x\",{},{\"filename\":3},{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1.5,\"deletions\":1},{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":4,\"additions\":1,\"deletions\":1},{\"filename\":\"ok.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1}]",
+  "output": {
+   "patch": "diff --git a/ok.ts b/ok.ts\n--- a/ok.ts\n+++ b/ok.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 8,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "invalidEntries",
+  "kind": "commit",
+  "input": "{\"files\":[null,5,\"x\",{},{\"filename\":3},{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1.5,\"deletions\":1},{\"filename\":\"src/a.ts\",\"status\":\"modified\",\"patch\":4,\"additions\":1,\"deletions\":1},{\"filename\":\"ok.ts\",\"status\":\"modified\",\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",\"additions\":1,\"deletions\":1}]}",
+  "output": {
+   "patch": "diff --git a/ok.ts b/ok.ts\n--- a/ok.ts\n+++ b/ok.ts\n@@ -1 +1 @@\n-a\n+b\n",
+   "truncated": false,
+   "rawCount": 8,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "empty",
+  "kind": "pull",
+  "input": "[]",
+  "output": {
+   "patch": "",
+   "truncated": false,
+   "rawCount": 0,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "empty",
+  "kind": "commit",
+  "input": "{\"files\":[]}",
+  "output": {
+   "patch": "",
+   "truncated": false,
+   "rawCount": 0,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "notJson",
+  "kind": "pull",
+  "input": "nope",
+  "output": null
+ },
+ {
+  "name": "notJson",
+  "kind": "commit",
+  "input": "nope",
+  "output": null
+ },
+ {
+  "name": "objectForPull",
+  "kind": "pull",
+  "input": "{}",
+  "output": null
+ },
+ {
+  "name": "objectForPull",
+  "kind": "commit",
+  "input": "{}",
+  "output": {
+   "patch": "",
+   "truncated": false,
+   "rawCount": 0,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "arrayForCommit",
+  "kind": "pull",
+  "input": "[]",
+  "output": {
+   "patch": "",
+   "truncated": false,
+   "rawCount": 0,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "arrayForCommit",
+  "kind": "commit",
+  "input": "[]",
+  "output": null
+ },
+ {
+  "name": "nullFiles",
+  "kind": "pull",
+  "input": "{\"files\":null}",
+  "output": null
+ },
+ {
+  "name": "nullFiles",
+  "kind": "commit",
+  "input": "{\"files\":null}",
+  "output": {
+   "patch": "",
+   "truncated": false,
+   "rawCount": 0,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "noFiles",
+  "kind": "pull",
+  "input": "{}",
+  "output": null
+ },
+ {
+  "name": "noFiles",
+  "kind": "commit",
+  "input": "{}",
+  "output": {
+   "patch": "",
+   "truncated": false,
+   "rawCount": 0,
+   "omittedFileStats": []
+  }
+ },
+ {
+  "name": "filesNotArray",
+  "kind": "pull",
+  "input": "{\"files\":3}",
+  "output": null
+ },
+ {
+  "name": "filesNotArray",
+  "kind": "commit",
+  "input": "{\"files\":3}",
+  "output": null
+ }
+]

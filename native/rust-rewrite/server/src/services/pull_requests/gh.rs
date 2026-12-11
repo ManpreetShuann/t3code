@@ -428,6 +428,85 @@ pub async fn rest(
         .map_err(|_| errors::operation(operation, "GitHub's answer was not JSON."))
 }
 
+/// A REST answer read as text, cut at a byte limit.
+pub struct Text {
+    pub body: String,
+    pub truncated: bool,
+}
+
+/// Why a text read failed. `Response` is a refusal by the host's REST API, which a caller may
+/// answer another way (`GitHubApiResponseError`); anything else (a missing credential, a
+/// timeout, a gone change request) ends the read.
+pub enum TextFailure {
+    Response(Value),
+    Other(Value),
+}
+
+impl TextFailure {
+    pub fn into_error(self) -> Value {
+        match self {
+            TextFailure::Response(error) | TextFailure::Other(error) => error,
+        }
+    }
+}
+
+/// One REST GET whose answer is not decoded: a patch, or a page the caller decodes itself.
+/// `accept` replaces the default media type, as the original's `rest` accepts it.
+pub async fn rest_text(
+    credential: &Credential,
+    operation: &str,
+    path: &str,
+    accept: Option<&str>,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Text, TextFailure> {
+    let env = credential_env(credential);
+    let env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let accept_header = accept.map(|media| format!("Accept: {media}"));
+    let mut args: Vec<&str> = vec!["api", "--hostname", &credential.host, "-X", "GET"];
+    if let Some(header) = &accept_header {
+        args.extend_from_slice(&["-H", header]);
+    }
+    args.push(path);
+    let output = match run_gh(&args, &env, None, timeout).await {
+        Ok(output) => output,
+        Err(Failure::Spawn) => return Err(TextFailure::Other(errors::credential_missing())),
+        Err(Failure::Timeout) => {
+            return Err(TextFailure::Other(errors::operation(
+                operation,
+                format!(
+                    "GitHub did not answer within {} seconds.",
+                    timeout.as_secs()
+                ),
+            )));
+        }
+    };
+    if !output.ok {
+        let refused = refusal(&credential.host, operation, &output.stderr);
+        let typed = refused.get("_tag").and_then(Value::as_str)
+            == Some("PullRequestUnavailableError")
+            || refused.get("reason").and_then(Value::as_str) == Some("not-found");
+        return Err(if typed {
+            TextFailure::Other(refused)
+        } else {
+            TextFailure::Response(refused)
+        });
+    }
+    let mut body = output.stdout;
+    let truncated = body.len() > max_bytes;
+    if truncated {
+        let mut end = max_bytes;
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.truncate(end);
+    }
+    Ok(Text { body, truncated })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

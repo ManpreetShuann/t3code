@@ -15,6 +15,8 @@ pub(crate) mod schedule;
 pub(crate) mod store;
 mod tasks;
 mod time;
+pub(crate) mod webhook_signature;
+mod webhook_template;
 mod workflows;
 
 use std::collections::HashMap;
@@ -27,6 +29,7 @@ use serde_json::{Value, json};
 use super::{Dispatch, ServiceContext, missing_scope};
 use decode::Invalid;
 use tasks::{ScheduledTasks, TaskError};
+pub use tasks::{WebhookOutcome, WebhookTrigger};
 use workflows::Workflows;
 
 pub use host::{
@@ -293,4 +296,13 @@ pub async fn dispatch(ctx: &ServiceContext, tag: &str, payload: &Value) -> Optio
         return None;
     }
     shared(&ctx.state_dir).dispatch(ctx, tag, payload).await
+}
+
+/// A request to a webhook task's URL; see `ScheduledTasks::trigger_webhook`.
+/// Needs a Tokio runtime for the run it starts.
+pub fn trigger_webhook(state_dir: &Path, trigger: WebhookTrigger) -> WebhookOutcome {
+    match shared(state_dir).tasks() {
+        Ok(tasks) => tasks.trigger_webhook(trigger),
+        Err(_) => WebhookOutcome::Error,
+    }
 }

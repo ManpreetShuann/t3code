@@ -19,6 +19,7 @@ mod bitbucket_json;
 mod bitbucket_server;
 mod convert;
 mod decode;
+mod diff;
 mod errors;
 mod gh;
 mod git_actions;
@@ -42,6 +43,7 @@ use gh::Credential;
 use projects::Target;
 use state::Refreshes;
 
+pub use diff::{Input as DiffInput, read as read_diff};
 pub use projects::REGISTER_FILE;
 
 const READ: &str = "orchestration:read";

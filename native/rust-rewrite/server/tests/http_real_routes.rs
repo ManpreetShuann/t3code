@@ -546,12 +546,13 @@ fn webhook_delivery_checks_run_in_the_original_order() {
             &[("X-Signature", &header)],
             "{\"a\":1}",
         );
-        assert_eq!(delivered.status, 503, "{method}: {}", delivered.body);
-        assert_eq!(delivered.json(), json!({"error": "delivery_unavailable"}));
+        assert_eq!(delivered.status, 202, "{method}: {}", delivered.body);
+        assert_eq!(delivered.get("x-t3-hook-outcome"), Some("accepted"));
+        assert!(delivered.json()["deliveryId"].is_string());
     }
     assert_eq!(
         hook(address, "GET", "/api/hooks/open/open-token", &[], "").status,
-        503
+        202
     );
 }
 
