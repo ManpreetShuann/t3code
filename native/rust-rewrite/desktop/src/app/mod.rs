@@ -13,7 +13,7 @@
 mod app_menu;
 mod branch_picker;
 pub(crate) mod client_settings;
-mod chat;
+pub(crate) mod chat;
 mod command_palette;
 mod composer_bar;
 mod connections_panel;

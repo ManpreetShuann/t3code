@@ -209,7 +209,24 @@ impl Actions {
             .recv()
             .await
             .map(|_| ())
-            .map_err(super::failure)
+            .map_err(launch_failure)
+    }
+}
+
+/// A launch error nests its reason (`cause.cause`); the innermost message says what went wrong.
+pub(crate) fn deepest_message(error: &Value) -> Option<String> {
+    let inner = match error.get("cause") {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(cause) => deepest_message(cause),
+        None => None,
+    };
+    inner.or_else(|| error.get("message").and_then(Value::as_str).map(str::to_owned))
+}
+
+fn launch_failure(error: crate::rpc::RpcError) -> String {
+    match &error {
+        crate::rpc::RpcError::Failed(value) => deepest_message(value).unwrap_or_else(|| error.message()),
+        _ => error.message(),
     }
 }
 
@@ -295,6 +312,18 @@ impl LiveStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_launch_error_reports_its_innermost_reason() {
+        let error = json!({
+            "message": "Failed to launch thread",
+            "cause": {"message": "Thread launch c failed during prepare-worktree.", "cause": {"message": "git said no"}},
+        });
+        assert_eq!(super::deepest_message(&error).as_deref(), Some("git said no"));
+        assert_eq!(super::deepest_message(&json!({"message": "plain"})).as_deref(), Some("plain"));
+        let nested = json!({"message": "m", "cause": {"name": "X", "message": "x", "cause": "text"}});
+        assert_eq!(super::deepest_message(&nested).as_deref(), Some("text"));
+    }
+
     use super::*;
 
     fn options() -> ComposeOptions {

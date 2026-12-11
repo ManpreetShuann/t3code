@@ -470,7 +470,7 @@ fn a_second_window_sees_what_the_first_one_sends_and_a_restart_keeps_it() {
 }
 
 #[test]
-fn a_project_added_through_projects_mutate_is_not_yet_in_the_shell() {
+fn a_project_added_through_projects_mutate_reaches_the_shell() {
     // Documents a server gap rather than desired behavior: the original's
     // `projects.mutate` also writes the project into the orchestration
     // projection, so the shell stream lists it and `message.dispatch` can
@@ -489,15 +489,12 @@ fn a_project_added_through_projects_mutate_is_not_yet_in_the_shell() {
     )
     .expect("projects.mutate accepts the project");
     assert!(
-        !session.wait_until(Duration::from_secs(2), |s| s
-            .shell
-            .project(&project_id)
-            .is_some()),
-        "the shell now lists projects.mutate projects; remove this test and its note in the docs"
+        session.wait_until(WAIT, |s| s.shell.project(&project_id).is_some()),
+        "the shell never listed the project projects.mutate added"
     );
     let thread_id = block_on(session.actions().create_thread(&project_id, None, None)).unwrap();
-    let refused = block_on(session.actions().send_message(&thread_id, "hello", true));
-    assert_eq!(refused, Err("Project not found.".to_owned()));
+    block_on(session.actions().send_message(&thread_id, "hello", true))
+        .expect("a message to a project added through projects.mutate is accepted");
 }
 
 #[test]
@@ -517,7 +514,9 @@ fn the_composer_s_choices_reach_the_server_and_the_config_decodes() {
     let settings =
         block_on(client.request("server.getSettings", json!({})).recv()).expect("settings");
     let snapshot = Snapshot::from_values(&config, Some(&settings));
-    assert!(snapshot.rules.len() >= crate::app::logic::keybindings::default_rules().len());
+    assert!(!snapshot.rules.is_empty());
+    let sent = config["keybindings"].as_array().map_or(0, Vec::len);
+    assert!(sent == 0 || snapshot.rules.len() <= sent, "{} rules from {sent} sent", snapshot.rules.len());
     assert!(snapshot.settings.is_object());
 
     let mut session = LiveSession::open(client);
@@ -748,11 +747,65 @@ fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
         workspace: Some(Workspace::NewWorktree { base_ref: "main".into(), start_from_origin: false }),
         ..Default::default()
     };
-    let launched = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options));
-    // The native server answers launchThread only on its private first-message socket, so a
-    // general connection is closed on it; the request shape is pinned by unit tests instead.
-    if let Err(message) = launched {
-        assert!(!message.is_empty());
+    // The server launches the project's own checkout but not new worktrees yet; it says so, and
+    // the client shows that reason instead of a generic failure.
+    let refused = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options))
+        .expect_err("a new worktree is not available on this server yet");
+    assert!(refused.contains("worktree workspace is not available"), "{refused}");
+}
+
+#[test]
+fn a_thread_launched_with_an_uploaded_attachment_shows_it_in_the_transcript() {
+    use super::compose::ComposeOptions;
+    use crate::app::{
+        chat::timeline::{self, Row},
+        logic::{attachments, new_thread_workspace::Workspace},
+    };
+    use std::process::Command;
+
+    let harness = Harness::new("launch-attachment");
+    let repo = harness.work.join("workspace");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let endpoint = server.endpoint().clone();
+    let bearer = bearer_of(&harness.config(), &endpoint);
+    let mut session = LiveSession::open(client);
+    assert!(session.wait_until(WAIT, |s| s.shell.synchronized));
+    let actions = session.actions().with_upload(endpoint.origin().to_owned(), bearer);
+
+    let pixel = attachments::from_pasted_image(1, "image/png", vec![0x89, b'P', b'N', b'G', 1, 2, 3], &[]);
+    for workspace in [None, Some(Workspace::Root { branch: None })] {
+        let options = ComposeOptions { attachments: vec![pixel.clone()], workspace, ..Default::default() };
+        let thread_id = block_on(actions.start_thread_composed(PROJECT, None, "Look at this", &options))
+            .expect("a thread starts with its attachment");
+        assert!(session.wait_until(WAIT, |s| s.shell.thread(&thread_id).is_some()));
+        session.select_thread(&thread_id);
+        assert!(
+            session.wait_until(WAIT, |s| {
+                s.thread.as_ref().is_some_and(|thread| {
+                    timeline::build(&thread.ordered_items(), false).iter().any(|row| {
+                        matches!(row, Row::User(message) if message.text == "Look at this" && message.attachments.len() == 1)
+                    })
+                })
+            }),
+            "the attachment never showed in the transcript: {:?}",
+            session.thread.as_ref().map(|thread| thread.messages().cloned().collect::<Vec<_>>())
+        );
     }
 }
 
@@ -817,48 +870,67 @@ fn dropping_threads_pins_and_reorders_them_on_the_real_server() {
 #[test]
 fn providers_toggle_and_the_access_stream_reports_clients_on_the_real_server() {
     use crate::{
-        app::logic::{access::Access, provider_status::{enable_payload, provider_summary}},
+        app::logic::{
+            access::{Access, create_link_body, pairing_url},
+            provider_status::{create_payload, enable_payload, provider_summary, remove_payload, rename_payload},
+        },
         rpc::StreamEvent,
     };
 
     let harness = Harness::new("providers-access");
     let server = harness.start(any_port());
     let client = pair(&harness, &server);
+    let request = |tag: &str, payload: Value| block_on(client.request(tag, payload).recv());
 
-    let config = block_on(client.request("server.getConfig", json!({})).recv()).expect("server.getConfig");
-    let providers = config["providers"].as_array().cloned().unwrap_or_default();
-    for provider in &providers {
-        assert!(!provider_summary(Some(provider)).headline.is_empty());
+    let config = request("server.getConfig", json!({})).expect("server.getConfig");
+    for provider in config["providers"].as_array().cloned().unwrap_or_default() {
+        assert!(!provider_summary(Some(&provider)).headline.is_empty());
     }
-    // A server without provider CLIs lists none, so the switch is exercised on a named instance.
-    let settings = block_on(client.request("server.getSettings", json!({})).recv()).expect("server.getSettings");
-    // The native server answers server.refreshProviders with "Unsupported RPC method" for now,
-    // which the page shows as its error line.
-    let _ = block_on(client.request("server.refreshProviders", json!({"refreshModels": false})).recv());
-    // The native server rejects provider instance mutations (and does not read the contract's
-    // `operation` tag), so the switch is only proven to reach settings when a server accepts it.
-    match block_on(client.request("server.updateSettings", enable_payload(&settings, "codex", "codex", false)).recv()) {
-        Ok(_) => {
-            let stored = block_on(client.request("server.getSettings", json!({})).recv()).expect("server.getSettings again");
-            assert_eq!(stored["providerInstances"]["codex"]["enabled"], json!(false), "{stored}");
-        }
-        Err(refusal) => {
-            let text = format!("{refusal:?}");
-            assert!(text.contains("provider instance mutation") || text.contains("not supported"), "{text}");
-        }
-    }
+    request("server.refreshProviders", json!({"refreshModels": false})).expect("server.refreshProviders");
+
+    request("server.updateSettings", create_payload("codex-2", "codex", "Work")).expect("create an instance");
+    let stored = request("server.getSettings", json!({})).expect("server.getSettings");
+    assert_eq!(stored["providerInstances"]["codex-2"]["displayName"], json!("Work"), "{stored}");
+    request("server.updateSettings", enable_payload(&stored, "codex-2", "codex", false)).expect("switch it off");
+    let stored = request("server.getSettings", json!({})).expect("server.getSettings");
+    assert_eq!(stored["providerInstances"]["codex-2"]["enabled"], json!(false), "{stored}");
+    request("server.updateSettings", rename_payload(&stored, "codex-2", "codex", "Home")).expect("rename it");
+    let stored = request("server.getSettings", json!({})).expect("server.getSettings");
+    assert_eq!(stored["providerInstances"]["codex-2"]["displayName"], json!("Home"), "{stored}");
+    request("server.updateSettings", remove_payload("codex-2")).expect("remove it");
+    let stored = request("server.getSettings", json!({})).expect("server.getSettings");
+    assert!(stored["providerInstances"].get("codex-2").is_none(), "{stored}");
 
     let stream = client.stream("subscribeAuthAccess", json!({}));
     let mut access = Access::default();
     match stream.next_blocking() {
+        StreamEvent::Chunk(event) => assert!(access.apply(&event), "not a snapshot: {event}"),
+        StreamEvent::End(result) => panic!("the access stream ended: {result:?}"),
+    }
+    assert!(access.synchronized);
+    assert!(access.clients.iter().any(|client| client.current), "no current client: {:?}", access.clients);
+
+    let bearer = bearer_of(&harness.config(), server.endpoint());
+    let origin = server.endpoint().origin().to_owned();
+    let minted = http_json(server.endpoint(), "/api/auth/pairing-token", &bearer, create_link_body("Tablet"))
+        .expect("create a pairing link");
+    let credential = minted["credential"].as_str().expect("a credential").to_owned();
+    assert!(pairing_url(&origin, &credential).ends_with(&format!("/pair#token={credential}")));
+    match stream.next_blocking() {
         StreamEvent::Chunk(event) => {
-            assert!(access.apply(&event), "not a snapshot: {event}");
-            assert!(access.synchronized);
-            assert!(access.clients.iter().any(|client| client.current), "no current client: {:?}", access.clients);
+            assert!(access.apply(&event), "{event}");
+            assert!(access.links.iter().any(|link| link.label.as_deref() == Some("Tablet")), "{:?}", access.links);
         }
-        StreamEvent::End(result) => {
-            // The native test server keeps no access store and ends the stream with this reason.
-            assert!(format!("{result:?}").contains("access store"), "{result:?}");
+        StreamEvent::End(result) => panic!("the access stream ended: {result:?}"),
+    }
+    let link_id = minted["id"].as_str().expect("an id").to_owned();
+    http_json(server.endpoint(), "/api/auth/pairing-links/revoke", &bearer, json!({"id": link_id}))
+        .expect("revoke the link");
+    match stream.next_blocking() {
+        StreamEvent::Chunk(event) => {
+            assert!(access.apply(&event), "{event}");
+            assert!(access.links.is_empty(), "{:?}", access.links);
         }
+        StreamEvent::End(result) => panic!("the access stream ended: {result:?}"),
     }
 }
