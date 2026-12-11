@@ -26,3 +26,4 @@ pub(crate) mod term_keys;
 pub(crate) mod terminal_session;
 pub(crate) mod terminal;
 pub(crate) mod files;
+pub(crate) mod files_panel;

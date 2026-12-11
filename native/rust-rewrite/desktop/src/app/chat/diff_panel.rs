@@ -27,10 +27,43 @@ use super::{
     widgets,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Scope {
     Turn(u64),
     All(u64),
+    /// The working tree against HEAD, from `review.getDiffPreview`.
+    Uncommitted,
+    /// This branch against its base.
+    Branch,
+    Commit(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Commit {
+    pub(crate) sha: String,
+    pub(crate) subject: String,
+}
+
+pub(crate) fn commits_request(cwd: &str) -> (&'static str, Value) {
+    ("review.getBranchCommits", json!({"cwd": cwd}))
+}
+
+pub(crate) fn parse_commits(reply: &Value) -> Vec<Commit> {
+    reply
+        .get("commits")
+        .and_then(Value::as_array)
+        .map(|commits| {
+            commits
+                .iter()
+                .filter_map(|commit| {
+                    Some(Commit {
+                        sha: commit.get("sha")?.as_str()?.to_owned(),
+                        subject: commit.get("subject").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 enum Load {
@@ -41,7 +74,7 @@ enum Load {
 }
 
 /// The request for a scope, as DiffPanel.tsx sends it.
-pub(crate) fn request_for(thread_id: &str, scope: Scope, ignore_whitespace: bool) -> (&'static str, Value) {
+pub(crate) fn request_for(thread_id: &str, cwd: &str, scope: &Scope, ignore_whitespace: bool) -> (&'static str, Value) {
     let mut payload = match scope {
         Scope::Turn(count) => json!({
             "threadId": thread_id,
@@ -49,6 +82,9 @@ pub(crate) fn request_for(thread_id: &str, scope: Scope, ignore_whitespace: bool
             "toTurnCount": count,
         }),
         Scope::All(count) => json!({"threadId": thread_id, "toTurnCount": count}),
+        Scope::Uncommitted => json!({"cwd": cwd, "sourceKind": "working-tree"}),
+        Scope::Branch => json!({"cwd": cwd, "sourceKind": "branch-range"}),
+        Scope::Commit(sha) => json!({"cwd": cwd, "commitSha": sha}),
     };
     if ignore_whitespace {
         payload["ignoreWhitespace"] = json!(true);
@@ -56,12 +92,21 @@ pub(crate) fn request_for(thread_id: &str, scope: Scope, ignore_whitespace: bool
     let tag = match scope {
         Scope::Turn(_) => "orchestration.getTurnDiff",
         Scope::All(_) => "orchestration.getFullThreadDiff",
+        Scope::Uncommitted | Scope::Branch | Scope::Commit(_) => "review.getDiffPreview",
     };
     (tag, payload)
 }
 
 /// The patch text of a reply: the single `diff`, or the repositories' diffs in order.
 pub(crate) fn diff_text(reply: &Value) -> String {
+    if let Some(sources) = reply.get("sources").and_then(Value::as_array) {
+        return sources
+            .iter()
+            .filter_map(|source| source.get("diff").and_then(Value::as_str))
+            .filter(|diff| !diff.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let repositories: Vec<&str> = reply
         .get("repositories")
         .and_then(Value::as_array)
@@ -89,6 +134,8 @@ pub(crate) struct DiffPanel {
     ignore_whitespace: bool,
     collapsed: HashSet<String>,
     fetch: Option<Task<()>>,
+    commits: Vec<Commit>,
+    commits_fetch: Option<Task<()>>,
 }
 
 impl DiffPanel {
@@ -102,6 +149,8 @@ impl DiffPanel {
             ignore_whitespace: false,
             collapsed: HashSet::new(),
             fetch: None,
+            commits: Vec::new(),
+            commits_fetch: None,
         }
     }
 
@@ -116,31 +165,55 @@ impl DiffPanel {
         cx.notify();
     }
 
+    pub(crate) fn scope(&self) -> Option<&Scope> {
+        self.scope.as_ref()
+    }
+
     pub(crate) fn open(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = Some(scope);
         self.collapsed.clear();
+        if self.commits.is_empty() {
+            self.load_commits(cx);
+        }
         self.refresh(cx);
     }
 
+    fn load_commits(&mut self, cx: &mut Context<Self>) {
+        let (client, workspace) = {
+            let store = self.store.read(cx);
+            (store.client(), super::files_panel::workspace_of(store))
+        };
+        let (Some(client), Some((cwd, _))) = (client, workspace) else { return };
+        let (tag, payload) = commits_request(&cwd);
+        self.commits_fetch = Some(cx.spawn(async move |this, cx| {
+            if let Ok(reply) = client.request(tag, payload).recv().await {
+                let _ = this.update(cx, |panel, cx| {
+                    panel.commits = parse_commits(&reply);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(scope) = self.scope else {
+        let Some(scope) = self.scope.clone() else {
             return;
         };
-        let (client, thread_id) = {
+        let (client, thread_id, cwd) = {
             let store = self.store.read(cx);
-            (store.client(), store.selected.clone())
+            (store.client(), store.selected.clone(), super::files_panel::workspace_of(store).map(|(cwd, _)| cwd))
         };
         let (Some(client), Some(thread_id)) = (client, thread_id) else {
             self.load = Load::Failed("The server is not connected.".into());
             cx.notify();
             return;
         };
-        let (tag, payload) = request_for(&thread_id, scope, self.ignore_whitespace);
+        let (tag, payload) = request_for(&thread_id, &cwd.unwrap_or_default(), &scope, self.ignore_whitespace);
         self.load = Load::Loading;
         self.fetch = Some(cx.spawn(async move |this, cx| {
             let reply = client.request(tag, payload).recv().await;
             let _ = this.update(cx, |panel, cx| {
-                if panel.scope != Some(scope) {
+                if panel.scope.as_ref() != Some(&scope) {
                     return;
                 }
                 panel.load = match reply {
@@ -175,7 +248,7 @@ impl DiffPanel {
     fn chip(&self, id: &'static str, label: String, active: bool, theme: Theme, scope: Scope, cx: &mut Context<Self>) -> AnyElement {
         widgets::ghost(SharedString::from(format!("{id}-{label}")), &label, theme)
             .when_active(active, theme)
-            .on_click(cx.listener(move |panel, _, _, cx| panel.open(scope, cx)))
+            .on_click(cx.listener(move |panel, _, _, cx| panel.open(scope.clone(), cx)))
             .into_any_element()
     }
 
@@ -403,14 +476,27 @@ impl Render for DiffPanel {
         let fonts = style::fonts(cx);
         let turns = self.turns(cx);
         let latest = turns.last().copied();
-        let scope = self.scope;
+        let scope = self.scope.clone();
         let mut chips: Vec<AnyElement> = Vec::new();
+        chips.push(self.chip("diff-scope", "Uncommitted".into(), scope == Some(Scope::Uncommitted), theme, Scope::Uncommitted, cx));
+        chips.push(self.chip("diff-scope", "Branch".into(), scope == Some(Scope::Branch), theme, Scope::Branch, cx));
         if let Some(latest) = latest {
             chips.push(self.chip("diff-scope", "All turns".into(), matches!(scope, Some(Scope::All(_))), theme, Scope::All(latest), cx));
         }
         for turn in turns.iter().rev().take(8) {
             chips.push(self.chip("diff-scope", format!("Turn {turn}"), scope == Some(Scope::Turn(*turn)), theme, Scope::Turn(*turn), cx));
         }
+        let commit_chips: Vec<AnyElement> = self
+            .commits
+            .clone()
+            .into_iter()
+            .take(8)
+            .map(|commit| {
+                let label = format!("{} {}", commit.sha.chars().take(7).collect::<String>(), commit.subject);
+                let active = scope == Some(Scope::Commit(commit.sha.clone()));
+                self.chip("diff-commit", label, active, theme, Scope::Commit(commit.sha), cx)
+            })
+            .collect();
         let controls = vec![
             self.toggle("diff-stacked", "Stacked", !self.split, theme, cx, |panel, cx| {
                 panel.split = false;
@@ -429,10 +515,9 @@ impl Render for DiffPanel {
                 panel.refresh(cx);
             }),
             self.toggle("diff-refresh", "Refresh", false, theme, cx, |panel, cx| panel.refresh(cx)),
-            self.toggle("diff-close", "Close", false, theme, cx, |panel, cx| panel.close(cx)),
         ];
         let content: AnyElement = match &self.load {
-            Load::Idle | Load::Loading => note(theme, "Loading checkpoint diff\u{2026}"),
+            Load::Idle | Load::Loading => note(theme, "Loading diff\u{2026}"),
             Load::Failed(message) => div()
                 .px(px(12.))
                 .py(px(8.))
@@ -463,11 +548,9 @@ impl Render for DiffPanel {
         div()
             .flex()
             .flex_col()
-            .w(px(520.))
-            .flex_shrink_0()
+            .flex_1()
+            .min_w_0()
             .min_h_0()
-            .border_l_1()
-            .border_color(rgba(theme.border))
             .bg(rgba(theme.background))
             .child(
                 div()
@@ -477,8 +560,8 @@ impl Render for DiffPanel {
                     .p(px(8.))
                     .border_b_1()
                     .border_color(rgba(theme.border))
-                    .child(div().px(px(4.)).text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM).child("Changes"))
                     .child(div().flex().flex_wrap().gap(px(2.)).children(chips))
+                    .children((!commit_chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(2.)).children(commit_chips)))
                     .child(div().flex().flex_wrap().gap(px(2.)).children(controls)),
             )
             .child(div().id("diff-scroll").flex_1().min_h_0().overflow_y_scroll().child(content))
@@ -491,13 +574,36 @@ mod tests {
 
     #[test]
     fn a_turn_diffs_against_the_turn_before_and_all_turns_against_the_start() {
-        let (tag, body) = request_for("t1", Scope::Turn(3), false);
+        let (tag, body) = request_for("t1", "/w", &Scope::Turn(3), false);
         assert_eq!(tag, "orchestration.getTurnDiff");
         assert_eq!(body, json!({"threadId": "t1", "fromTurnCount": 2, "toTurnCount": 3}));
-        let (tag, body) = request_for("t1", Scope::All(5), true);
+        let (tag, body) = request_for("t1", "/w", &Scope::All(5), true);
         assert_eq!(tag, "orchestration.getFullThreadDiff");
         assert_eq!(body, json!({"threadId": "t1", "toTurnCount": 5, "ignoreWhitespace": true}));
-        assert_eq!(request_for("t1", Scope::Turn(1), false).1["fromTurnCount"], 0);
+        assert_eq!(request_for("t1", "/w", &Scope::Turn(1), false).1["fromTurnCount"], 0);
+    }
+
+    #[test]
+    fn git_scopes_ask_the_review_preview_for_the_workspace() {
+        let (tag, body) = request_for("t1", "/w", &Scope::Uncommitted, true);
+        assert_eq!(tag, "review.getDiffPreview");
+        assert_eq!(body, json!({"cwd": "/w", "sourceKind": "working-tree", "ignoreWhitespace": true}));
+        assert_eq!(request_for("t1", "/w", &Scope::Branch, false).1, json!({"cwd": "/w", "sourceKind": "branch-range"}));
+        assert_eq!(request_for("t1", "/w", &Scope::Commit("abc".into()), false).1, json!({"cwd": "/w", "commitSha": "abc"}));
+    }
+
+    #[test]
+    fn a_review_reply_carries_its_patch_in_the_sources() {
+        let reply = json!({"cwd": "/w", "sources": [{"kind": "working-tree", "diff": "one"}, {"kind": "branch-range", "diff": " "}, {"kind": "commit", "diff": "two"}]});
+        assert_eq!(diff_text(&reply), "one\ntwo");
+        assert_eq!(diff_text(&json!({"sources": []})), "");
+    }
+
+    #[test]
+    fn the_branch_commit_list_keeps_sha_and_subject() {
+        let reply = json!({"commits": [{"sha": "a1", "subject": "Fix", "committedAt": "t"}, {"subject": "no sha"}], "truncated": false});
+        assert_eq!(parse_commits(&reply), [Commit { sha: "a1".into(), subject: "Fix".into() }]);
+        assert_eq!(commits_request("/w"), ("review.getBranchCommits", json!({"cwd": "/w"})));
     }
 
     #[test]
