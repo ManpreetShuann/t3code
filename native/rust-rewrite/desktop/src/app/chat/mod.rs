@@ -30,5 +30,6 @@ pub(crate) mod files;
 pub(crate) mod item_detail;
 pub(crate) mod linked_panel;
 pub(crate) mod files_panel;
+pub(crate) mod git_actions;
 pub(crate) mod panel_tabs;
 pub(crate) mod side_panel;
