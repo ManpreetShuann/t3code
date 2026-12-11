@@ -1189,9 +1189,12 @@ impl Render for ComposerBar {
             }))
             .children(mention_menu)
             .when(self.shown_thread.is_none(), |root| root.child(self.project_picker.clone()))
-            .child(self.editor.clone())
-            .children(chips)
-            .child(controls)
+            .child(div().flex().flex_col().gap_2().p_2()
+                .rounded(px(16.)).bg(rgba(theme.card)).border_1()
+                .border_color(rgba(if self.editor.read(cx).is_focused(window) { theme.ring } else { theme.border }))
+                .child(self.editor.clone())
+                .children(chips)
+                .child(controls))
             .child(self.branch.clone())
     }
 }

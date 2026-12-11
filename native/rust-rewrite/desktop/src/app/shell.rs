@@ -16,7 +16,7 @@ use crate::appearance::{self, Appearance, LAYOUT};
 use super::{
     icons::{Icon, icon},
     AppState, DEFAULT_SCREEN, SAMPLE_THREAD_SCREEN, Screen,
-    live::{LiveMain, OpenSettingsRequested},
+    live::{AddProjectRequested, LiveMain, OpenSettingsRequested},
     sidebar_list::{self, SidebarList},
     registry::OpenScreen,
     screens,
@@ -263,14 +263,20 @@ impl Shell {
                 shell.open_thread(event.0.clone(), cx);
             })
             .detach();
-            cx.subscribe(&list, |shell, _, event: &sidebar_list::NewThread, cx| {
+            cx.subscribe_in(&list, window, |shell, _, event: &sidebar_list::NewThread, window, cx| {
                 shell.new_thread_in(Some(event.0.clone()), cx);
+                if let Some(main) = &shell.live_main { main.read(cx).focus_chat(window, cx); }
             })
             .detach();
             list
         });
 
         if let Some(main) = &live_main {
+            cx.subscribe_in(main, window, |shell, _, _: &AddProjectRequested, window, cx| {
+                if let Some(list) = &shell.sidebar_list {
+                    list.update(cx, |list, cx| list.open_folder_form(window, cx));
+                }
+            }).detach();
             cx.subscribe_in(
                 main,
                 window,
@@ -558,7 +564,7 @@ impl Shell {
                                     shell.new_thread_in(target, cx);
                                     if let Some(main) = &shell.live_main { main.read(cx).focus_chat(window, cx); }
                                 } else if let Some(list) = &shell.sidebar_list {
-                                    list.update(cx, |list, cx| list.toggle_folder(window, cx));
+                                    list.update(cx, |list, cx| list.open_folder_form(window, cx));
                                 }
                             })))) ,
             )

@@ -1,12 +1,7 @@
 //! The live chat: the main area and the sidebar's thread list, drawn from the
 //! `LiveStore` that follows the real server.
 //!
-//! The original is `ChatView` with the composer under the transcript, and
-//! `Sidebar.tsx`'s project and thread list. This is a smaller port of both:
-//! text rows, no markdown, diffs or attachments yet. Every state shown here
-//! comes from server data; nothing is synthetic. Nothing in this file has been
-//! seen on a screen.
-
+use super::icons::{Icon, icon};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, KeyDownEvent, Render,
     Subscription, Task, Window, div, prelude::*, px, rgba,
@@ -38,6 +33,8 @@ use super::{
 pub(crate) struct OpenSettingsRequested(pub(crate) String);
 
 impl EventEmitter<OpenSettingsRequested> for LiveMain {}
+pub(crate) struct AddProjectRequested;
+impl EventEmitter<AddProjectRequested> for LiveMain {}
 
 fn settings_pages() -> Vec<(&'static str, &'static str)> {
     use crate::app::Screen;
@@ -61,7 +58,9 @@ pub(crate) struct LiveMain {
     palette: Entity<CommandPalette>,
     pairing: Entity<Composer>,
     rename: Entity<Composer>,
-    renaming: bool,
+    renaming: Option<String>,
+    actions_for: Option<String>,
+    confirming_delete: bool,
     /// Where a first message goes while no thread is open.
     compose_project: Option<String>,
     transcript: Entity<Transcript>,
@@ -104,7 +103,9 @@ impl LiveMain {
             palette,
             pairing,
             rename,
-            renaming: false,
+            renaming: None,
+            actions_for: None,
+            confirming_delete: false,
             compose_project: None,
             transcript,
             _subscriptions: subscriptions,
@@ -140,6 +141,14 @@ impl LiveMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if event.keystroke.key == "escape" && (self.actions_for.is_some() || self.renaming.is_some()) {
+            self.actions_for = None;
+            self.renaming = None;
+            self.confirming_delete = false;
+            self.focus_chat(window, cx);
+            cx.notify();
+            return true;
+        }
         let rules = self.config.read(cx).snapshot.rules.clone();
         let context = key_event::base_context().with("editableFocus", true);
         let Some(command) = resolve_command(
@@ -194,7 +203,7 @@ impl LiveMain {
         self.bar
             .update(cx, |bar, cx| bar.set_compose_project(Some(project_id.clone()), cx));
         self.compose_project = Some(project_id);
-        self.renaming = false;
+        self.renaming = None;
         self.store.update(cx, |store, cx| store.clear_selection(cx));
         cx.notify();
     }
@@ -291,11 +300,12 @@ impl LiveMain {
         let Some(id) = self.store.read(cx).selected.clone() else {
             return;
         };
+        if self.renaming.as_ref() != Some(&id) { return; }
         let title = self.rename.read(cx).draft().to_owned();
         let task = self
             .store
             .update(cx, |store, cx| store.rename_thread(id, title, cx));
-        self.renaming = false;
+        self.renaming = None;
         self.finish(self.rename.clone(), task, cx);
         cx.notify();
     }
@@ -319,7 +329,7 @@ impl LiveMain {
     }
 
     fn start_rename(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.renaming = true;
+        self.renaming = self.store.read(cx).selected.clone();
         self.rename.update(cx, |input, cx| {
             input.set_draft(title, cx);
             input.focus(window);
@@ -338,7 +348,17 @@ impl LiveMain {
         div()
             .id(id)
             .cursor_pointer()
-            .child(widgets::button(theme, label, false))
+            .flex().items_center().h(px(30.)).gap_2().px_2()
+            .rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_xs))
+            .text_color(rgba(if id == "thread-delete" { theme.error } else { theme.muted_foreground }))
+            .hover(|style| style.bg(rgba(theme.accent)).text_color(rgba(theme.foreground)))
+            .when_some(match id {
+                "thread-changes" => Some(Icon::FileDiff),
+                "thread-files" => Some(Icon::Files),
+                "thread-terminal" => Some(Icon::Terminal),
+                _ => None,
+            }, |el, glyph| el.child(icon(glyph, 15., theme.icon_muted)))
+            .child(label.to_owned())
             .on_click(cx.listener(move |view, _, window, cx| on_click(view, window, cx)))
             .into_any_element()
     }
@@ -448,6 +468,8 @@ impl LiveMain {
 
     fn header(&self, entry: &ThreadEntry, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let pinned = entry.is_pinned();
+        let expanded = self.actions_for.as_deref() == Some(entry.id.as_str());
+        let thread_id = entry.id.clone();
         let title = entry.title.clone();
         let (connected, reconnecting) = {
             let store = self.store.read(cx);
@@ -467,7 +489,7 @@ impl LiveMain {
             .filter(|branch| !branch.is_empty())
             .map(str::to_owned);
         let has_changes = self.transcript.read(cx).has_changes(cx);
-        div()
+        let toolbar = div()
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -477,7 +499,7 @@ impl LiveMain {
             .border_b_1()
             .border_color(rgba(theme.border))
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(rgba(dot)))
-            .child(if self.renaming {
+            .child(if self.renaming.as_deref() == Some(entry.id.as_str()) {
                 div()
                     .flex()
                     .flex_1()
@@ -502,7 +524,8 @@ impl LiveMain {
                     .border_color(rgba(theme.border))
                     .text_size(px(METRICS.text_xs))
                     .text_color(rgba(theme.muted_foreground))
-                    .child(branch)
+                    .flex().items_center().gap_1().max_w(px(155.)).overflow_hidden()
+                    .child(icon(Icon::GitBranch, 13., theme.icon_muted)).child(branch)
             }))
             .child(
                 div()
@@ -539,11 +562,21 @@ impl LiveMain {
                     cx,
                 )
             }))
+            .child(self.action_button("thread-actions", if expanded { "Close" } else { "More…" }, theme,
+                move |view, _, cx| {
+                    view.confirming_delete = false;
+                    view.actions_for = (!expanded).then(|| thread_id.clone());
+                    cx.notify();
+                }, cx));
+        div().flex().flex_col().flex_shrink_0().child(toolbar)
+            .when(expanded, |header| header.child(
+                div().flex().items_center().justify_end().gap_1().px_3().py_1()
+                    .bg(rgba(theme.card)).border_b_1().border_color(rgba(theme.border))
             .child(self.action_button(
                 "thread-rename",
                 "Rename",
                 theme,
-                move |view, window, cx| view.start_rename(&title, window, cx),
+                move |view, window, cx| { view.actions_for = None; view.start_rename(&title, window, cx); },
                 cx,
             ))
             .child(self.action_button(
@@ -551,6 +584,7 @@ impl LiveMain {
                 if pinned { "Unpin" } else { "Pin" },
                 theme,
                 move |view, _, cx| {
+                    view.actions_for = None;
                     view.act(
                         if pinned {
                             ThreadAction::Unpin
@@ -566,15 +600,23 @@ impl LiveMain {
                 "thread-archive",
                 "Archive",
                 theme,
-                |view, _, cx| view.act(ThreadAction::Archive, cx),
+                |view, _, cx| { view.actions_for = None; view.act(ThreadAction::Archive, cx); },
                 cx,
             ))
             .child(self.action_button(
                 "thread-delete",
-                "Delete",
+                if self.confirming_delete { "Delete permanently" } else { "Delete" },
                 theme,
-                |view, _, cx| view.delete(cx),
+                |view, _, cx| {
+                    if view.confirming_delete {
+                        view.actions_for = None;
+                        view.delete(cx);
+                    }
+                    view.confirming_delete = !view.confirming_delete;
+                    cx.notify();
+                },
                 cx,
+            ))
             ))
             .into_any_element()
     }
@@ -618,6 +660,11 @@ impl Render for LiveMain {
                 !store.shell.projects().is_empty(),
             )
         };
+        if self.renaming != selected { self.renaming = None; }
+        if self.actions_for != selected {
+            self.actions_for = None;
+            self.confirming_delete = false;
+        }
         let root = div()
             .relative()
             .flex()
@@ -641,6 +688,23 @@ impl Render for LiveMain {
             _ => {}
         }
         let banner = self.banner(&status, theme);
+        if !has_project && selected.is_none() && matches!(status, Status::Connected) {
+            return root.child(self.palette.clone()).child(
+                div().flex().flex_col().flex_1().items_center().justify_center().gap_3()
+                    .child(div().flex().size(px(56.)).items_center().justify_center()
+                        .rounded(px(16.)).bg(rgba(theme.card)).border_1().border_color(rgba(theme.border))
+                        .child(icon(Icon::Code, 28., theme.primary)))
+                    .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD)
+                        .child("What should we work on?"))
+                    .child(div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground))
+                        .child("Choose a project folder to start your first thread."))
+                    .child(div().id("welcome-project").cursor_pointer().mt_3()
+                        .hover(|s| s.opacity(0.9))
+                        .child(widgets::button(theme, "Open project", true))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AddProjectRequested))))
+                    .children(notice.map(|text| div().text_color(rgba(theme.error)).child(text)))
+            );
+        }
         let header = match (&selected, &entry) {
             (Some(_), Some(entry)) => Some(self.header(entry, theme, cx)),
             _ => None,

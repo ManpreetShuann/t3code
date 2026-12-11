@@ -146,7 +146,15 @@ impl SidebarList {
         }).detach();
     }
 
-    pub(crate) fn toggle_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_folder_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.adding {
+            self.folder.read(cx).focus(window);
+        } else {
+            self.toggle_folder(window, cx);
+        }
+    }
+
+    fn toggle_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving { return; }
         self.adding = !self.adding;
         self.add_error = None;
