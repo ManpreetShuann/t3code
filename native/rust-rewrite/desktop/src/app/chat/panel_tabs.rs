@@ -1,6 +1,19 @@
 //! The side panel's tab model: RightPanelTabs.tsx's tab list plus
 //! shared/terminalLabels.ts, without any rendering.
 
+pub(crate) const DEFAULT_WIDTH: f32 = 540.;
+const MIN_WIDTH: f32 = 360.;
+const MAX_VIEWPORT_FRACTION: f32 = 0.7;
+const SIBLING_MIN_WIDTH: f32 = 360.;
+
+/// usePreviewPanelInlineSize.ts: at least 360, at most 70% of the viewport,
+/// and never so wide that the chat column falls under 360. The minimum wins
+/// when the two caps cross.
+pub(crate) fn clamp_width(requested: f32, viewport: f32, container: f32) -> f32 {
+    let cap = (viewport * MAX_VIEWPORT_FRACTION).floor().min((container - SIBLING_MIN_WIDTH).floor()).max(MIN_WIDTH);
+    requested.clamp(MIN_WIDTH, cap)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Tab {
     Diff,
@@ -114,6 +127,15 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widths_clamp_like_the_original_panel() {
+        assert_eq!(clamp_width(540., 1600., 1600.), 540.);
+        assert_eq!(clamp_width(100., 1600., 1600.), 360.);
+        assert_eq!(clamp_width(1500., 1600., 1600.), 1120.);
+        assert_eq!(clamp_width(900., 1600., 1000.), 640.);
+        assert_eq!(clamp_width(900., 600., 600.), 360.);
+    }
 
     #[test]
     fn terminal_numbers_and_labels_follow_the_original() {

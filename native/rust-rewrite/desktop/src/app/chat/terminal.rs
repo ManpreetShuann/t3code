@@ -7,8 +7,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, Bounds, Context, FocusHandle, Font, FontStyle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, SharedString, Size, StrikethroughStyle, Styled, StyledText, Task,
+    AnyElement, Bounds, ClipboardItem, Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Font, FontStyle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, SharedString, StrikethroughStyle, Styled, StyledText, Task,
     TextRun, UnderlineStyle, Window, canvas, div, px, rgba,
 };
 
@@ -21,6 +21,7 @@ use crate::{
 use super::{
     style,
     term_keys::{self, Mods},
+    term_select::Selection,
     terminal_session::{self, FONT_SIZE, Segment, Session, Status},
 };
 
@@ -34,7 +35,8 @@ pub(crate) struct Terminal {
     session: Session,
     focus: FocusHandle,
     attach: Option<Task<()>>,
-    area: Rc<Cell<Option<Size<Pixels>>>>,
+    area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    selection: Option<Selection>,
     cell_width: Option<f32>,
     scrolled: usize,
 }
@@ -50,6 +52,7 @@ impl Terminal {
             focus: cx.focus_handle(),
             attach: None,
             area: Rc::new(Cell::new(None)),
+            selection: None,
             cell_width: None,
             scrolled: 0,
         };
@@ -96,6 +99,7 @@ impl Terminal {
                     StreamEvent::Chunk(event) => {
                         let alive = this.update(cx, |view, cx| {
                             if view.session.apply(&event) {
+                                view.selection = None;
                                 cx.notify();
                             }
                         });
@@ -142,15 +146,34 @@ impl Terminal {
             }
             return;
         }
+        let copying = keystroke.key == "c" && (modifiers.platform || (modifiers.control && modifiers.shift));
+        if copying {
+            if let Some(selection) = self.selection.filter(|selection| !selection.is_empty()) {
+                cx.write_to_clipboard(ClipboardItem::new_string(selection.text(&self.session.screen)));
+            }
+            return;
+        }
         let mods = Mods { control: modifiers.control, alt: modifiers.alt, shift: modifiers.shift, platform: modifiers.platform };
         if let Some(bytes) = term_keys::encode(&keystroke.key, keystroke.key_char.as_deref(), mods, self.session.screen.application_cursor_keys()) {
             self.send(&bytes, cx);
+            self.selection = None;
             if self.scrolled != 0 {
                 self.scrolled = 0;
                 cx.notify();
             }
             cx.stop_propagation();
         }
+    }
+
+    /// The absolute cell under a window position.
+    fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(usize, usize)> {
+        let area = self.area.get()?;
+        let width = self.cell_width?;
+        let (cols, rows) = self.session.screen.size();
+        let x = (f32::from(position.x - area.origin.x) / width).floor().clamp(0., (cols - 1) as f32) as usize;
+        let y = (f32::from(position.y - area.origin.y) / LINE_HEIGHT).floor().clamp(0., (rows - 1) as f32) as usize;
+        let first = self.session.screen.scrollback_len() - self.scrolled.min(self.session.screen.scrollback_len());
+        Some((first + y, x))
     }
 
     /// Fits the grid to the measured area and tells the server when it changed.
@@ -162,8 +185,8 @@ impl Terminal {
             system.advance(id, px(FONT_SIZE), 'm').map_or(FONT_SIZE * 0.6, |size| f32::from(size.width))
         });
         let Some(area) = self.area.get() else { return };
-        let cols = ((f32::from(area.width) / width).floor() as usize).clamp(2, 1000);
-        let rows = ((f32::from(area.height) / LINE_HEIGHT).floor() as usize).clamp(1, 500);
+        let cols = ((f32::from(area.size.width) / width).floor() as usize).clamp(2, 1000);
+        let rows = ((f32::from(area.size.height) / LINE_HEIGHT).floor() as usize).clamp(1, 500);
         if (cols, rows) == self.session.screen.size() {
             return;
         }
@@ -209,7 +232,8 @@ impl Render for Terminal {
             .filter_map(|index| screen.row_at(index).map(|row| (index, row)))
             .map(|(index, row)| {
                 let cursor_col = cursor.and_then(|(x, y)| (index == screen.scrollback_len() + y).then_some(x));
-                let segments = terminal_session::segments(row, cursor_col, theme.foreground, theme.background, dark);
+                let selected = self.selection.and_then(|selection| selection.span(index, row.len()));
+                let segments = terminal_session::segments_with(row, cursor_col, selected, theme.foreground, theme.background, dark);
                 let text: String = segments.iter().map(|segment| segment.text.as_str()).collect();
                 let runs: Vec<TextRun> = segments.iter().map(|segment| run_for(segment, &font)).collect();
                 let line = div().h(px(LINE_HEIGHT)).w_full().whitespace_nowrap().overflow_hidden();
@@ -236,6 +260,26 @@ impl Render for Terminal {
             .key_context("Terminal")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| view.key_down(event, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                window.focus(&view.focus);
+                view.selection = view.cell_at(event.position).map(Selection::start);
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                if let (Some(at), Some(selection)) = (view.cell_at(event.position), view.selection.as_mut()) {
+                    selection.extend(at);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|view, _: &MouseUpEvent, _, cx| {
+                if view.selection.is_some_and(|selection| selection.is_empty()) {
+                    view.selection = None;
+                    cx.notify();
+                }
+            }))
             .on_scroll_wheel(cx.listener(|view, event: &gpui::ScrollWheelEvent, _, cx| {
                 let lines = f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y) / LINE_HEIGHT;
                 let max = view.session.screen.scrollback_len();
@@ -261,7 +305,7 @@ impl Render for Terminal {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(canvas(move |bounds: Bounds<Pixels>, _, _| area.set(Some(bounds.size)), |_, _, _, _| {}).absolute().size_full())
+                    .child(canvas(move |bounds: Bounds<Pixels>, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
                     .child(div().absolute().top_0().left_0().right_0().flex().flex_col().children(lines)),
             )
             .children(notice.map(|notice| {

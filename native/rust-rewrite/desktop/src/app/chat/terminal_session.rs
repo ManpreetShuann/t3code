@@ -207,11 +207,19 @@ fn paint(pen: &Pen, foreground: u32, background: u32, dark: bool) -> (u32, Optio
 
 /// A row as painted segments. The cursor cell, when given, is drawn inverted in the cursor colour.
 pub(crate) fn segments(row: &[Cell], cursor: Option<usize>, foreground: u32, background: u32, dark: bool) -> Vec<Segment> {
+    segments_with(row, cursor, None, foreground, background, dark)
+}
+
+/// `segments` with the cells `selected.0..selected.1` painted in the selection colour.
+pub(crate) fn segments_with(row: &[Cell], cursor: Option<usize>, selected: Option<(usize, usize)>, foreground: u32, background: u32, dark: bool) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let last = row.iter().rposition(|cell| cell.ch != ' ' || cell.pen.bg != Color::Default || cell.pen.inverse).map_or(0, |at| at + 1);
-    let end = last.max(cursor.map_or(0, |at| at + 1)).min(row.len());
+    let end = last.max(cursor.map_or(0, |at| at + 1)).max(selected.map_or(0, |(_, end)| end)).min(row.len());
     for (index, cell) in row[..end].iter().enumerate() {
         let (mut fg, mut bg) = paint(&cell.pen, foreground, background, dark);
+        if selected.is_some_and(|(start, end)| (start..end).contains(&index)) {
+            bg = Some(selection_color(dark));
+        }
         if cursor == Some(index) {
             bg = Some(cursor_color(dark));
             fg = background;
@@ -248,6 +256,17 @@ mod tests {
             session.apply(event);
         }
         session
+    }
+
+    #[test]
+    fn selected_cells_take_the_selection_colour_even_past_the_text() {
+        let session = session(&[json!({"type": "output", "data": "ab"})]);
+        let row = session.screen.row_at(0).unwrap();
+        let plain = segments_with(row, None, None, 0xffffffff, 0x000000ff, true);
+        assert_eq!(plain.len(), 1);
+        let picked = segments_with(row, None, Some((1, 4)), 0xffffffff, 0x000000ff, true);
+        assert_eq!(picked.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["a", "b  "]);
+        assert_eq!(picked[1].bg, Some(selection_color(true)));
     }
 
     #[test]

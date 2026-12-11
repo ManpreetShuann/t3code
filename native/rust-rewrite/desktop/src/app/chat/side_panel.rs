@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    AnyElement, AppContext, Context, DragMoveEvent, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgba,
 };
 
@@ -22,21 +22,30 @@ use crate::{
 use super::{
     diff_panel::{DiffPanel, Scope},
     files_panel::{FilesPanel, workspace_of},
-    panel_tabs::{Tab, Tabs, next_terminal_id},
+    panel_tabs::{DEFAULT_WIDTH, Tab, Tabs, clamp_width, next_terminal_id},
     terminal::Terminal,
 };
-
-pub(crate) const WIDTH: f32 = 520.;
 
 pub(crate) struct SidePanel {
     store: Entity<LiveStore>,
     tabs: Tabs,
     thread: Option<String>,
     menu: bool,
+    width: f32,
     diff: Entity<DiffPanel>,
     files: Option<Entity<FilesPanel>>,
     terminals: HashMap<String, Entity<Terminal>>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct ResizeDrag;
+
+struct DragGhost;
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 impl SidePanel {
@@ -47,7 +56,7 @@ impl SidePanel {
                 cx.notify();
             }
         })];
-        Self { store, tabs: Tabs::default(), thread: None, menu: false, diff, files: None, terminals: HashMap::new(), _subscriptions: subscriptions }
+        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, diff, files: None, terminals: HashMap::new(), _subscriptions: subscriptions }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -63,6 +72,12 @@ impl SidePanel {
     }
 
     /// Resets the tabs when another thread is selected; true when it did.
+    fn resize(&mut self, pointer_x: f32, window: &Window, cx: &mut Context<Self>) {
+        let viewport: f32 = window.viewport_size().width.into();
+        self.width = clamp_width(viewport - pointer_x, viewport, viewport);
+        cx.notify();
+    }
+
     fn follow_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let selected = self.store.read(cx).selected.clone();
         if self.thread == selected {
@@ -301,12 +316,26 @@ impl Render for SidePanel {
             .relative()
             .flex()
             .flex_col()
-            .w(px(WIDTH))
+            .w(px(self.width))
             .flex_shrink_0()
+            .on_drag_move(cx.listener(|panel, event: &DragMoveEvent<ResizeDrag>, window, cx| {
+                panel.resize(event.event.position.x.into(), window, cx);
+            }))
             .min_h_0()
             .border_l_1()
             .border_color(rgba(theme.border))
             .bg(rgba(theme.background))
+            .child(
+                div()
+                    .id("side-panel-resize")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-3.))
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_drag(ResizeDrag, |_, _, _, cx| cx.new(|_| DragGhost)),
+            )
             .child(self.strip(theme, cx))
             .child(div().flex().flex_1().min_h_0().min_w_0().child(body))
             .children(menu)
