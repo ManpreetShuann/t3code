@@ -28,6 +28,7 @@ use crate::{
 
 use super::{
     branch_picker::BranchStrip,
+    project_picker::{ProjectPicked, ProjectPicker},
     logic::{
         attachments::{self, Attachment, Delivery},
         compose_state::{Effective, effective},
@@ -70,6 +71,9 @@ pub(crate) const BAR: Bar = Bar {
 
 pub(crate) struct SendClicked(pub(crate) Delivery);
 
+/// The project chosen for the next new thread.
+pub(crate) struct ProjectChosen(pub(crate) String);
+
 /// `ComposerCommandMenu.tsx`: the menu's height is capped; rows are `text-xs`.
 pub(crate) const MENTION_MENU_MAX_HEIGHT: f32 = 280.;
 /// `useComposerMenuItems.ts`: how many workspace entries one `@` search asks for.
@@ -105,6 +109,7 @@ pub(crate) struct ComposerBar {
     picker: PickerState,
     shown_thread: Option<String>,
     branch: Entity<BranchStrip>,
+    project_picker: Entity<ProjectPicker>,
     mention: Option<Mention>,
     dismissed: Option<usize>,
     path_query: Option<String>,
@@ -124,6 +129,7 @@ pub(crate) struct ComposerBar {
 }
 
 impl EventEmitter<SendClicked> for ComposerBar {}
+impl EventEmitter<ProjectChosen> for ComposerBar {}
 
 impl ComposerBar {
     pub(crate) fn new(
@@ -141,6 +147,7 @@ impl ComposerBar {
             editor.update(cx, |editor, cx| editor.set_draft(&restored, cx));
         }
         let branch = cx.new(|cx| BranchStrip::new(store.clone(), cx));
+        let project_picker = cx.new(|cx| ProjectPicker::new(store.clone(), cx));
         let subscriptions = vec![
             cx.observe(&store, |bar, store, cx| {
                 let selected = store.read(cx).selected.clone();
@@ -164,6 +171,10 @@ impl ComposerBar {
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.subscribe(&editor, |bar, _, key: &MenuKey, cx| bar.menu_key(*key, cx)),
             cx.subscribe(&editor, |bar, _, pasted: &PastedContent, cx| bar.pasted(pasted.clone(), cx)),
+            cx.subscribe(&project_picker, |bar, _, ProjectPicked(id): &ProjectPicked, cx| {
+                bar.set_compose_project(Some(id.clone()), cx);
+                cx.emit(ProjectChosen(id.clone()));
+            }),
         ];
         editor.update(cx, |editor, _| editor.set_paste_attachments(true));
         Self {
@@ -177,6 +188,7 @@ impl ComposerBar {
             picker: PickerState::default(),
             shown_thread: None,
             branch,
+            project_picker,
             mention: None,
             dismissed: None,
             path_query: None,
@@ -301,6 +313,8 @@ impl ComposerBar {
     pub(crate) fn set_compose_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         self.branch
             .update(cx, |branch, cx| branch.set_project(project.clone(), cx));
+        self.project_picker
+            .update(cx, |picker, cx| picker.set_chosen(project.clone(), cx));
         self.project = project;
         self.switch_draft(cx);
     }
@@ -1175,6 +1189,7 @@ impl Render for ComposerBar {
                 bar.attach_paths(paths.paths().to_vec(), cx);
             }))
             .children(mention_menu)
+            .when(self.shown_thread.is_none(), |root| root.child(self.project_picker.clone()))
             .child(self.editor.clone())
             .children(chips)
             .child(controls)

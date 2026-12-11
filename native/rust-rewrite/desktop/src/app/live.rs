@@ -26,7 +26,7 @@ use crate::{
 use super::{
     chat::transcript::Transcript,
     command_palette::{CommandPalette, Run},
-    composer_bar::{ComposerBar, SendClicked},
+    composer_bar::{ComposerBar, ProjectChosen, SendClicked},
     key_event,
     logic::{keybindings::resolve_command, palette::Action},
     screens,
@@ -87,6 +87,7 @@ impl LiveMain {
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&chat, |view, _, _: &SendRequested, cx| view.send_from_enter(cx)),
             cx.subscribe(&bar, |view, _, SendClicked(delivery): &SendClicked, cx| view.send(*delivery, cx)),
+            cx.subscribe(&bar, |view, _, ProjectChosen(id): &ProjectChosen, _| view.compose_project = Some(id.clone())),
             cx.subscribe(&palette, |view, _, Run(action): &Run, cx| view.run_palette(action, cx)),
             cx.subscribe(&pairing, |view, _, _: &SendRequested, cx| view.pair(cx)),
             cx.subscribe(&rename, |view, _, _: &SendRequested, cx| {

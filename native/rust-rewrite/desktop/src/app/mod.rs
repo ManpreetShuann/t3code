@@ -19,6 +19,7 @@ mod keybinding_editor;
 mod keybindings_fixture_check;
 mod live;
 pub(crate) mod logic;
+mod project_picker;
 pub(crate) mod registry;
 pub(crate) mod sample_attachment_fixture_check;
 pub(crate) mod sample_terminal_fixture_check;
