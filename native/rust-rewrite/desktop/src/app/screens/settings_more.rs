@@ -1,7 +1,7 @@
 //! The settings pages that read and save through the server's settings and
 //! scheduling methods, and the device-local Chat and Diffs pages: Chat, Diffs,
 //! Threads, Archived threads, Scheduled tasks, Browser, Maintenance (with
-//! storage cleanup), Diagnostics, Labs and About.
+//! storage cleanup), Diagnostics, Secrets, Tools, Projects, Labs and About.
 //!
 //! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
 //! here one screen carries its own page list so the shell needs one entry.
@@ -13,6 +13,7 @@
 //! the licenses page is not ported.
 
 mod projects;
+mod secrets;
 mod system;
 mod task_form;
 mod tools;
@@ -40,7 +41,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 12] = [
+const NAV: [(&str, &str); 13] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -49,6 +50,7 @@ const NAV: [(&str, &str); 12] = [
     ("scheduled-tasks", "Scheduled tasks"),
     ("browser", "Browser"),
     ("tools", "Tools"),
+    ("secrets", "Secrets"),
     ("maintenance", "Maintenance"),
     ("diagnostics", "Diagnostics"),
     ("labs", "Labs"),
@@ -78,6 +80,7 @@ pub(crate) struct View {
     diagnostics: system::Diagnostics,
     cleanup: system::Cleanup,
     tools: tools::Tools,
+    secrets: secrets::Secrets,
     form: Option<task_form::TaskForm>,
     rename_inputs: std::collections::HashMap<String, Entity<crate::composer::Composer>>,
     rename_subscriptions: Vec<gpui::Subscription>,
@@ -103,6 +106,7 @@ impl Screen for View {
             diagnostics: system::Diagnostics::default(),
             cleanup: system::Cleanup::default(),
             tools: tools::Tools::default(),
+            secrets: secrets::Secrets::default(),
             form: None,
             rename_inputs: std::collections::HashMap::new(),
             rename_subscriptions: Vec::new(),
@@ -566,6 +570,7 @@ impl Render for View {
             "diagnostics" => self.diagnostics_page(theme, cx),
             "projects" => self.projects_page(theme, cx),
             "tools" => self.tools_page(theme, cx),
+            "secrets" => self.secrets_page(theme, cx),
             route => match server_settings::page(route) {
                 Some(page) => {
                     let mut sections = self.server_page(page, theme, cx);
@@ -626,7 +631,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }

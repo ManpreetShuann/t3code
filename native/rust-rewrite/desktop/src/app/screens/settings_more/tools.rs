@@ -10,7 +10,6 @@
 //! status and sign-in show its refusal.
 
 use gpui::{AnyElement, Context, Entity, IntoElement, SharedString, Subscription, div, prelude::*, px};
-use serde_json::Value;
 
 use super::{Load, View, note};
 use crate::{

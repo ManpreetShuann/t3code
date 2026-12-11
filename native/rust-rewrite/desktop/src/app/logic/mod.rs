@@ -25,6 +25,7 @@ pub(crate) mod sidebar;
 pub(crate) mod snooze;
 pub(crate) mod scheduled_task_editor;
 pub(crate) mod scheduled_tasks;
+pub(crate) mod secrets;
 pub(crate) mod server_settings;
 pub(crate) mod storage_cleanup;
 pub(crate) mod tools;
