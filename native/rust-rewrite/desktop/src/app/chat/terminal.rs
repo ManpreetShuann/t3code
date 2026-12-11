@@ -72,6 +72,10 @@ impl Terminal {
         &self.session.label
     }
 
+    pub(crate) fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub(crate) fn focus(&self, window: &mut Window) {
         window.focus(&self.focus);
     }

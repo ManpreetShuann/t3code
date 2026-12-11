@@ -163,6 +163,7 @@ impl LiveMain {
         let rules = self.config.read(cx).snapshot.rules.clone();
         let context = key_event::base_context()
             .with("editableFocus", true)
+            .with("terminalFocus", self.transcript.read(cx).terminal_focused(window, cx))
             .with("rightPanelOpen", self.transcript.read(cx).panel_open(cx));
         let Some(command) = resolve_command(
             &key_event::from_gpui(event),
@@ -194,7 +195,8 @@ impl LiveMain {
                 self.bar.update(cx, |bar, cx| bar.open_model_picker(window, cx));
                 true
             }
-            "terminal.toggle" | "diff.toggle" | "rightPanel.toggle" | "rightPanel.close"
+            "terminal.new" | "terminal.close" | "terminal.next" | "terminal.previous"
+            | "terminal.toggle" | "diff.toggle" | "rightPanel.toggle" | "rightPanel.close"
             | "rightPanel.toggleMaximized" | "filePicker.toggle" | "rightPanel.new" => {
                 if self.store.read(cx).thread.is_none() { return false; }
                 let handled = self.transcript.update(cx, |view, cx| view.panel_command(&command, window, cx));

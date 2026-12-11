@@ -69,6 +69,10 @@ impl SidePanel {
         !self.hidden && self.tabs.is_open()
     }
 
+    pub(crate) fn terminal_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.is_open() && self.terminals.values().any(|terminal| terminal.read(cx).is_focused(window))
+    }
+
     pub(crate) fn maximized(&self) -> bool {
         self.is_open() && self.maximized
     }
@@ -79,7 +83,15 @@ impl SidePanel {
         let active = self.tabs.active().cloned();
         let visible = self.is_open();
         match command {
-            "rightPanel.close" if visible => {
+            "terminal.new" => self.new_terminal(window, cx),
+            "terminal.previous" | "terminal.next" => {
+                let ids: Vec<_> = self.tabs.terminal_ids().map(str::to_owned).collect();
+                let Some(Tab::Terminal(id)) = active else { return false; };
+                let Some(index) = ids.iter().position(|key| key == &id) else { return false; };
+                let delta = if command == "terminal.next" { 1 } else { ids.len() - 1 };
+                self.open_tab(Tab::Terminal(ids[(index + delta) % ids.len()].clone()), window, cx);
+            }
+            "terminal.close" | "rightPanel.close" if visible => {
                 if let Some(tab) = active { self.close_tab(tab, cx); }
             }
             "rightPanel.toggleMaximized" if visible => self.maximized = !self.maximized,
@@ -240,7 +252,7 @@ impl SidePanel {
                 let color = if selected { theme.foreground } else { theme.muted_foreground };
                 div()
                     .id(id)
-                    .group("panel-tab")
+                    .group("panel-tab").flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -282,7 +294,8 @@ impl SidePanel {
             .flex_shrink_0()
             .border_b_1()
             .border_color(rgba(theme.border))
-            .children(tabs)
+            .child(div().id("panel-tab-scroll").flex().flex_1().min_w_0().gap_1()
+                .overflow_x_scroll().children(tabs))
             .child(
                 div()
                     .id("panel-tab-add")
@@ -299,6 +312,22 @@ impl SidePanel {
                     }))
                     .child(icon(Icon::Plus, 14., theme.muted_foreground)),
             )
+            .child(div().id("panel-maximize").cursor_pointer().px_2().py_1()
+                .text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground))
+                .hover(|s| s.text_color(rgba(theme.foreground)))
+                .child(if self.maximized { "Restore" } else { "Expand" })
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.maximized = !panel.maximized;
+                    cx.notify();
+                })))
+            .child(div().id("panel-hide").cursor_pointer().p_1()
+                .rounded(px(METRICS.radius_sm)).hover(|s| s.bg(rgba(theme.accent)))
+                .child(icon(Icon::ChevronRight, 15., theme.muted_foreground))
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.hidden = true;
+                    panel.menu = false;
+                    cx.notify();
+                })))
             .into_any_element()
     }
 

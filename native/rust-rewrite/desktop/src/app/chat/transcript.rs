@@ -491,6 +491,10 @@ impl Transcript {
         self.side.update(cx, |panel, cx| panel.show_diff(scope, cx));
     }
 
+    pub(crate) fn terminal_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.side.read(cx).terminal_focused(window, cx)
+    }
+
     pub(crate) fn panel_open(&self, cx: &gpui::App) -> bool {
         self.side.read(cx).is_open()
     }
@@ -504,7 +508,10 @@ impl Transcript {
     }
 
     pub(crate) fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.side.update(cx, |panel, cx| panel.new_terminal(window, cx));
+        self.side.update(cx, |panel, cx| {
+            if panel.is_open() { panel.new_terminal(window, cx); }
+            else { panel.command("terminal.toggle", window, cx); }
+        });
     }
 
     pub(crate) fn has_changes(&self, cx: &gpui::App) -> bool {
