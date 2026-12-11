@@ -121,8 +121,6 @@ pub(crate) struct ComposerBar {
     draft_dir: Option<std::path::PathBuf>,
     draft_key: String,
     draft_save: Option<Task<()>>,
-    /// The draft key and text of a send in flight, which must not come back as a draft.
-    sent: Option<(String, String)>,
     next_attachment: u64,
     attach_problem: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -200,7 +198,6 @@ impl ComposerBar {
             draft_dir,
             draft_key,
             draft_save: None,
-            sent: None,
             next_attachment: 1,
             attach_problem: None,
             _subscriptions: subscriptions,
@@ -326,10 +323,7 @@ impl ComposerBar {
         if key == self.draft_key {
             return;
         }
-        let mut leaving = self.editor.read(cx).draft().to_owned();
-        if self.sent.take().is_some_and(|(key, text)| key == self.draft_key && text == leaving) {
-            leaving.clear();
-        }
+        let leaving = self.editor.read(cx).draft().to_owned();
         self.drafts.set(&self.draft_key, &leaving);
         self.draft_key = key;
         let restored = self.drafts.get(&self.draft_key).to_owned();
@@ -337,23 +331,27 @@ impl ComposerBar {
         self.save_drafts(cx);
     }
 
-    /// A send started: its text is no longer a draft.
-    pub(crate) fn sent(&mut self, cx: &mut Context<Self>) {
-        self.chosen.attachments.clear();
-        self.attach_problem = None;
-        let text = self.editor.read(cx).draft().to_owned();
-        self.sent = Some((self.draft_key.clone(), text));
-        if self.drafts.set(&self.draft_key, "") {
+    pub(crate) fn draft_key(&self) -> String {
+        self.draft_key.clone()
+    }
+
+    /// The user can switch threads while the server accepts a send. Only
+    /// clear the submitted draft, leaving new text and attachments alone.
+    pub(crate) fn accepted(&mut self, key: &str, text: &str, files: &[u64], cx: &mut Context<Self>) -> bool {
+        if self.drafts.get(key) == text && self.drafts.set(key, "") {
             self.save_drafts(cx);
         }
+        if key != self.draft_key {
+            return false;
+        }
+        self.chosen.attachments.retain(|item| !files.contains(&item.key));
+        self.attach_problem = None;
+        cx.notify();
+        self.editor.read(cx).draft() == text
     }
 
     fn remember_draft(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).draft().to_owned();
-        if self.sent.as_ref().is_some_and(|(_, sent)| *sent == text) {
-            return;
-        }
-        self.sent = None;
         if self.drafts.set(&self.draft_key, &text) {
             self.save_drafts(cx);
         }

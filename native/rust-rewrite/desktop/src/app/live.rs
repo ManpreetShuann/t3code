@@ -248,7 +248,9 @@ impl LiveMain {
         }
         let mut options = self.bar.read(cx).options_for_send(cx);
         options.delivery = delivery;
-        self.bar.update(cx, |bar, cx| bar.sent(cx));
+        let draft_key = self.bar.read(cx).draft_key();
+        let submitted = text.clone();
+        let files: Vec<_> = options.attachments.iter().map(|item| item.key).collect();
         let task = self.store.update(cx, |store, cx| {
             if store.selected.is_some() {
                 store.send_composed(text, options, cx)
@@ -258,7 +260,19 @@ impl LiveMain {
                 Task::ready(Err("Add a project to the server first.".to_owned()))
             }
         });
-        self.finish(self.chat.clone(), task, cx);
+        self.chat.update(cx, |input, cx| input.set_pending(true, false, cx));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                let clear = result.is_ok() && view.bar.update(cx, |bar, cx| {
+                    bar.accepted(&draft_key, &submitted, &files, cx)
+                });
+                view.chat.update(cx, |input, cx| input.set_pending(false, clear, cx));
+                if result.is_err() {
+                    view.store.update(cx, |store, cx| store.finish(&result, cx));
+                }
+            });
+        }).detach();
     }
 
     fn pair(&mut self, cx: &mut Context<Self>) {

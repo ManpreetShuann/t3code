@@ -3,8 +3,7 @@
 
 use serde_json::{Value, json};
 
-/// A new thread's workspace choice from the branch strip. `None` keeps the plain
-/// `thread.create` path that starts in the project's checkout.
+/// A new thread’s workspace choice. None launches in the project checkout.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Workspace {
     /// The project's own checkout, launched with its first message in one call.

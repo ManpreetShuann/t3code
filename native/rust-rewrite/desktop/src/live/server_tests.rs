@@ -471,12 +471,6 @@ fn a_second_window_sees_what_the_first_one_sends_and_a_restart_keeps_it() {
 
 #[test]
 fn a_project_added_through_projects_mutate_reaches_the_shell() {
-    // Documents a server gap rather than desired behavior: the original's
-    // `projects.mutate` also writes the project into the orchestration
-    // projection, so the shell stream lists it and `message.dispatch` can
-    // find its workspace. The Rust server keeps the project only in its own
-    // JSON catalog. When this test fails, the gap is closed: delete it and
-    // let `add_project` drive the sidebar.
     let harness = Harness::new("projects-mutate");
     let server = harness.start(any_port());
     let mut session = LiveSession::open(pair(&harness, &server));
@@ -703,6 +697,14 @@ fn attachments_upload_and_a_follow_up_can_be_queued() {
         attachments: vec![attachments::from_path(3, "/definitely/missing.txt".into(), 5)],
         ..Default::default()
     };
+    let refused = block_on(actions.start_thread_composed(PROJECT, None, "Nope", &bad))
+        .expect_err("a missing file stops the launch");
+    assert!(refused.contains("Could not read"), "{refused}");
+    let fresh = connect(&harness.config(), server.endpoint(), None, DEVICE_LABEL)
+        .unwrap_or_else(|e| panic!("{}", e.message())).client;
+    let mut refreshed = LiveSession::open(fresh);
+    assert!(refreshed.wait_until(WAIT, |s| s.shell.synchronized));
+    assert_eq!(refreshed.shell.threads().len(), 1, "failed upload created a thread");
     let error = block_on(actions.send_composed(&thread_id, &current, "Nope", false, &bad))
         .expect_err("an unreadable file stops the send");
     assert!(error.contains("Could not read"), "{error}");

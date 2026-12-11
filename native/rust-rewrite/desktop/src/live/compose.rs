@@ -109,12 +109,12 @@ impl Actions {
         if text.is_empty() {
             return Err("Write a message first.".to_owned());
         }
+        let uploaded = self.upload_attachments(&options.attachments).await?;
         for command in mode_commands(thread_id, thread, options) {
             self.dispatch(command).await?;
         }
         let seed = first_message.then(|| commands::title_seed(text)).flatten();
         let selection = options.model.as_ref().map(ModelSelection::to_json);
-        let uploaded = self.upload_attachments(&options.attachments).await?;
         self.dispatch(commands::message_dispatch_with(
             &commands::new_id(),
             thread_id,
@@ -135,65 +135,21 @@ impl Actions {
         text: &str,
         options: &ComposeOptions,
     ) -> Result<String, String> {
-        let defaults = apply_to_defaults(self.thread_defaults(project_default).await?, options);
-        let thread_id = commands::new_id();
-        if let Some(workspace) = &options.workspace {
-            return self
-                .launch_thread(&thread_id, project_id, text, &defaults, workspace, options)
-                .await
-                .map(|_| thread_id);
-        }
-        self.dispatch(commands::thread_create(
-            &commands::new_id(),
-            &thread_id,
-            project_id,
-            DEFAULT_THREAD_TITLE,
-            &defaults,
-        ))
-        .await?;
-        let selection = Some(defaults.model_selection.clone());
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("Write a message first.".to_owned());
-        }
-        let seed = commands::title_seed(text);
-        let uploaded = self.upload_attachments(&options.attachments).await?;
-        self.dispatch(commands::message_dispatch_with(
-            &commands::new_id(),
-            &thread_id,
-            &commands::new_id(),
-            text,
-            seed.as_deref(),
-            selection.as_ref(),
-            &uploaded,
-            Delivery::Auto,
-        ))
-        .await?;
-        Ok(thread_id)
-    }
-}
-
-impl Actions {
-    /// The first message in a new worktree: `orchestration.launchThread` creates the thread and
-    /// prepares the checkout before the run starts.
-    async fn launch_thread(
-        &self,
-        thread_id: &str,
-        project_id: &str,
-        text: &str,
-        defaults: &ThreadDefaults,
-        workspace: &Workspace,
-        options: &ComposeOptions,
-    ) -> Result<(), String> {
+        // Validate and upload before the single launch RPC. An upload
+        // failure must not leave an empty thread in the sidebar.
         let text = text.trim();
         if text.is_empty() {
             return Err("Write a message first.".to_owned());
         }
         let seed = commands::title_seed(text).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
         let uploaded = self.upload_attachments(&options.attachments).await?;
+        let defaults = apply_to_defaults(self.thread_defaults(project_default).await?, options);
+        let thread_id = commands::new_id();
+        let root = Workspace::Root { branch: None };
+        let workspace = options.workspace.as_ref().unwrap_or(&root);
         let payload = launch_payload(&Launch {
             command_id: &commands::new_id(),
-            thread_id,
+            thread_id: &thread_id,
             project_id,
             title_seed: &seed,
             model_selection: &defaults.model_selection,
@@ -208,7 +164,7 @@ impl Actions {
             .request("orchestration.launchThread", payload)
             .recv()
             .await
-            .map(|_| ())
+            .map(|_| thread_id)
             .map_err(launch_failure)
     }
 }
