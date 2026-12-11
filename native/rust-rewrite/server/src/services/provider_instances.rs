@@ -127,13 +127,24 @@ impl Host {
 /// The registry for a state directory's settings. Unreadable settings give no
 /// instances, as the original's hydration does when its first read fails.
 pub fn load(state_dir: &Path) -> ProviderInstances {
+    ProviderInstances(
+        load_entries(state_dir)
+            .into_iter()
+            .map(|(_, instance)| instance)
+            .collect(),
+    )
+}
+
+/// [`load`] with each instance's settings entry (`driver`, `displayName`,
+/// `accentColor`, `config`, ...) alongside what the registry made of it.
+pub fn load_entries(state_dir: &Path) -> Vec<(Value, ProviderInstance)> {
     let Ok(loaded) = store::load(state_dir) else {
-        return ProviderInstances::default();
+        return Vec::new();
     };
     let order = std::fs::read_to_string(store::settings_path(state_dir))
         .map(|text| instance_order(&text))
         .unwrap_or_default();
-    derive(&loaded.settings, &order, &Host::current())
+    derive_entries(&loaded.settings, &order, &Host::current())
 }
 
 /// [`load`] over a settings file's text: a document that does not decode
@@ -215,11 +226,26 @@ pub fn config_map(settings: &Map<String, Value>, order: &[String]) -> Vec<(Strin
 /// The registry's view of every instance in [`config_map`].
 pub fn derive(settings: &Map<String, Value>, order: &[String], host: &Host) -> ProviderInstances {
     ProviderInstances(
-        config_map(settings, order)
+        derive_entries(settings, order, host)
             .into_iter()
-            .map(|(id, entry)| build(id, &entry, host))
+            .map(|(_, instance)| instance)
             .collect(),
     )
+}
+
+/// [`derive`] keeping each instance's settings entry.
+pub fn derive_entries(
+    settings: &Map<String, Value>,
+    order: &[String],
+    host: &Host,
+) -> Vec<(Value, ProviderInstance)> {
+    config_map(settings, order)
+        .into_iter()
+        .map(|(id, entry)| {
+            let instance = build(id, &entry, host);
+            (entry, instance)
+        })
+        .collect()
 }
 
 /// `buildEntry`, up to the driver's `create`.

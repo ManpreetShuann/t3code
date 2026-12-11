@@ -1,0 +1,434 @@
+{
+  "live": [
+    {
+      "label": "registry agent with a name and accent",
+      "instanceId": "acp-atlas",
+      "displayName": "Atlas",
+      "accentColor": "#aF990B",
+      "config": {
+        "agentId": "atlas"
+      },
+      "expected": {
+        "instanceId": "acp-atlas",
+        "driver": "acpRegistry",
+        "displayName": "Atlas",
+        "accentColor": "#aF990B",
+        "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/atlas.svg",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-atlas"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "registry agent without a name",
+      "instanceId": "acp-plain",
+      "config": {
+        "agentId": "devin",
+        "enabled": true
+      },
+      "expected": {
+        "instanceId": "acp-plain",
+        "driver": "acpRegistry",
+        "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-plain"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "disabled registry agent",
+      "instanceId": "acp-off",
+      "displayName": "Off",
+      "config": {
+        "agentId": "atlas",
+        "enabled": false
+      },
+      "expected": {
+        "instanceId": "acp-off",
+        "driver": "acpRegistry",
+        "displayName": "Off",
+        "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/atlas.svg",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-off"
+        },
+        "enabled": false,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "local command has no icon",
+      "instanceId": "acp-local",
+      "displayName": "Local",
+      "config": {
+        "source": "local",
+        "commandPath": "/usr/bin/agent",
+        "agentId": "atlas"
+      },
+      "expected": {
+        "instanceId": "acp-local",
+        "driver": "acpRegistry",
+        "displayName": "Local",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-local"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "agent id outside the icon pattern",
+      "instanceId": "acp-odd",
+      "config": {
+        "agentId": "Bad/Agent"
+      },
+      "expected": {
+        "instanceId": "acp-odd",
+        "driver": "acpRegistry",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-odd"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "agent id with dots and dashes",
+      "instanceId": "acp-dots",
+      "config": {
+        "agentId": "my-agent.v2_x"
+      },
+      "expected": {
+        "instanceId": "acp-dots",
+        "driver": "acpRegistry",
+        "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/my-agent.v2_x.svg",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-dots"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "unconfigured agent",
+      "instanceId": "acp-empty",
+      "config": {},
+      "expected": {
+        "instanceId": "acp-empty",
+        "driver": "acpRegistry",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-empty"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "custom models in both forms",
+      "instanceId": "acp-models",
+      "displayName": "Models",
+      "config": {
+        "agentId": "atlas",
+        "customModels": [
+          "legacy-one",
+          {
+            "slug": "entry-two",
+            "name": "Entry Two"
+          },
+          {
+            "slug": "entry-three",
+            "capabilities": {
+              "optionDescriptors": [
+                {
+                  "type": "select",
+                  "id": "effort",
+                  "label": "Effort",
+                  "options": [
+                    {
+                      "id": "low",
+                      "label": "Low"
+                    },
+                    {
+                      "id": "high",
+                      "label": "High",
+                      "isDefault": true
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "legacy-one",
+          {
+            "slug": "default",
+            "name": "Renamed Default"
+          },
+          {
+            "slug": "entry-two",
+            "name": "Dropped Duplicate"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "acp-models",
+        "driver": "acpRegistry",
+        "displayName": "Models",
+        "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/atlas.svg",
+        "continuation": {
+          "groupKey": "acpRegistry:instance:acp-models"
+        },
+        "enabled": true,
+        "models": [
+          {
+            "slug": "default",
+            "name": "Renamed Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          },
+          {
+            "slug": "legacy-one",
+            "name": "legacy-one",
+            "isCustom": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          },
+          {
+            "slug": "entry-two",
+            "name": "Entry Two",
+            "isCustom": true,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          },
+          {
+            "slug": "entry-three",
+            "name": "entry-three",
+            "isCustom": true,
+            "capabilities": {
+              "optionDescriptors": [
+                {
+                  "id": "effort",
+                  "label": "Effort",
+                  "type": "select",
+                  "options": [
+                    {
+                      "id": "low",
+                      "label": "Low"
+                    },
+                    {
+                      "id": "high",
+                      "label": "High",
+                      "isDefault": true
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      }
+    }
+  ],
+  "unavailable": [
+    {
+      "label": "retired grok with a name and accent",
+      "instanceId": "grok-old",
+      "driverKind": "grok",
+      "displayName": "My Grok",
+      "accentColor": "#112233",
+      "reason": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+      "wire": {
+        "instanceId": "grok-old",
+        "driver": "grok",
+        "displayName": "My Grok",
+        "accentColor": "#112233",
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "checkedAt": "2026-01-01T00:00:00.000Z",
+        "message": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+        "availability": "unavailable",
+        "unavailableReason": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "retired grok without a name",
+      "instanceId": "grok",
+      "driverKind": "grok",
+      "displayName": "Grok Build (legacy ACP)",
+      "reason": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+      "wire": {
+        "instanceId": "grok",
+        "driver": "grok",
+        "displayName": "Grok Build (legacy ACP)",
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "checkedAt": "2026-01-01T00:00:00.000Z",
+        "message": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+        "availability": "unavailable",
+        "unavailableReason": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "unregistered driver without a name",
+      "instanceId": "mystery-1",
+      "driverKind": "mystery",
+      "reason": "Driver 'mystery' is not registered in this build.",
+      "wire": {
+        "instanceId": "mystery-1",
+        "driver": "mystery",
+        "displayName": "mystery",
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "checkedAt": "2026-01-01T00:00:00.000Z",
+        "message": "Driver 'mystery' is not registered in this build.",
+        "availability": "unavailable",
+        "unavailableReason": "Driver 'mystery' is not registered in this build.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      }
+    },
+    {
+      "label": "unregistered driver with a name",
+      "instanceId": "mystery-2",
+      "driverKind": "mystery",
+      "displayName": "Named Mystery",
+      "accentColor": "#abcdef",
+      "reason": "Driver 'mystery' is not registered in this build.",
+      "wire": {
+        "instanceId": "mystery-2",
+        "driver": "mystery",
+        "displayName": "Named Mystery",
+        "accentColor": "#abcdef",
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "checkedAt": "2026-01-01T00:00:00.000Z",
+        "message": "Driver 'mystery' is not registered in this build.",
+        "availability": "unavailable",
+        "unavailableReason": "Driver 'mystery' is not registered in this build.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      }
+    }
+  ]
+}

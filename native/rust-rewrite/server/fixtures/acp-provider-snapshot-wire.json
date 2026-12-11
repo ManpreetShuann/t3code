@@ -1,0 +1,364 @@
+[
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-dots"
+    },
+    "driver": "acpRegistry",
+    "enabled": true,
+    "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/my-agent.v2_x.svg",
+    "installed": false,
+    "instanceId": "acp-dots",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-empty"
+    },
+    "driver": "acpRegistry",
+    "enabled": true,
+    "installed": false,
+    "instanceId": "acp-empty",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-odd"
+    },
+    "driver": "acpRegistry",
+    "enabled": true,
+    "installed": false,
+    "instanceId": "acp-odd",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-plain"
+    },
+    "driver": "acpRegistry",
+    "enabled": true,
+    "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg",
+    "installed": false,
+    "instanceId": "acp-plain",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "accentColor": "#aF990B",
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-atlas"
+    },
+    "displayName": "Atlas",
+    "driver": "acpRegistry",
+    "enabled": true,
+    "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/atlas.svg",
+    "installed": false,
+    "instanceId": "acp-atlas",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-local"
+    },
+    "displayName": "Local",
+    "driver": "acpRegistry",
+    "enabled": true,
+    "installed": false,
+    "instanceId": "acp-local",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-models"
+    },
+    "displayName": "Models",
+    "driver": "acpRegistry",
+    "enabled": true,
+    "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/atlas.svg",
+    "installed": false,
+    "instanceId": "acp-models",
+    "message": "Checking ACP Registry agent readiness...",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Renamed Default",
+        "slug": "default"
+      },
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": true,
+        "name": "legacy-one",
+        "slug": "legacy-one"
+      },
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": true,
+        "name": "Entry Two",
+        "slug": "entry-two"
+      },
+      {
+        "capabilities": {
+          "optionDescriptors": [
+            {
+              "id": "effort",
+              "label": "Effort",
+              "options": [
+                {
+                  "id": "low",
+                  "label": "Low"
+                },
+                {
+                  "id": "high",
+                  "isDefault": true,
+                  "label": "High"
+                }
+              ],
+              "type": "select"
+            }
+          ]
+        },
+        "isCustom": true,
+        "name": "entry-three",
+        "slug": "entry-three"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "warning",
+    "version": null
+  },
+  {
+    "auth": {
+      "canLogout": false,
+      "status": "unknown"
+    },
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "continuation": {
+      "groupKey": "acpRegistry:instance:acp-off"
+    },
+    "displayName": "Off",
+    "driver": "acpRegistry",
+    "enabled": false,
+    "iconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/atlas.svg",
+    "installed": false,
+    "instanceId": "acp-off",
+    "message": "ACP Registry is disabled in T3 Code settings.",
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": []
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Default",
+        "slug": "default"
+      }
+    ],
+    "setup": {
+      "canAuthenticate": false,
+      "canInstall": false
+    },
+    "skills": [],
+    "slashCommands": [],
+    "status": "disabled",
+    "version": null
+  },
+  {
+    "accentColor": "#112233",
+    "auth": {
+      "status": "unknown"
+    },
+    "availability": "unavailable",
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "displayName": "Grok Build (legacy ACP)",
+    "driver": "grok",
+    "enabled": false,
+    "installed": false,
+    "instanceId": "old",
+    "message": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+    "models": [],
+    "skills": [],
+    "slashCommands": [],
+    "status": "disabled",
+    "unavailableReason": "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build.",
+    "version": null
+  },
+  {
+    "auth": {
+      "status": "unknown"
+    },
+    "availability": "unavailable",
+    "checkedAt": "2026-01-01T00:00:00.000Z",
+    "displayName": "mystery",
+    "driver": "mystery",
+    "enabled": false,
+    "installed": false,
+    "instanceId": "mystery",
+    "message": "Driver 'mystery' is not registered in this build.",
+    "models": [],
+    "skills": [],
+    "slashCommands": [],
+    "status": "disabled",
+    "unavailableReason": "Driver 'mystery' is not registered in this build.",
+    "version": null
+  }
+]

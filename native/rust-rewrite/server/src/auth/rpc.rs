@@ -848,7 +848,11 @@ impl ConfigSource {
             "keybindingsConfigPath": self.state_dir.join("keybindings.json").to_string_lossy(),
             "keybindings": bindings.map(|config| config.keybindings.as_slice()).unwrap_or_default(),
             "issues": bindings.map(|config| config.issues.as_slice()).unwrap_or_default(),
-            "providers": public_provider_catalog(fixture_catalog),
+            "providers": if fixture_catalog {
+                public_provider_catalog(true)
+            } else {
+                crate::services::provider_snapshots::snapshots(&self.state_dir)
+            },
             "availableEditors": [],
             "observability": {
                 "logsDirectoryPath": self.state_dir.join("logs").to_string_lossy(),
@@ -1561,6 +1565,35 @@ mod tests {
             "capabilities": {"repositoryIdentity": false}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn config_providers_come_from_the_saved_instances_unless_the_fixture_lane_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            json!({"providerInstances": {
+                "atlas": {"driver": "acpRegistry", "config": {"agentId": "atlas"}},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let source = ConfigSource {
+            environment: web_test_environment(),
+            cwd: PathBuf::from("/never-read/cwd"),
+            state_dir: dir.path().to_path_buf(),
+        };
+        let descriptor = || AuthDescriptor {
+            policy: "test",
+            bootstrap_methods: &[],
+            session_methods: &[],
+            session_cookie_name: "cookie".into(),
+        };
+        let config = source.snapshot(descriptor(), false, false);
+        assert_eq!(config["providers"][0]["instanceId"], "atlas");
+        assert_eq!(config["providers"].as_array().unwrap().len(), 1);
+        let fixture = source.snapshot(descriptor(), true, false);
+        assert_eq!(fixture["providers"][0]["instanceId"], "rust-fixture-codex");
     }
 
     #[test]
