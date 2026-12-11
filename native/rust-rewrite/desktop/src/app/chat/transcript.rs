@@ -268,7 +268,7 @@ impl Transcript {
         }
     }
 
-    pub(crate) fn has_changes(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn has_changes(&self, cx: &gpui::App) -> bool {
         self.store
             .read(cx)
             .thread
