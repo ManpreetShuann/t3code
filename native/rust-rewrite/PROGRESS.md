@@ -63,6 +63,46 @@ real T3 user state are not changed by these passes.
   work on HTTP and `/ws`, and revoked or expired sessions drop their sockets.
   DPoP, T3 Connect devices, MCP approval, peer links and live
   `subscribeAuthAccess` are not ported.
+- **First messages, queue draining and notifications:** server-origin
+  `thread.create` with `initialMessage` creates the thread and starts its
+  first run in one plan; client creates drop `initialMessage`, `linkOrigin`,
+  `delegatedFrom` and `workflowRun` and force `createdBy: "user"`. Queue
+  draining (`queue_drain.rs`, `startNextQueuedRunOnce`) runs before a send,
+  after `queue.resume` and `queued-run.start`, and when an ACP run ends; a
+  `checkpoint.capture` the server cannot run is failed as unavailable so the
+  thread drains. `/goal` messages on Codex and Claude threads, notification
+  `message.dispatch` and the pull request watch wake (including stale-wake
+  cancellation and rewriting in the drain) are ported and pinned by captures.
+  The pull request sync reactor starts with `--workspace-services`. Steering
+  and the restart, manual and usage-limit continuations are not ported (they
+  need the live provider-session registry), nor are delegated-task wakes.
+- **Server gaps closed for the desktop client:** `projects.mutate` writes
+  the orchestration projection, `orchestration.launchThread` is answered on
+  the services lane (root workspaces only), `server.getConfig` reports ACP
+  Registry providers and resolved keybindings, `server.refreshProviders` and
+  `providerInstanceMutation` work, `subscribeAuthAccess` streams from the
+  persisted sessions and pairing links, uploaded attachments are claimed by
+  `message.dispatch`, and `/api/orchestration/threads/:id/history` serves
+  real threads.
+- **HTTP routes:** 51 of the original's 102 routes were answered before the
+  last round; this round adds connect-device approve and revoke, webhook
+  intake and delivery (rate windows, signature, filters, replay keys, prompt
+  render, delivery log), unlinked T3 Connect answers, local dictation route
+  guards, device-hub guards, the ten guest routes (shares stay inactive
+  without a Connect hostname), the preview tunnel and GitHub pull request
+  diffs. Cloud voice routes accept bearer sessions. Webhook runs fail as
+  `dispatch_failed` until an engine-backed run host exists. MCP and its
+  OAuth, the preview stream, `/ws/voice`, speech synthesis, OpenRouter
+  sign-in and DPoP are not ported.
+- **GPUI desktop client on the real server:** `--app` pairs with the startup
+  pairing link, keeps a bearer per origin, follows `subscribeShell` and
+  `subscribeThread`, and sends commands through `dispatchCommand`. Drawn
+  surfaces (logic headless-tested, nothing seen on a screen): markdown
+  transcript, work log, approvals and questions, diff panel, files panel,
+  terminals, composer with model and mode pickers, `@` and slash menus,
+  attachments, drafts, branch strip, command palette, keybindings, sidebar
+  with sections, snooze, pinning and drag, settings pages, work screens,
+  window frame memory and the menu bar. `UI-PARITY.md` lists what remains.
 - **Sending a message:** `message.dispatch` is decided from projected state
   (`orch_engine/message_dispatch.rs`, the original's `dispatchOnce` case and
   `dispatchMessage`): the user message, starting on an idle thread with
