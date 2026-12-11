@@ -111,6 +111,32 @@ impl ServerConfig {
         }));
     }
 
+    /// `server.upsertKeybinding` or `server.removeKeybinding`. The reply carries the resolved rules;
+    /// `server.getConfig` of the native server does not carry user keybindings.
+    pub(crate) fn edit_keybinding(&mut self, tag: &'static str, payload: Value, cx: &mut Context<Self>) {
+        let Some(client) = self.store.read(cx).client() else {
+            return;
+        };
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = client.request(tag, payload).recv().await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(reply) => {
+                        this.error = None;
+                        if let Some(keybindings) = reply.get("keybindings") {
+                            let rules = rules_from_config(keybindings);
+                            if !rules.is_empty() {
+                                this.snapshot.rules = rules;
+                            }
+                        }
+                    }
+                    Err(error) => this.error = Some(error.message()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     /// `server.updateSettings` with a patch, then reload. The original sends
     /// only the changed keys.
     pub(crate) fn update_settings(&mut self, patch: Value, cx: &mut Context<Self>) {

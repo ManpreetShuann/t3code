@@ -4,6 +4,7 @@ pub(crate) mod branch_toolbar;
 pub(crate) mod compose_state;
 pub(crate) mod composer_menu;
 pub(crate) mod composer_logic;
+pub(crate) mod keybinding_edit;
 pub(crate) mod keybindings;
 pub(crate) mod model_picker;
 pub(crate) mod palette;

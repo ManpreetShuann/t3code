@@ -14,6 +14,7 @@ mod branch_picker;
 mod command_palette;
 mod composer_bar;
 mod key_event;
+mod keybinding_editor;
 mod keybindings_fixture_check;
 mod live;
 pub(crate) mod logic;

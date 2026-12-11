@@ -629,3 +629,38 @@ fn the_branch_strip_lists_and_switches_refs_on_the_real_server() {
     let refs = list(&client);
     assert!(refs.iter().any(|r| r.name == "feature/demo" && r.current), "{refs:?}");
 }
+
+#[test]
+fn keybinding_edits_round_trip_through_the_real_server() {
+    use crate::app::logic::{
+        keybinding_edit::{Row, Source, rows, target, upsert_payload},
+        keybindings::rules_from_config,
+    };
+
+    let harness = Harness::new("keybindings");
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+    let call = |tag: &str, payload: Value| {
+        let reply = block_on(client.request(tag, payload).recv())
+            .unwrap_or_else(|error| panic!("{tag}: {}", error.message()));
+        rows(&rules_from_config(&reply["keybindings"]))
+    };
+    let find = |rows: &[Row], key: &str| {
+        rows.iter()
+            .find(|row| row.command == "chat.new" && row.key == key && row.source == Source::Custom)
+            .cloned()
+    };
+
+    let saved = call("server.upsertKeybinding", upsert_payload("chat.new", "mod+9", "", None));
+    let saved = find(&saved, "mod+9").expect("the saved binding comes back as a custom row");
+
+    let edited = call(
+        "server.upsertKeybinding",
+        upsert_payload("chat.new", "mod+8", "", Some(&saved)),
+    );
+    assert!(find(&edited, "mod+9").is_none(), "the replaced binding stayed");
+    let edited = find(&edited, "mod+8").expect("the edited binding comes back");
+
+    let removed = call("server.removeKeybinding", target(&edited));
+    assert!(find(&removed, "mod+8").is_none(), "the removed binding stayed");
+}
