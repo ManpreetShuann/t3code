@@ -2,6 +2,7 @@
 
 pub(crate) mod branch_toolbar;
 pub(crate) mod compose_state;
+pub(crate) mod diagnostics;
 pub(crate) mod composer_menu;
 pub(crate) mod composer_logic;
 pub(crate) mod keybinding_edit;
@@ -13,4 +14,5 @@ pub(crate) mod sidebar;
 pub(crate) mod snooze;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod server_settings;
+pub(crate) mod storage_cleanup;
 pub(crate) mod work_lists;

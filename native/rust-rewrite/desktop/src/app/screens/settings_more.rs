@@ -1,6 +1,7 @@
 //! The settings pages that read and save through the server's settings and
-//! scheduling methods: Threads, Archived threads, Scheduled tasks, Browser,
-//! Maintenance, Labs and About.
+//! scheduling methods, and the device-local Chat and Diffs pages: Chat, Diffs,
+//! Threads, Archived threads, Scheduled tasks, Browser, Maintenance (with
+//! storage cleanup), Diagnostics, Labs and About.
 //!
 //! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
 //! here one screen carries its own page list so the shell needs one entry.
@@ -8,10 +9,11 @@
 //! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
 //! patches and are gated on the scope the server checks for that patch.
 //!
-//! Gaps: device-local settings (Chat, Diffs, notifications) have no local
-//! store yet, so they are not listed; select rows show every option as a
-//! button instead of opening a menu; the scheduled-task editor, webhook
-//! tools and the licenses page are not ported.
+//! Gaps: select rows show every option as a button instead of opening a menu;
+//! the scheduled-task editor, webhook tools and the licenses page are not
+//! ported.
+
+mod system;
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
@@ -36,7 +38,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 9] = [
+const NAV: [(&str, &str); 10] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("threads", "Threads"),
@@ -44,6 +46,7 @@ const NAV: [(&str, &str); 9] = [
     ("scheduled-tasks", "Scheduled tasks"),
     ("browser", "Browser"),
     ("maintenance", "Maintenance"),
+    ("diagnostics", "Diagnostics"),
     ("labs", "Labs"),
     ("about", "About"),
 ];
@@ -68,6 +71,8 @@ pub(crate) struct View {
     scheduled: Option<Vec<ScheduledTask>>,
     scheduled_problem: Option<String>,
     confirm: Option<String>,
+    diagnostics: system::Diagnostics,
+    cleanup: system::Cleanup,
     work: Vec<Task<()>>,
 }
 
@@ -87,6 +92,8 @@ impl Screen for View {
             scheduled: None,
             scheduled_problem: None,
             confirm: None,
+            diagnostics: system::Diagnostics::default(),
+            cleanup: system::Cleanup::default(),
             work: Vec::new(),
         };
         view.local = client_settings::current(cx).values().clone();
@@ -167,6 +174,11 @@ impl View {
         self.confirm = None;
         if route == "scheduled-tasks" && self.scheduled.is_none() {
             self.watch_scheduled(cx);
+        }
+        match route {
+            "diagnostics" => self.read_processes(cx),
+            "maintenance" => self.watch_cleanup(cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -528,8 +540,15 @@ impl Render for View {
             "archived" => self.archived_page(theme, cx),
             "scheduled-tasks" => self.scheduled_page(theme, cx),
             "about" => self.about_page(theme, cx),
+            "diagnostics" => self.diagnostics_page(theme, cx),
             route => match server_settings::page(route) {
-                Some(page) => self.server_page(page, theme, cx),
+                Some(page) => {
+                    let mut sections = self.server_page(page, theme, cx);
+                    if route == "maintenance" && matches!(self.load, Load::Ready) {
+                        sections.extend(self.storage_sections(theme, cx));
+                    }
+                    sections
+                }
                 None => Vec::new(),
             },
         };
@@ -582,7 +601,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }
