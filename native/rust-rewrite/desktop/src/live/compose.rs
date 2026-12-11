@@ -14,6 +14,7 @@ use crate::app::logic::{
     attachments::{Attachment, Delivery},
     composer_logic::{InteractionMode, RuntimeMode},
     model_picker::ModelSelection,
+    new_thread_workspace::{Launch, Workspace, launch_payload},
 };
 
 use super::{
@@ -29,6 +30,8 @@ pub(crate) struct ComposeOptions {
     pub(crate) interaction_mode: Option<InteractionMode>,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) delivery: Delivery,
+    /// Where a new thread works when that is not the project's checkout.
+    pub(crate) workspace: Option<Workspace>,
 }
 
 pub(crate) fn runtime_mode_set(command_id: &str, thread_id: &str, mode: RuntimeMode) -> Value {
@@ -134,6 +137,12 @@ impl Actions {
     ) -> Result<String, String> {
         let defaults = apply_to_defaults(self.thread_defaults(project_default).await?, options);
         let thread_id = commands::new_id();
+        if let Some(workspace) = &options.workspace {
+            return self
+                .launch_thread(&thread_id, project_id, text, &defaults, workspace, options)
+                .await
+                .map(|_| thread_id);
+        }
         self.dispatch(commands::thread_create(
             &commands::new_id(),
             &thread_id,
@@ -161,6 +170,46 @@ impl Actions {
         ))
         .await?;
         Ok(thread_id)
+    }
+}
+
+impl Actions {
+    /// The first message in a new worktree: `orchestration.launchThread` creates the thread and
+    /// prepares the checkout before the run starts.
+    async fn launch_thread(
+        &self,
+        thread_id: &str,
+        project_id: &str,
+        text: &str,
+        defaults: &ThreadDefaults,
+        workspace: &Workspace,
+        options: &ComposeOptions,
+    ) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Write a message first.".to_owned());
+        }
+        let seed = commands::title_seed(text).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
+        let uploaded = self.upload_attachments(&options.attachments).await?;
+        let payload = launch_payload(&Launch {
+            command_id: &commands::new_id(),
+            thread_id,
+            project_id,
+            title_seed: &seed,
+            model_selection: &defaults.model_selection,
+            runtime_mode: &defaults.runtime_mode,
+            interaction_mode: &defaults.interaction_mode,
+            workspace,
+            message_id: &commands::new_id(),
+            text,
+            attachments: &uploaded,
+        });
+        self.client
+            .request("orchestration.launchThread", payload)
+            .recv()
+            .await
+            .map(|_| ())
+            .map_err(super::failure)
     }
 }
 

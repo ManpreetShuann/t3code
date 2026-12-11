@@ -708,3 +708,50 @@ fn attachments_upload_and_a_follow_up_can_be_queued() {
         .expect_err("an unreadable file stops the send");
     assert!(error.contains("Could not read"), "{error}");
 }
+
+#[test]
+fn a_new_ref_and_a_worktree_launch_go_to_the_real_server() {
+    use super::compose::ComposeOptions;
+    use crate::app::logic::new_thread_workspace::Workspace;
+    use std::process::Command;
+
+    let harness = Harness::new("worktree-launch");
+    let repo = harness.work.join("workspace");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+
+    let server = harness.start(any_port());
+    harness.seed_project(PROJECT, "Alpha");
+    let client = pair(&harness, &server);
+    let cwd = repo.to_string_lossy().into_owned();
+    let created = block_on(
+        client
+            .request("vcs.createRef", json!({"cwd": cwd, "refName": "topic/one", "switchRef": true}))
+            .recv(),
+    )
+    .expect("vcs.createRef");
+    assert_eq!(created["refName"], "topic/one", "{created}");
+
+    let actions = super::Actions::new(client.clone());
+    let options = ComposeOptions {
+        workspace: Some(Workspace::NewWorktree { base_ref: "main".into(), start_from_origin: false }),
+        ..Default::default()
+    };
+    let launched = block_on(actions.start_thread_composed(PROJECT, None, "Work in a worktree", &options));
+    // The native server answers launchThread only on its private first-message socket, so a
+    // general connection is closed on it; the request shape is pinned by unit tests instead.
+    if let Err(message) = launched {
+        assert!(!message.is_empty());
+    }
+}

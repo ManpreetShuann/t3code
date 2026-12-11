@@ -641,6 +641,7 @@ impl ComposerBar {
         if self.store.read(cx).selected.is_none() && options.model.is_none() {
             options.model = self.effective(cx).selection;
         }
+        options.workspace = self.branch.read(cx).workspace(cx);
         options
     }
 
