@@ -1,8 +1,8 @@
 //! Diagnostics and the Maintenance storage cleanup, the parts of Settings that
 //! call the server for live data rather than reading `server.getSettings`.
 //!
-//! Gaps: no resource history chart, trace diagnostics tables or resource
-//! telemetry; the cleanup rules for worktrees live on the Worktrees page.
+//! The trace and resource history sections live in `traces.rs`; the cleanup
+//! rules for worktrees live on the Worktrees page.
 
 use std::collections::HashSet;
 
@@ -159,6 +159,7 @@ impl View {
             visible.into_iter().map(|process| self.process_row(process.clone(), can_signal, theme, cx)).collect()
         };
         sections.push(widgets::settings_section(theme, "Processes", rows).into_any_element());
+        sections.extend(self.trace_sections(theme, cx));
         sections
     }
 

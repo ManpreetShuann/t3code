@@ -1,7 +1,7 @@
 //! The settings pages that read and save through the server's settings and
 //! scheduling methods, and the device-local Chat and Diffs pages: Chat, Diffs,
 //! Threads, Archived threads, Scheduled tasks, Browser, Maintenance (with
-//! storage cleanup), Diagnostics, Labs and About.
+//! storage cleanup), Diagnostics, Secrets, Tools, Projects, Labs and About.
 //!
 //! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
 //! here one screen carries its own page list so the shell needs one entry.
@@ -9,13 +9,17 @@
 //! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
 //! patches and are gated on the scope the server checks for that patch.
 //!
-//! Gaps: the Tools page has no add or edit dialog or sign-in; select rows show every option as a button instead of opening a menu;
-//! the scheduled-task editor, webhook tools and the licenses page are not
-//! ported.
+//! Gaps: select rows show every option as a button instead of opening a menu;
+//! the Voice page has no microphone list, destination, language list, model
+//! browser or cloud key entry (audio capture is not available); the open source
+//! licenses page is not ported because its manifest is a web build artifact.
 
 mod projects;
+mod secrets;
 mod system;
+mod task_form;
 mod tools;
+mod traces;
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
@@ -40,7 +44,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 12] = [
+const NAV: [(&str, &str); 14] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -49,6 +53,8 @@ const NAV: [(&str, &str); 12] = [
     ("scheduled-tasks", "Scheduled tasks"),
     ("browser", "Browser"),
     ("tools", "Tools"),
+    ("voice", "Voice"),
+    ("secrets", "Secrets"),
     ("maintenance", "Maintenance"),
     ("diagnostics", "Diagnostics"),
     ("labs", "Labs"),
@@ -78,6 +84,11 @@ pub(crate) struct View {
     diagnostics: system::Diagnostics,
     cleanup: system::Cleanup,
     tools: tools::Tools,
+    secrets: secrets::Secrets,
+    traces: traces::Traces,
+    form: Option<task_form::TaskForm>,
+    rename_inputs: std::collections::HashMap<String, Entity<crate::composer::Composer>>,
+    rename_subscriptions: Vec<gpui::Subscription>,
     work: Vec<Task<()>>,
 }
 
@@ -100,6 +111,11 @@ impl Screen for View {
             diagnostics: system::Diagnostics::default(),
             cleanup: system::Cleanup::default(),
             tools: tools::Tools::default(),
+            secrets: secrets::Secrets::default(),
+            traces: traces::Traces::default(),
+            form: None,
+            rename_inputs: std::collections::HashMap::new(),
+            rename_subscriptions: Vec::new(),
             work: Vec::new(),
         };
         view.local = client_settings::current(cx).values().clone();
@@ -182,7 +198,7 @@ impl View {
             self.watch_scheduled(cx);
         }
         match route {
-            "diagnostics" => self.read_processes(cx),
+            "diagnostics" => self.read_diagnostics(cx),
             "maintenance" => self.watch_cleanup(cx),
             "tools" => self.read_agent_servers(cx),
             _ => {}
@@ -449,6 +465,13 @@ impl View {
         if let Some(problem) = &self.scheduled_problem {
             sections.push(note(theme, problem));
         }
+        let new_task = widgets::settings_row(
+            theme,
+            "New task",
+            "Run a prompt on an interval, at a fixed time, once, or when a webhook is called.",
+            self.button("new-task", "New task", theme, |view, _, cx| view.open_task_form(None, cx), cx),
+        );
+        sections.push(widgets::settings_section(theme, "Create", vec![new_task]).into_any_element());
         if tasks.is_empty() {
             sections.push(widgets::empty_hero(theme, "No scheduled tasks", "Scheduled tasks run a prompt on a schedule or from a webhook.", Vec::new()).into_any_element());
             return sections;
@@ -461,6 +484,7 @@ impl View {
                 let toggle_id = task.id.clone();
                 let run_id = task.id.clone();
                 let delete_id = task.id.clone();
+                let raw = task.raw.clone();
                 let confirming = self.confirm.as_deref() == Some(task.id.as_str());
                 let mut description = task.summary(now);
                 if let Some(reason) = &task.blocked_by_policy {
@@ -473,6 +497,7 @@ impl View {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(self.button(SharedString::from(format!("edit-{}", task.id)), "Edit", theme, move |view, _, cx| view.open_task_form(Some(raw.clone()), cx), cx))
                     .child(self.button(SharedString::from(format!("run-{}", task.id)), "Run now", theme, move |view, _, cx| view.task_call(scheduled_tasks::run_now_request(&run_id), cx), cx))
                     .child(self.button(
                         SharedString::from(format!("remove-{}", task.id)),
@@ -545,16 +570,21 @@ impl Render for View {
         let theme = theme::current(cx);
         let mut sections = match self.route {
             "archived" => self.archived_page(theme, cx),
+            "scheduled-tasks" if self.form.is_some() => self.task_form_page(theme, cx),
             "scheduled-tasks" => self.scheduled_page(theme, cx),
             "about" => self.about_page(theme, cx),
             "diagnostics" => self.diagnostics_page(theme, cx),
             "projects" => self.projects_page(theme, cx),
             "tools" => self.tools_page(theme, cx),
+            "secrets" => self.secrets_page(theme, cx),
             route => match server_settings::page(route) {
                 Some(page) => {
                     let mut sections = self.server_page(page, theme, cx);
                     if route == "maintenance" && matches!(self.load, Load::Ready) {
                         sections.extend(self.storage_sections(theme, cx));
+                    }
+                    if route == "voice" && matches!(self.load, Load::Ready) {
+                        sections.push(self.cloud_speech_section(theme));
                     }
                     sections
                 }
@@ -610,7 +640,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }

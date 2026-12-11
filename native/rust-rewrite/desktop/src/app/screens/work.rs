@@ -4,18 +4,20 @@
 //!
 //! Each route reads through the server's real methods (`issues.list`,
 //! `pullRequests.list`, `workflows.subscribe`, `server.getUsageSummary`) and
-//! shows the rows the originals' lists lead with. Gaps: no filters beyond the
-//! state, no detail views, no create or review actions, no charts or limits
-//! tab on Usage, and listings stop at one page of 50.
+//! shows the rows the originals' lists lead with. Issues and pull requests
+//! open a detail view (`work/detail.rs`) with comments, issue state changes,
+//! pull request actions and reviews. Filters are state and involvement. Gaps: no
+//! create actions, no charts or limits tab on Usage, and listings stop at one
+//! page of 50.
 
 use gpui::{
-    AnyElement, Context, IntoElement, Render, SharedString, Task, Window, div, prelude::*, px, rgba,
+    AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div, prelude::*, px, rgba,
 };
 use crate::{
     app::{
         AppState, Screen,
-        chat::time,
-        logic::work_lists::{self, Row, UsageTotals},
+        chat::{item_detail::{BackRequested, ItemDetail}, time},
+        logic::{work_detail, work_lists::{self, Row, UsageTotals}},
         theme::{self, METRICS, Theme},
         widgets,
     },
@@ -40,10 +42,12 @@ pub(crate) struct View {
     client: Option<Client>,
     route: &'static str,
     state: &'static str,
+    involvement: &'static str,
     days: u32,
     rows: Load<Vec<Row>>,
     usage: Load<UsageTotals>,
     fetch: Option<Task<()>>,
+    open: Option<(Entity<ItemDetail>, Subscription)>,
 }
 
 impl Screen for View {
@@ -55,10 +59,12 @@ impl Screen for View {
             client: app.client.clone(),
             route: NAV[0].0,
             state: "open",
+            involvement: "all",
             days: 30,
             rows: Load::Idle,
             usage: Load::Idle,
             fetch: None,
+            open: None,
         };
         view.refresh(cx);
         view
@@ -66,9 +72,25 @@ impl Screen for View {
 }
 
 impl View {
+    fn open_detail(&mut self, route: &str, row: &Row, cx: &mut Context<Self>) -> bool {
+        let Some(target) = work_detail::target_of(route, &row.raw) else { return false };
+        let client = self.client.clone();
+        let (title, url) = (row.title.clone(), row.url.clone());
+        let detail = cx.new(|cx| ItemDetail::new(client, target, title, url, true, cx));
+        let subscription = cx.subscribe(&detail, |view, _, _: &BackRequested, cx| {
+            view.open = None;
+            cx.notify();
+        });
+        self.open = Some((detail, subscription));
+        cx.notify();
+        true
+    }
+
     fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
         self.route = route;
         self.state = "open";
+        self.involvement = "all";
+        self.open = None;
         self.refresh(cx);
     }
 
@@ -135,9 +157,9 @@ impl View {
             _ => {
                 self.rows = Load::Loading;
                 let (tag, payload) = if route == "issues" {
-                    work_lists::issues_request(self.state)
+                    work_lists::issues_request(self.state, self.involvement)
                 } else {
-                    work_lists::pull_requests_request(self.state)
+                    work_lists::pull_requests_request(self.state, self.involvement)
                 };
                 let call = client.request(tag, payload);
                 self.fetch = Some(cx.spawn(async move |view, cx| {
@@ -183,6 +205,15 @@ impl View {
                         view.refresh(cx);
                     })));
                 }
+                let involvement: &[(&'static str, &'static str)] =
+                    if self.route == "issues" { &work_lists::ISSUE_INVOLVEMENT } else { &work_lists::PULL_REQUEST_INVOLVEMENT };
+                for (value, label) in involvement {
+                    let value: &'static str = value;
+                    chips.push(chip(format!("work-involvement-{value}"), label, self.involvement == value, cx, Box::new(move |view, cx| {
+                        view.involvement = value;
+                        view.refresh(cx);
+                    })));
+                }
             }
             "usage" => {
                 for (days, label) in work_lists::USAGE_WINDOWS {
@@ -211,6 +242,7 @@ impl View {
             Load::Ready(rows) => {
                 let items = rows.iter().cloned().map(|row| {
                     let url = row.url.clone();
+                    let opened = row.clone();
                     let control = div().flex().items_center().gap_2().children(row.badge.clone().map(|badge| {
                         div()
                             .px_2()
@@ -224,7 +256,11 @@ impl View {
                     div()
                         .id(SharedString::from(format!("work-row-{}", row.id)))
                         .when(url.is_some(), |element| element.cursor_pointer())
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let route = view.route;
+                            if view.open_detail(route, &opened, cx) {
+                                return;
+                            }
                             if let Some(url) = &url {
                                 cx.open_url(url);
                             }
@@ -294,7 +330,13 @@ fn text(theme: Theme, message: &str) -> AnyElement {
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
-        let body = if self.route == "usage" { self.usage_page(theme) } else { self.list(theme, cx) };
+        let body = if self.open.is_some() {
+            self.open.as_ref().map_or_else(|| div().into_any_element(), |(detail, _)| detail.clone().into_any_element())
+        } else if self.route == "usage" {
+            self.usage_page(theme)
+        } else {
+            self.list(theme, cx)
+        };
         let title = NAV.iter().find(|(route, _)| *route == self.route).map_or("", |(_, title)| *title);
         let nav = NAV.iter().map(|(route, title)| {
             let route: &'static str = route;
@@ -312,7 +354,7 @@ impl Render for View {
                 .on_click(cx.listener(move |view, _, _, cx| view.go(route, cx)))
                 .child(*title)
         }).collect::<Vec<_>>();
-        let chips = self.chips(theme, cx);
+        let chips = if self.open.is_some() { div().into_any_element() } else { self.chips(theme, cx) };
         div()
             .flex()
             .flex_1()
