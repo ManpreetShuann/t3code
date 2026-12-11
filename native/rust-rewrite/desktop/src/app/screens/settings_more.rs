@@ -9,7 +9,7 @@
 //! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
 //! patches and are gated on the scope the server checks for that patch.
 //!
-//! Gaps: the Tools page has no add or edit dialog or sign-in; select rows show every option as a button instead of opening a menu;
+//! Gaps: select rows show every option as a button instead of opening a menu;
 //! the licenses page is not ported.
 
 mod projects;

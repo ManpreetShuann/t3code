@@ -51,6 +51,134 @@ pub(crate) fn servers(settings: &Value) -> Vec<Server> {
     found
 }
 
+pub(crate) const RESERVED_NAMES: [&str; 2] = ["t3-code", "t3-code-direct"];
+const NAME_MAX_CHARS: usize = 48;
+
+/// `McpServerName`: lowercase letters, digits, `-` and `_`, starting with a letter.
+pub(crate) fn validate_name(name: &str, existing: &[Server]) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the server.".into());
+    }
+    let mut chars = name.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_lowercase()) && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if !valid || name.chars().count() > NAME_MAX_CHARS {
+        return Err("Use lowercase letters, digits, - and _, starting with a letter, up to 48 characters.".into());
+    }
+    if RESERVED_NAMES.contains(&name) {
+        return Err(format!("\"{name}\" is reserved for T3 Code."));
+    }
+    if existing.iter().any(|server| server.name == name) {
+        return Err("A server with that name already exists.".into());
+    }
+    Ok(())
+}
+
+/// The patch that adds an HTTP server at `url`, or a command with its arguments.
+pub(crate) fn add_patch(name: &str, http: bool, target: &str, existing: &[Server]) -> Result<Value, String> {
+    validate_name(name, existing)?;
+    let target = target.trim();
+    let transport = if http {
+        if !(target.starts_with("http://") || target.starts_with("https://")) || target.contains(char::is_whitespace) {
+            return Err("Enter an address that starts with http:// or https://.".into());
+        }
+        json!({"type": "http", "url": target, "headers": []})
+    } else {
+        let mut parts = target.split_whitespace();
+        let Some(command) = parts.next() else { return Err("Enter the command that starts the server.".into()) };
+        json!({"type": "stdio", "command": command, "args": parts.collect::<Vec<_>>(), "env": []})
+    };
+    Ok(json!({"mcpServers": {name.trim(): {"enabled": true, "transport": transport}}}))
+}
+
+pub(crate) const GATEWAY_SERVERS: &str = "mcpGateway.servers";
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GatewayServer {
+    pub(crate) name: String,
+    pub(crate) unavailable: Option<String>,
+    pub(crate) sign_in: String,
+}
+
+pub(crate) fn parse_gateway(reply: &Value) -> Vec<GatewayServer> {
+    reply
+        .get("servers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|server| GatewayServer {
+            name: server.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+            unavailable: server.get("unavailable").and_then(Value::as_str).map(str::to_owned),
+            sign_in: server.get("signIn").and_then(Value::as_str).unwrap_or("").to_owned(),
+        })
+        .collect()
+}
+
+impl GatewayServer {
+    /// `labs-off` is stated once for the section, so it never changes a row.
+    fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref().filter(|reason| *reason != "labs-off")
+    }
+
+    pub(crate) fn needs_sign_in(&self) -> bool {
+        self.sign_in == "signed-out" && self.unavailable().is_none()
+    }
+
+    pub(crate) fn signed_in(&self) -> bool {
+        self.sign_in == "signed-in"
+    }
+
+    /// `mcpServerNote` and `mcpServerNoteCopy`: the short label and its explanation.
+    pub(crate) fn note(&self, has_headers: bool) -> Option<(&'static str, &'static str)> {
+        if self.signed_in() {
+            return match self.unavailable.as_deref() {
+                Some("turned-off") => Some(("Turned off", "Turned off in settings. T3 Code still holds its sign-in.")),
+                Some("runs-locally") => Some(("Local", "Runs on this machine. T3 Code still holds its sign-in.")),
+                Some("insecure-address") => Some(("Plain HTTP", "Plain HTTP to another machine; T3 Code won't send it a sign-in. T3 Code still holds its sign-in.")),
+                _ => None,
+            };
+        }
+        if self.needs_sign_in() {
+            return None;
+        }
+        match self.unavailable.as_deref() {
+            Some("turned-off") => Some(("Turned off", "Turned off in settings.")),
+            Some("runs-locally") => Some(("Local", "Runs on this machine; agents start it themselves.")),
+            Some("insecure-address") => Some(("Plain HTTP", "Plain HTTP to another machine; T3 Code won't send it a sign-in.")),
+            _ => match self.sign_in.as_str() {
+                "unreachable" => Some(("Unreachable", "Couldn't reach it to check for a sign-in.")),
+                "no-sign-in" if has_headers => Some(("Uses headers", "Uses the headers set here. Every agent gets it.")),
+                "no-sign-in" => Some(("No sign-in", "Needs no sign-in. Every agent gets it.")),
+                _ => None,
+            },
+        }
+    }
+}
+
+pub(crate) fn gateway_request() -> (&'static str, Value) {
+    (GATEWAY_SERVERS, json!({}))
+}
+
+pub(crate) fn sign_in_start_request(name: &str) -> (&'static str, Value) {
+    ("mcpGateway.signIn.start", json!({"server": name}))
+}
+
+pub(crate) fn sign_in_complete_request(name: &str, callback_url: &str) -> (&'static str, Value) {
+    ("mcpGateway.signIn.complete", json!({"server": name, "callbackUrl": callback_url.trim()}))
+}
+
+pub(crate) fn sign_out_request(name: &str) -> (&'static str, Value) {
+    ("mcpGateway.signOut", json!({"server": name}))
+}
+
+pub(crate) fn authorization_url(reply: &Value) -> Option<&str> {
+    reply.get("authorizationUrl").and_then(Value::as_str)
+}
+
+pub(crate) fn has_headers(settings: &Value, name: &str) -> bool {
+    settings["mcpServers"][name]["transport"]["headers"].as_array().is_some_and(|headers| !headers.is_empty())
+}
+
 pub(crate) fn enabled_patch(name: &str, enabled: bool) -> Value {
     json!({"mcpServers": {name: {"enabled": enabled}}})
 }
@@ -145,6 +273,46 @@ mod tests {
         );
         assert_eq!(enabled_patch("a", false), json!({"mcpServers": {"a": {"enabled": false}}}));
         assert_eq!(remove_patch("a"), json!({"mcpServers": {"a": null}}));
+    }
+
+    #[test]
+    fn new_servers_are_named_and_addressed_like_the_contract() {
+        let existing = [Server { name: "dup".into(), enabled: true, summary: String::new() }];
+        for bad in ["", "Upper", "1abc", "has space", "t3-code", "dup"] {
+            assert!(validate_name(bad, &existing).is_err(), "{bad}");
+        }
+        assert!(validate_name("good-name_2", &existing).is_ok());
+        assert_eq!(
+            add_patch("docs", true, " https://x.example/mcp ", &existing).unwrap(),
+            json!({"mcpServers": {"docs": {"enabled": true, "transport": {"type": "http", "url": "https://x.example/mcp", "headers": []}}}})
+        );
+        assert_eq!(
+            add_patch("local", false, "npx -y @scope/pkg", &existing).unwrap()["mcpServers"]["local"]["transport"],
+            json!({"type": "stdio", "command": "npx", "args": ["-y", "@scope/pkg"], "env": []})
+        );
+        assert!(add_patch("docs", true, "ftp://x", &existing).is_err());
+        assert!(add_patch("docs", false, "  ", &existing).is_err());
+    }
+
+    #[test]
+    fn gateway_status_reads_like_the_original_notes() {
+        let reply = json!({"enabled": true, "servers": [
+            {"name": "a", "summary": "s", "signIn": "signed-out"},
+            {"name": "b", "summary": "s", "signIn": "signed-in", "unavailable": "turned-off"},
+            {"name": "c", "summary": "s", "signIn": "no-sign-in"},
+            {"name": "d", "summary": "s", "signIn": "unreachable", "unavailable": "labs-off"},
+            {"name": "e", "summary": "s", "signIn": "no-sign-in", "unavailable": "runs-locally"},
+        ]});
+        let servers = parse_gateway(&reply);
+        assert!(servers[0].needs_sign_in() && servers[0].note(false).is_none());
+        assert_eq!(servers[1].note(false), Some(("Turned off", "Turned off in settings. T3 Code still holds its sign-in.")));
+        assert_eq!(servers[2].note(false), Some(("No sign-in", "Needs no sign-in. Every agent gets it.")));
+        assert_eq!(servers[2].note(true).unwrap().0, "Uses headers");
+        assert_eq!(servers[3].note(false).unwrap().0, "Unreachable");
+        assert_eq!(servers[4].note(false).unwrap().0, "Local");
+        assert_eq!(sign_in_complete_request("a", " http://localhost:1/cb?code=x ").1, json!({"server": "a", "callbackUrl": "http://localhost:1/cb?code=x"}));
+        assert_eq!(authorization_url(&json!({"authorizationUrl": "https://auth"})), Some("https://auth"));
+        assert!(has_headers(&json!({"mcpServers": {"a": {"transport": {"type": "http", "headers": [{"name": "X"}]}}}}), "a"));
     }
 
     #[test]
