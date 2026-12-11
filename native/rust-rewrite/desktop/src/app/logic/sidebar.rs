@@ -36,11 +36,38 @@ pub(crate) fn status_pill(thread: &ThreadEntry) -> Option<Pill> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Shelf {
+    Pinned,
+    Inbox,
+    Working,
+    Snoozed,
+    Settled,
+}
+
+impl Shelf {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Pinned => "Pinned",
+            Self::Inbox => "Inbox",
+            Self::Working => "Working",
+            Self::Snoozed => "Snoozed",
+            Self::Settled => "Settled",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) pinned: bool,
+    pub(crate) settled: bool,
+    pub(crate) shelf: Shelf,
+    pub(crate) activity: String,
+    pub(crate) branch: Option<String>,
+    sent_at: i64,
+    returned_at: i64,
     pub(crate) pin_order_key: Option<String>,
     pub(crate) archived: bool,
     pub(crate) pill: Option<Pill>,
@@ -61,8 +88,38 @@ fn row(thread: &ThreadEntry, now_ms: i64) -> Row {
         .filter(|until| snooze::effective_snoozed(Some(until), thread.has_pending_request, now_ms))
         .and_then(snooze::parse_iso)
         .map(|until| snooze::wake_label(until, now_ms));
+    let stamp = |field: &str| thread.raw.pointer(field)
+        .and_then(serde_json::Value::as_str).and_then(snooze::parse_iso).unwrap_or(0);
+    let sent_at = stamp("/createdAt").max(stamp("/latestUserAuthoredMessageAt")
+        .max(stamp("/latestRun/requestedAt")));
+    let returned_at = stamp("/createdAt").max(stamp("/unsettledAt"))
+        .max(stamp("/latestRun/requestedAt")).max(stamp("/latestRun/completedAt"));
+    let shelf = if snoozed.is_some() {
+        Shelf::Snoozed
+    } else if thread.settled {
+        Shelf::Settled
+    } else if thread.is_pinned() {
+        Shelf::Pinned
+    } else if !thread.has_pending_request && thread.raw["pendingSubagentRequest"].is_null()
+        && (thread.raw["remoteWorking"] == true ||
+            matches!(thread.status.as_str(), "starting" | "preparing" | "running" | "waiting" | "queued")) {
+        Shelf::Working
+    } else {
+        Shelf::Inbox
+    };
+    let activity = thread.archived_at.as_deref().or_else(|| {
+        ["/latestUserMessageAt", "/latestRun/requestedAt", "/latestRun/startedAt", "/latestRun/completedAt"]
+            .into_iter().filter_map(|path| thread.raw.pointer(path)?.as_str())
+            .max_by_key(|iso| snooze::parse_iso(iso))
+    }).unwrap_or(&thread.updated_at);
     Row {
         id: thread.id.clone(),
+        settled: thread.settled,
+        shelf,
+        activity: crate::app::chat::time::relative_label(activity, now_ms),
+        branch: thread.raw["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned),
+        sent_at,
+        returned_at,
         title: thread.title.clone(),
         pinned: thread.is_pinned(),
         pin_order_key: thread.pin_order_key.clone(),
@@ -133,11 +190,35 @@ pub(crate) fn groups(
     result
 }
 
+/// Preserve the shell's pin, settle and snooze ordering. In shelf mode a
+/// completed turn returns to the inbox by its return time, and active work
+/// is ordered by the latest send, as in client-runtime/state/threadInbox.ts.
+pub(crate) fn arrange(rows: &mut [Row], working_shelf: bool, folder_mode: bool) {
+    if !working_shelf || folder_mode {
+        for row in rows.iter_mut() {
+            if row.shelf == Shelf::Working {
+                row.shelf = Shelf::Inbox;
+            }
+        }
+    }
+    rows.sort_by_key(|row| {
+        let time = match row.shelf {
+            Shelf::Working => row.sent_at,
+            Shelf::Inbox if folder_mode => row.sent_at,
+            Shelf::Inbox if working_shelf => row.returned_at,
+            _ => 0,
+        };
+        (row.shelf, std::cmp::Reverse(time))
+    });
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MenuAction {
     Pin,
     Unpin,
     MarkUnread,
+    Settle,
+    Unsettle,
     Snooze(Preset),
     SnoozeCustom,
     Unsnooze,
@@ -173,6 +254,11 @@ pub(crate) fn thread_menu(row: &Row, presets: &[Preset]) -> Vec<MenuItem> {
             item("Pin", MenuAction::Pin)
         });
         items.push(item("Mark unread", MenuAction::MarkUnread));
+        items.push(if row.settled {
+            item("Move to inbox", MenuAction::Unsettle)
+        } else {
+            item("Settle", MenuAction::Settle)
+        });
         if row.snoozed.is_some() {
             items.push(item("Unsnooze", MenuAction::Unsnooze));
         } else {
@@ -301,6 +387,25 @@ mod tests {
     }
 
     #[test]
+    fn requests_leave_the_working_shelf_and_settled_threads_can_return() {
+        let mut active = thread("a", "p1", "Active");
+        active["status"] = json!("running");
+        let mut pending = thread("b", "p1", "Waiting");
+        pending["status"] = json!("running");
+        pending["pendingRuntimeRequest"] = json!({"kind":"approval"});
+        let mut done = thread("c", "p1", "Done");
+        done["settledOverride"] = json!("settled");
+        let shell = model(vec![active, pending, done], vec![]);
+        let mut projects = groups(&shell, "", false, NOW);
+        let rows = &mut projects.iter_mut().find(|g| g.project_id == "p1").unwrap().rows;
+        arrange(rows, true, false);
+        assert_eq!(rows.iter().map(|r| r.shelf).collect::<Vec<_>>(), [Shelf::Inbox, Shelf::Working, Shelf::Settled]);
+        assert!(thread_menu(&rows[2], &[]).iter().any(|item| item.action == MenuAction::Unsettle));
+        arrange(rows, false, false);
+        assert_eq!(rows[1].shelf, Shelf::Inbox);
+    }
+
+    #[test]
     fn the_menu_offers_what_applies() {
         let clock = Clock { now_ms: NOW, offset_minutes: 0 };
         let presets = snooze::resolve_presets(&snooze::DEFAULT_PRESETS, clock);
@@ -308,6 +413,12 @@ mod tests {
             pin_order_key: None,
             id: "t".into(),
             title: "T".into(),
+            settled: false,
+            shelf: Shelf::Inbox,
+            activity: String::new(),
+            branch: None,
+            sent_at: 0,
+            returned_at: 0,
             pinned: false,
             archived: false,
             pill: None,

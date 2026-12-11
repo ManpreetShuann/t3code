@@ -17,7 +17,7 @@ use crate::{
 use super::{
     icons::{Icon, icon},
     logic::{
-        sidebar::{self, MenuAction, MenuItem, Row},
+        sidebar::{self, MenuAction, MenuItem, Row, Shelf},
         sidebar_drag::{self, Member},
         snooze,
     },
@@ -67,6 +67,8 @@ pub(crate) struct SidebarList {
     store: Entity<LiveStore>,
     archived: bool,
     collapsed: HashSet<String>,
+    expanded_shelves: HashSet<(String, Shelf)>,
+    _clock: gpui::Task<()>,
     project_menu: Option<String>,
     project_name: Entity<Composer>,
     updating: bool,
@@ -100,6 +102,13 @@ impl SidebarList {
             store,
             archived: false,
             collapsed: HashSet::new(),
+            expanded_shelves: HashSet::new(),
+            _clock: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
+                }
+            }),
             project_menu: None,
             project_name,
             updating: false,
@@ -369,6 +378,16 @@ impl SidebarList {
         match action {
             MenuAction::Pin => thread(ThreadAction::Pin, self, cx),
             MenuAction::Unpin => thread(ThreadAction::Unpin, self, cx),
+            MenuAction::Settle => thread(ThreadAction::Settle, self, cx),
+            MenuAction::Unsettle => {
+                let command = serde_json::json!({
+                    "type": "thread.unsettle", "commandId": commands::new_id(),
+                    "threadId": row.id, "reason": "user",
+                });
+                self.store.update(cx, |store, cx| store.dispatch_in_order(vec![command], cx)).detach();
+                self.menu = None;
+                cx.notify();
+            }
             MenuAction::MarkUnread => thread(ThreadAction::MarkUnread, self, cx),
             MenuAction::Archive => thread(ThreadAction::Archive, self, cx),
             MenuAction::Unarchive => thread(ThreadAction::Unarchive, self, cx),
@@ -500,12 +519,55 @@ impl SidebarList {
             .detach();
     }
 
+    fn project_rows(
+        &self,
+        project: String,
+        rows: Vec<Row>,
+        selected: Option<&str>,
+        multiline: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut elements = Vec::new();
+        let siblings = Rc::new(rows.clone());
+        let multiple = rows.first().zip(rows.last()).is_some_and(|(a,b)| a.shelf != b.shelf);
+        for section in rows.chunk_by(|a,b| a.shelf == b.shelf) {
+            let shelf = section[0].shelf;
+            let collapsible = !self.archived && matches!(shelf, Shelf::Working | Shelf::Settled | Shelf::Snoozed);
+            let key = (project.clone(), shelf);
+            let expanded = !collapsible || self.expanded_shelves.contains(&key);
+            if !self.archived && (multiple || shelf != Shelf::Inbox) {
+                elements.push(div()
+                    .id(SharedString::from(format!("shelf-{}-{}", project, shelf.label())))
+                    .flex().items_center().gap_1().h(px(25.)).px_2().mt_1()
+                    .text_size(px(METRICS.text_xs)).text_color(rgba(theme.sidebar_muted_foreground))
+                    .when(collapsible, |header| header.cursor_pointer()
+                        .hover(|style| style.text_color(rgba(theme.sidebar_foreground)))
+                        .child(icon(if expanded { Icon::ChevronDown } else { Icon::ChevronRight }, 12., theme.sidebar_icon))
+                        .on_click(cx.listener(move |list, _, _, cx| {
+                            if !list.expanded_shelves.remove(&key) { list.expanded_shelves.insert(key.clone()); }
+                            cx.notify();
+                        })))
+                    .child(shelf.label())
+                    .child(section.len().to_string()).into_any_element());
+            }
+            for row in section {
+                let active = selected == Some(row.id.as_str());
+                if expanded || active || self.menu.as_ref().is_some_and(|menu| menu.row.id == row.id) {
+                    elements.push(self.thread_row(row.clone(), project.clone(), siblings.clone(), active, multiline, theme, cx));
+                }
+            }
+        }
+        elements
+    }
+
     fn thread_row(
         &self,
         row: Row,
         project_id: String,
         siblings: Rc<Vec<Row>>,
         selected: bool,
+        multiline: bool,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -526,13 +588,22 @@ impl SidebarList {
             .items_center()
             .gap_1()
             .px(px(LAYOUT.sidebar_row_inset))
-            .h(px(ROW_HEIGHT))
+            .h(px(if multiline && row.branch.is_some() { 46. } else { ROW_HEIGHT }))
             .rounded(px(METRICS.radius_md))
             .text_size(px(METRICS.text_sm))
             .cursor_pointer()
             .when(selected, |el| el.bg(rgba(theme.sidebar_row_selected)))
             .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
-            .child(div().flex_1().min_w_0().overflow_hidden().child(row.title.clone()))
+            .child(div().flex().flex_col().flex_1().min_w_0()
+                .child(div().truncate().child(row.title.clone()))
+                .when(multiline, |col| col.children(row.branch.clone().map(|branch|
+                    div().flex().items_center().gap_1().text_size(px(METRICS.text_xs))
+                        .text_color(rgba(theme.sidebar_muted_foreground))
+                        .child(icon(Icon::GitBranch, 12., theme.sidebar_icon))
+                        .child(div().flex_1().truncate().child(branch))))))
+            .when(row.pill.is_none() && row.snoozed.is_none(), |el| el.child(
+                div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.sidebar_muted_foreground)).child(row.activity.clone())
+            ))
             .when(row.pinned, |el| el.child(div().text_xs().child("★")))
             .when_some(row.snoozed.clone(), |el, label| {
                 el.child(
@@ -546,7 +617,11 @@ impl SidebarList {
                 el.child(
                     div()
                         .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.sidebar_muted_foreground))
+                        .text_color(rgba(match pill.label {
+                            "Failed" => theme.error,
+                            "Awaiting Input" | "Pending Approval" => theme.warning,
+                            _ => theme.primary,
+                        }))
                         .child(pill.label),
                 )
             })
@@ -605,13 +680,23 @@ impl SidebarList {
 impl Render for SidebarList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current(cx);
-        let (groups, selected) = {
+        let settings = super::client_settings::current(cx);
+        let values = settings.values();
+        let working_shelf = values["sidebarWorkingShelfEnabled"].as_bool().unwrap_or(true);
+        let folders = values["boringSidebarEnabled"] == true;
+        let multiline = folders && values["boringSidebarMultilineRows"] == true;
+        let (mut groups, selected) = {
             let store = self.store.read(cx);
             (
                 sidebar::groups(&store.shell, "", self.archived, snooze::system_clock().now_ms),
                 store.selected.clone(),
             )
         };
+        if !self.archived {
+            for group in &mut groups {
+                sidebar::arrange(&mut group.rows, working_shelf, folders);
+            }
+        }
         let archived = self.archived;
         let hidden: Vec<_> = self.store.read(cx).shell.projects().iter()
             .filter(|p| archived && p.archived_at.is_some())
@@ -740,18 +825,9 @@ impl Render for SidebarList {
                                     }),
                             )
                             .children(controls)
-                            .when(!collapsed, |container| container.children({
-                                let project_id = group.project_id.clone();
-                                let siblings = Rc::new(group.rows.clone());
-                                group
-                                    .rows
-                                    .into_iter()
-                                    .map(|row| {
-                                        let active = selected.as_deref() == Some(row.id.as_str());
-                                        self.thread_row(row, project_id.clone(), siblings.clone(), active, theme, cx)
-                                    })
-                                    .collect::<Vec<_>>()
-                            }))
+                            .when(!collapsed, |container| container.children(self.project_rows(
+                                group.project_id, group.rows, selected.as_deref(), multiline, theme, cx,
+                            )))
                     }))
                     .when(empty, |el| {
                         el.child(
