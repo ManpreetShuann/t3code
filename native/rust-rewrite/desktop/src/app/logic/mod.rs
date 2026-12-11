@@ -7,6 +7,7 @@ pub(crate) mod branch_toolbar;
 pub(crate) mod cloud_speech;
 pub(crate) mod compose_state;
 pub(crate) mod diagnostics;
+pub(crate) mod git_actions;
 pub(crate) mod composer_menu;
 pub(crate) mod composer_logic;
 pub(crate) mod keybinding_edit;
