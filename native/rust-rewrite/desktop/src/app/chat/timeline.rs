@@ -112,6 +112,48 @@ impl Row {
     }
 }
 
+const HIDEABLE_ITEM_TYPES: [&str; 5] = ["command_execution", "file_change", "file_search", "web_search", "dynamic_tool"];
+
+/// The `toolCallVisibility` client setting applied to built rows
+/// (`workEntryHiddenByToolCallVisibility`). Zen also keeps only the last
+/// assistant reply of each turn, ahead of the next user message.
+pub(crate) fn apply_visibility(rows: Vec<Row>, mode: &str) -> Vec<Row> {
+    match mode {
+        "hideSuccessful" | "hideAll" => rows
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Work(mut group) => {
+                    group.entries.retain(|entry| {
+                        let hideable = HIDEABLE_ITEM_TYPES.contains(&entry.item_type.as_str());
+                        let hidden = hideable
+                            && (mode == "hideAll" || (entry.lifecycle == work::Lifecycle::Completed && !entry.failed));
+                        !hidden
+                    });
+                    (!group.entries.is_empty()).then_some(Row::Work(group))
+                }
+                other => Some(other),
+            })
+            .collect(),
+        "zen" => {
+            let mut keep = vec![true; rows.len()];
+            let mut later_reply = false;
+            for (index, row) in rows.iter().enumerate().rev() {
+                match row {
+                    Row::User(_) => later_reply = false,
+                    Row::Assistant(_) => {
+                        keep[index] = !later_reply;
+                        later_reply = true;
+                    }
+                    Row::Work(group) => keep[index] = group.entries.iter().any(|entry| !HIDEABLE_ITEM_TYPES.contains(&entry.item_type.as_str()) && entry.item_type != "reasoning"),
+                    _ => {}
+                }
+            }
+            rows.into_iter().zip(keep).filter_map(|(row, keep)| keep.then_some(row)).collect()
+        }
+        _ => rows,
+    }
+}
+
 fn text(item: &Value, key: &str) -> Option<String> {
     item.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -449,6 +491,31 @@ mod tests {
     fn build_all(items: &[Value], active: bool) -> Vec<Row> {
         let refs: Vec<&Value> = items.iter().collect();
         build(&refs, active)
+    }
+
+    #[test]
+    fn tool_call_visibility_filters_work_rows() {
+        let items = [
+            json!({"id": "u", "type": "user_message", "text": "go", "ordinal": 1}),
+            json!({"id": "c1", "type": "command_execution", "input": "ls", "status": "completed", "ordinal": 2}),
+            json!({"id": "c2", "type": "command_execution", "input": "bad", "status": "failed", "ordinal": 3}),
+            json!({"id": "a1", "type": "assistant_message", "text": "working", "streaming": false, "ordinal": 4}),
+            json!({"id": "c3", "type": "command_execution", "input": "pwd", "status": "completed", "ordinal": 5}),
+            json!({"id": "a2", "type": "assistant_message", "text": "done", "streaming": false, "ordinal": 6}),
+        ];
+        let ids = |mode: &str| -> Vec<String> {
+            apply_visibility(build_all(&items, false), mode)
+                .iter()
+                .flat_map(|row| match row {
+                    Row::Work(group) => group.entries.iter().map(|entry| entry.id.clone()).collect(),
+                    other => vec![other.id().to_owned()],
+                })
+                .collect()
+        };
+        assert_eq!(ids("showAll"), ["u", "c1", "c2", "a1", "c3", "a2"]);
+        assert_eq!(ids("hideSuccessful"), ["u", "c2", "a1", "a2"]);
+        assert_eq!(ids("hideAll"), ["u", "a1", "a2"]);
+        assert_eq!(ids("zen"), ["u", "a2"]);
     }
 
     #[test]

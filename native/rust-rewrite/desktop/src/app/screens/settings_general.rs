@@ -85,6 +85,37 @@ enum Toggle {
 }
 
 impl Toggle {
+    const ALL: [Self; 7] = [
+        Self::InAppNotifications,
+        Self::ProjectGrouping,
+        Self::WorkingShelf,
+        Self::ConfirmUnpin,
+        Self::ConfirmArchive,
+        Self::ConfirmDelete,
+        Self::ConfirmTerminalClose,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::InAppNotifications => "inAppNotificationsEnabled",
+            Self::ProjectGrouping => "sidebarProjectGroupingMode",
+            Self::WorkingShelf => "sidebarWorkingShelfEnabled",
+            Self::ConfirmUnpin => "confirmThreadUnpin",
+            Self::ConfirmArchive => "confirmThreadArchive",
+            Self::ConfirmDelete => "confirmThreadDelete",
+            Self::ConfirmTerminalClose => "confirmTerminalClose",
+        }
+    }
+
+    /// The client setting's JSON for a switch position. Grouping is a mode,
+    /// the others are booleans.
+    fn stored(self, on: bool) -> serde_json::Value {
+        match self {
+            Self::ProjectGrouping => json!(if on { "repository" } else { "separate" }),
+            _ => json!(on),
+        }
+    }
+
     fn has_reset(self) -> bool {
         matches!(
             self,
@@ -200,6 +231,41 @@ pub(crate) struct View {
 }
 
 impl DeviceSettings {
+    /// The saved device settings over the defaults.
+    fn from_client(values: &serde_json::Value) -> Self {
+        let mut settings = Self::default();
+        for toggle in Toggle::ALL {
+            let saved = match (toggle, values.get(toggle.key())) {
+                (Toggle::ProjectGrouping, Some(mode)) => mode.as_str().map(|mode| mode != "separate"),
+                (_, Some(flag)) => flag.as_bool(),
+                _ => None,
+            };
+            if let Some(saved) = saved {
+                *settings.field(toggle) = saved;
+            }
+        }
+        settings
+    }
+
+    fn persist(&self, toggle: Toggle, cx: &mut gpui::App) {
+        let patch = json!({ toggle.key(): toggle.stored(self.value(toggle)) });
+        if let Err(error) = crate::app::client_settings::update(cx, &patch) {
+            eprintln!("device settings were not saved: {error}");
+        }
+    }
+
+    fn field(&mut self, toggle: Toggle) -> &mut bool {
+        match toggle {
+            Toggle::InAppNotifications => &mut self.in_app_notifications,
+            Toggle::ProjectGrouping => &mut self.project_grouping,
+            Toggle::WorkingShelf => &mut self.working_shelf,
+            Toggle::ConfirmUnpin => &mut self.confirm_unpin,
+            Toggle::ConfirmArchive => &mut self.confirm_archive,
+            Toggle::ConfirmDelete => &mut self.confirm_delete,
+            Toggle::ConfirmTerminalClose => &mut self.confirm_terminal_close,
+        }
+    }
+
     fn value(&self, toggle: Toggle) -> bool {
         match toggle {
             Toggle::InAppNotifications => self.in_app_notifications,
@@ -231,15 +297,7 @@ impl DeviceSettings {
         if !environment.allows_changes() {
             return false;
         }
-        let field = match toggle {
-            Toggle::InAppNotifications => &mut self.in_app_notifications,
-            Toggle::ProjectGrouping => &mut self.project_grouping,
-            Toggle::WorkingShelf => &mut self.working_shelf,
-            Toggle::ConfirmUnpin => &mut self.confirm_unpin,
-            Toggle::ConfirmArchive => &mut self.confirm_archive,
-            Toggle::ConfirmDelete => &mut self.confirm_delete,
-            Toggle::ConfirmTerminalClose => &mut self.confirm_terminal_close,
-        };
+        let field = self.field(toggle);
         *field = !*field;
         true
     }
@@ -259,6 +317,7 @@ impl View {
         if !self.settings.reset(toggle, &self.environment) {
             return false;
         }
+        self.settings.persist(toggle, cx);
         // The reset button disappears after applying the default. Keep
         // keyboard focus in the same row on its stable switch instead.
         window.focus(&self.switch_focus[toggle as usize]);
@@ -299,6 +358,7 @@ impl View {
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {
                         if view.settings.flip(toggle, &view.environment) {
+                            view.settings.persist(toggle, cx);
                             window.focus(&click_focus);
                             cx.notify();
                         }
@@ -310,6 +370,7 @@ impl View {
                             event.keystroke.modifiers.number_of_modifiers() != 0,
                         ) && view.settings.flip(toggle, &view.environment)
                         {
+                            view.settings.persist(toggle, cx);
                             cx.notify();
                             cx.stop_propagation();
                         }
@@ -496,9 +557,10 @@ impl Screen for View {
         let switch_focus = std::array::from_fn(|_| cx.focus_handle());
         let reset_focus = std::array::from_fn(|_| cx.focus_handle());
         let time_format_focus = cx.focus_handle();
+        let saved = DeviceSettings::from_client(crate::app::client_settings::current(cx).values());
         let Some(client) = app.client.clone() else {
             return Self {
-                settings: DeviceSettings::default(),
+                settings: saved,
                 environment: Environment::Unavailable("The server is not connected.".into()),
                 switch_focus,
                 reset_focus,
@@ -519,7 +581,7 @@ impl Screen for View {
         })
         .detach();
         Self {
-            settings: DeviceSettings::default(),
+            settings: saved,
             environment: Environment::Reading,
             switch_focus,
             reset_focus,
@@ -668,6 +730,19 @@ impl Render for View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_device_settings_override_the_defaults() {
+        let saved = DeviceSettings::from_client(&json!({
+            "inAppNotificationsEnabled": true,
+            "sidebarProjectGroupingMode": "separate",
+            "confirmThreadDelete": false,
+        }));
+        assert!(saved.in_app_notifications && !saved.project_grouping && !saved.confirm_delete);
+        assert!(saved.working_shelf && saved.confirm_terminal_close);
+        assert_eq!(Toggle::ProjectGrouping.stored(false), json!("separate"));
+        assert_eq!(Toggle::ConfirmArchive.stored(true), json!(true));
+    }
 
     #[test]
     fn time_format_menu_preserves_original_labels_and_keyboard_commit() {

@@ -284,6 +284,11 @@ pub(crate) fn project_rename(command_id: &str, project_id: &str, title: &str) ->
     })
 }
 
+/// `deleteProject`: the project entry and its threads, never files on disk.
+pub(crate) fn project_delete(command_id: &str, project_id: &str) -> Value {
+    json!({"type": "project.delete", "commandId": command_id, "projectId": project_id})
+}
+
 /// `updateProject` with `pinned` or `archived`, the project menu's two toggles.
 pub(crate) fn project_flag(command_id: &str, project_id: &str, flag: &str, on: bool) -> Value {
     json!({
@@ -370,6 +375,7 @@ mod tests {
             project_create("c", "p", "App", "/work/app"),
             json!({"type": "project.create", "commandId": "c", "projectId": "p", "title": "App", "workspaceRoot": "/work/app"})
         );
+        assert_eq!(project_delete("c", "p"), json!({"type": "project.delete", "commandId": "c", "projectId": "p"}));
         assert_eq!(
             project_flag("c", "p", "pinned", true),
             json!({"type": "project.update", "commandId": "c", "projectId": "p", "pinned": true})
