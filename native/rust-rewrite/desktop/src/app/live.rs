@@ -179,6 +179,8 @@ impl LiveMain {
 
     /// The sidebar's per-project new-thread button: open the empty composer for it.
     pub(crate) fn start_thread_in(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.bar
+            .update(cx, |bar, _| bar.set_compose_project(Some(project_id.clone())));
         self.compose_project = Some(project_id);
         self.renaming = false;
         self.store.update(cx, |store, cx| store.clear_selection(cx));
@@ -639,7 +641,6 @@ impl Render for LiveMain {
                     .gap_2()
                     .p_3()
                     .when(!has_project, |bar| bar.opacity(0.5))
-                    .child(self.chat.clone())
                     .child(self.bar.clone()),
             )
     }

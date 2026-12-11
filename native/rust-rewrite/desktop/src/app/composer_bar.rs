@@ -10,11 +10,12 @@
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, KeyDownEvent, Render,
-    Subscription, Window, deferred, div, prelude::*, px, rgba,
+    Subscription, Task, Window, deferred, div, prelude::*, px, relative, rgba,
 };
+use serde_json::json;
 
 use crate::{
-    composer::Composer,
+    composer::{Composer, MenuKey},
     live::{
         commands::ThreadAction,
         compose::ComposeOptions,
@@ -26,6 +27,8 @@ use crate::{
 use super::{
     logic::{
         compose_state::{Effective, effective},
+        composer_logic::{BuiltinAvailability, Trigger, TriggerKind, detect_trigger},
+        composer_menu::{self, MenuItem, ProviderContext, Selection},
         model_picker::{
             ModelSelection, PickerInput, PickerRow, PickerState, Tab, is_picker_ready,
             picker_rows, sidebar_entries,
@@ -63,6 +66,17 @@ pub(crate) const BAR: Bar = Bar {
 
 pub(crate) struct SendClicked;
 
+/// `ComposerCommandMenu.tsx`: the menu's height is capped; rows are `text-xs`.
+pub(crate) const MENTION_MENU_MAX_HEIGHT: f32 = 280.;
+/// `useComposerMenuItems.ts`: how many workspace entries one `@` search asks for.
+const PATH_SEARCH_LIMIT: u64 = 80;
+
+struct Mention {
+    trigger: Trigger,
+    items: Vec<MenuItem>,
+    highlight: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Closed,
@@ -86,6 +100,13 @@ pub(crate) struct ComposerBar {
     tab: TabChoice,
     picker: PickerState,
     shown_thread: Option<String>,
+    mention: Option<Mention>,
+    dismissed: Option<usize>,
+    path_query: Option<String>,
+    path_items: Vec<MenuItem>,
+    path_task: Option<Task<()>>,
+    project: Option<String>,
+    focus_search: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -109,9 +130,16 @@ impl ComposerBar {
                 }
                 cx.notify();
             }),
-            cx.observe(&config, |_, _, cx| cx.notify()),
-            cx.observe(&editor, |_, _, cx| cx.notify()),
+            cx.observe(&config, |bar, _, cx| {
+                bar.refresh_mention(cx);
+                cx.notify();
+            }),
+            cx.observe(&editor, |bar, _, cx| {
+                bar.refresh_mention(cx);
+                cx.notify();
+            }),
             cx.observe(&search, |_, _, cx| cx.notify()),
+            cx.subscribe(&editor, |bar, _, key: &MenuKey, cx| bar.menu_key(*key, cx)),
         ];
         Self {
             store,
@@ -123,8 +151,261 @@ impl ComposerBar {
             tab: TabChoice::Favorites,
             picker: PickerState::default(),
             shown_thread: None,
+            mention: None,
+            dismissed: None,
+            path_query: None,
+            path_items: Vec::new(),
+            path_task: None,
+            project: None,
+            focus_search: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The project a new thread would start in, for `@` searches before a thread exists.
+    pub(crate) fn set_compose_project(&mut self, project: Option<String>) {
+        self.project = project;
+    }
+
+    fn workspace_root(&self, cx: &gpui::App) -> Option<String> {
+        let store = self.store.read(cx);
+        let id = store
+            .selected
+            .as_deref()
+            .and_then(|id| store.shell.thread(id))
+            .map(|thread| thread.project_id.clone())
+            .or_else(|| self.project.clone())
+            .or_else(|| store.shell.projects().first().map(|project| project.id.clone()))?;
+        store.shell.project(&id).map(|project| project.workspace_root.clone())
+    }
+
+    fn mention_items(&self, trigger: &Trigger, eff: &Effective, cx: &gpui::App) -> Vec<MenuItem> {
+        match trigger.kind {
+            TriggerKind::Path => {
+                if self.path_query.as_deref() == Some(trigger.query.as_str()) {
+                    self.path_items.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            TriggerKind::SlashCommand | TriggerKind::Skill => {
+                let config = self.config.read(cx);
+                let entry = eff.selection.as_ref().and_then(|selection| {
+                    config
+                        .snapshot
+                        .providers
+                        .iter()
+                        .find(|entry| entry.instance_id == selection.instance_id)
+                });
+                let availability = BuiltinAvailability {
+                    side_chat_available: false,
+                    side_chat_disabled_reason: None,
+                    fresh_session_available: false,
+                };
+                composer_menu::provider_items(
+                    trigger,
+                    &ProviderContext {
+                        provider: entry.map_or("", |entry| entry.driver_kind.as_str()),
+                        skills: entry.map_or(&[], |entry| entry.skills.as_slice()),
+                        slash_commands: entry.map_or(&[], |entry| entry.slash_commands.as_slice()),
+                        show_skills_in_slash_menu: true,
+                        availability: &availability,
+                    },
+                )
+            }
+            TriggerKind::PullRequest => Vec::new(),
+        }
+    }
+
+    /// Recompute the open trigger and its items, start the `@` search when
+    /// its query changed, and tell the editor whether the menu owns the arrow keys.
+    fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let editor = self.editor.read(cx);
+            (editor.draft().to_owned(), editor.caret())
+        };
+        let trigger = detect_trigger(&text, caret);
+        if self.dismissed.is_some() && trigger.as_ref().map(|t| t.range_start) != self.dismissed {
+            self.dismissed = None;
+        }
+        let trigger = trigger.filter(|t| Some(t.range_start) != self.dismissed);
+        if let Some(trigger) = trigger.as_ref().filter(|t| t.kind == TriggerKind::Path)
+            && self.path_query.as_deref() != Some(trigger.query.as_str())
+        {
+            self.search_paths(trigger.query.clone(), cx);
+        }
+        self.mention = trigger.map(|trigger| {
+            let eff = self.effective(cx);
+            let items = self.mention_items(&trigger, &eff, cx);
+            let highlight = self
+                .mention
+                .as_ref()
+                .filter(|previous| previous.trigger.range_start == trigger.range_start)
+                .map_or(0, |previous| previous.highlight)
+                .min(items.len().saturating_sub(1));
+            Mention {
+                trigger,
+                items,
+                highlight,
+            }
+        });
+        let owns_keys = self.mention.as_ref().is_some_and(|mention| !mention.items.is_empty());
+        self.editor.update(cx, |editor, _| editor.set_menu_keys(owns_keys));
+    }
+
+    fn search_paths(&mut self, query: String, cx: &mut Context<Self>) {
+        let (Some(client), Some(root)) = (self.store.read(cx).client(), self.workspace_root(cx))
+        else {
+            return;
+        };
+        self.path_query = Some(query.clone());
+        self.path_items.clear();
+        self.path_task = Some(cx.spawn(async move |this, cx| {
+            let reply = client
+                .request(
+                    "projects.searchEntries",
+                    json!({"cwd": root, "query": query, "limit": PATH_SEARCH_LIMIT}),
+                )
+                .recv()
+                .await;
+            let _ = this.update(cx, |bar, cx| {
+                if bar.path_query.as_deref() == Some(query.as_str()) {
+                    bar.path_items = reply.map(|reply| composer_menu::path_items(&reply)).unwrap_or_default();
+                    bar.refresh_mention(cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn menu_key(&mut self, key: MenuKey, cx: &mut Context<Self>) {
+        let Some(mention) = self.mention.as_mut() else {
+            return;
+        };
+        let count = mention.items.len();
+        match key {
+            MenuKey::Next if count > 0 => mention.highlight = (mention.highlight + 1) % count,
+            MenuKey::Previous if count > 0 => {
+                mention.highlight = (mention.highlight + count - 1) % count;
+            }
+            MenuKey::Accept => {
+                let index = mention.highlight;
+                self.choose_mention(index, cx);
+            }
+            MenuKey::Dismiss => {
+                self.dismissed = Some(mention.trigger.range_start);
+                self.mention = None;
+                self.editor.update(cx, |editor, _| editor.set_menu_keys(false));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn choose_mention(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(mention) = self.mention.as_ref() else {
+            return;
+        };
+        let Some(item) = mention.items.get(index) else {
+            return;
+        };
+        let draft = self.editor.read(cx).draft().to_owned();
+        let Some(selection) = composer_menu::select(&draft, &mention.trigger, item) else {
+            return;
+        };
+        let (range, text) = match &selection {
+            Selection::Replace { start, end, text } => (*start..*end, text.clone()),
+            Selection::OpenModelPicker { start, end } => (*start..*end, String::new()),
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.replace_range(range, &text, cx));
+        if matches!(selection, Selection::OpenModelPicker { .. }) && self.effective(cx).selection.is_some() {
+            self.menu = Menu::Model;
+            self.focus_search = true;
+        }
+        self.refresh_mention(cx);
+    }
+
+    fn mention_menu(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        let mention = self.mention.as_ref()?;
+        let rows: Vec<AnyElement> = mention
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let highlighted = index == mention.highlight;
+                div()
+                    .id(("mention-item", index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(6.))
+                    .rounded(px(METRICS.radius_md))
+                    .when(highlighted, |row| row.bg(rgba(theme.accent)))
+                    .hover(|row| row.bg(rgba(theme.accent)))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .max_w(relative(0.45))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(METRICS.text_xs))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(item.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.secondary_label))
+                            .child(item.description()),
+                    )
+                    .on_click(cx.listener(move |bar, _, _, cx| {
+                        bar.choose_mention(index, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let empty = rows.is_empty().then(|| {
+            div()
+                .px_3()
+                .py_2()
+                .text_size(px(METRICS.text_xs))
+                .text_color(rgba(theme.secondary_label))
+                .child(composer_menu::empty_state(
+                    mention.trigger.kind,
+                    &mention.trigger.query,
+                ))
+        });
+        Some(
+            deferred(
+                div()
+                    .id("mention-menu")
+                    .absolute()
+                    .bottom(relative(1.))
+                    .left_0()
+                    .right_0()
+                    .mb_1()
+                    .max_h(px(MENTION_MENU_MAX_HEIGHT))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .rounded(px(METRICS.radius_lg))
+                    .border_1()
+                    .border_color(rgba(theme.border))
+                    .bg(rgba(theme.popover))
+                    .text_color(rgba(theme.popover_foreground))
+                    .shadow_lg()
+                    .occlude()
+                    .children(rows)
+                    .children(empty),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     fn effective(&self, cx: &gpui::App) -> Effective {
@@ -570,7 +851,7 @@ impl ComposerBar {
 }
 
 impl Render for ComposerBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = current(cx);
         let eff = self.effective(cx);
         let running = self
@@ -618,7 +899,11 @@ impl Render for ComposerBar {
             )
         });
 
-        div()
+        let mention_menu = self.mention_menu(theme, cx);
+        if std::mem::take(&mut self.focus_search) {
+            self.search.update(cx, |search, _| search.focus(window));
+        }
+        let controls = div()
             .flex()
             .items_center()
             .gap(px(BAR.gap))
@@ -641,7 +926,15 @@ impl Render for ComposerBar {
             )
             .children(plan_button)
             .child(div().flex_1())
-            .child(self.primary_action(running, can_send, theme, cx))
+            .child(self.primary_action(running, can_send, theme, cx));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(mention_menu)
+            .child(self.editor.clone())
+            .child(controls)
     }
 }
 

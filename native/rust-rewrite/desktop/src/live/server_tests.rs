@@ -535,3 +535,29 @@ fn the_composer_s_choices_reach_the_server_and_the_config_decodes() {
         t.raw["runtimeMode"] == "approval-required" && t.raw["interactionMode"] == "default"
     })));
 }
+
+#[test]
+fn the_at_menu_lists_workspace_entries_from_the_server() {
+    use crate::app::logic::composer_menu::path_items;
+
+    let harness = Harness::new("at-menu");
+    fs::create_dir_all(harness.work.join("workspace/src")).unwrap();
+    fs::write(harness.work.join("workspace/src/main.rs"), "fn main() {}\n").unwrap();
+    let server = harness.start(any_port());
+    let client = pair(&harness, &server);
+    let cwd = harness.work.join("workspace").to_string_lossy().into_owned();
+    let reply = block_on(
+        client
+            .request(
+                "projects.searchEntries",
+                json!({"cwd": cwd, "query": "main", "limit": 20}),
+            )
+            .recv(),
+    )
+    .expect("the server searches the workspace");
+    let items = path_items(&reply);
+    assert!(
+        items.iter().any(|item| item.label() == "main.rs" && item.description() == "src"),
+        "{reply}"
+    );
+}
