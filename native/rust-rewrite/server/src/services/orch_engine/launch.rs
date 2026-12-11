@@ -513,7 +513,7 @@ async fn launch(ctx: &ServiceContext, input: &Input) -> Result<Value, Value> {
     // A fresh launch with no first message has no run to prepare; with one, a
     // retry prepares the run again only while it still waits.
     if let Some(run_id) = &run_id
-        && reserve(&input.command_id)
+        && reserve(&ctx.state_dir, &input.command_id)
     {
         tokio::spawn(prepare(
             ctx.state_dir.clone(),
@@ -807,23 +807,24 @@ fn defer_start(plan: &mut Plan, strategy: &Value, ids: &mut IdAllocator) {
     });
 }
 
-/// `reservePreparation`: one scheduled preparation per launch command.
-fn reserve(command_id: &str) -> bool {
+/// `reservePreparation`: one scheduled preparation per launch command, per
+/// state directory (the original has one store per process).
+fn reserve(state_dir: &Path, command_id: &str) -> bool {
     scheduled()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(command_id.to_owned())
+        .insert((state_dir.to_owned(), command_id.to_owned()))
 }
 
-fn release_reservation(command_id: &str) {
+fn release_reservation(state_dir: &Path, command_id: &str) {
     scheduled()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(command_id);
+        .remove(&(state_dir.to_owned(), command_id.to_owned()));
 }
 
-fn scheduled() -> &'static Mutex<HashSet<String>> {
-    static SCHEDULED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+fn scheduled() -> &'static Mutex<HashSet<(std::path::PathBuf, String)>> {
+    static SCHEDULED: OnceLock<Mutex<HashSet<(std::path::PathBuf, String)>>> = OnceLock::new();
     SCHEDULED.get_or_init(Default::default)
 }
 
@@ -838,7 +839,7 @@ async fn prepare(
     run_id: String,
 ) {
     let released = release(&state_dir, &policy, &command_id, &thread_id, &run_id).await;
-    release_reservation(&command_id);
+    release_reservation(&state_dir, &command_id);
     if released.is_some() {
         super::effect_worker::wake(&state_dir);
     }
