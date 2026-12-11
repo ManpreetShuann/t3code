@@ -17,6 +17,8 @@ use super::state::{ThreadState, field, record_id};
 mod message_dispatch;
 #[path = "queue_control.rs"]
 mod queue_control;
+#[path = "queue_drain.rs"]
+pub mod queue_drain;
 
 pub(crate) use message_dispatch::intake as message_intake;
 

@@ -1,0 +1,4166 @@
+[
+  {
+    "label": "a goal objective on a thread that has no run starts it like any message",
+    "accepted": true,
+    "now": "2026-12-01T10:00:02.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:fresh-set:/goal ship the port",
+      "threadId": "thread:fresh-set",
+      "messageId": "message:thread:fresh-set:/goal ship the port",
+      "text": "/goal ship the port",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:fresh-set",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:fresh-set"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:01.000Z",
+        "updatedAt": "2026-12-01T10:00:01.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:01.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:650edcae-ca32-478c-81bb-d4ff577bc3b3",
+          "threadId": "thread:fresh-set",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "thread.metadata-updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "thread:fresh-set",
+            "projectId": "project-1",
+            "title": "New thread",
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "runtimeMode": "full-access",
+            "interactionMode": "default",
+            "branch": null,
+            "worktreePath": null,
+            "pullRequests": [],
+            "activeProviderThreadId": null,
+            "lineage": {
+              "parentThreadId": null,
+              "relationshipToParent": null,
+              "rootThreadId": "thread:fresh-set"
+            },
+            "forkedFrom": null,
+            "createdAt": "2026-12-01T10:00:01.000Z",
+            "updatedAt": "2026-12-01T10:00:01.000Z",
+            "archivedAt": null,
+            "settledOverride": null,
+            "settledAt": null,
+            "snoozedUntil": null,
+            "snoozedAt": null,
+            "lastVisitedAt": "2026-12-01T10:00:01.999Z",
+            "deletedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:c5ab04b3-7635-461f-ad9e-664648613808",
+          "threadId": "thread:fresh-set",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afresh-set%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:fresh-set",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 1,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:02.000Z",
+            "updatedAt": "2026-12-01T10:00:02.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:b2970a16-3f17-418f-91a5-09a256f78eeb",
+          "threadId": "thread:fresh-set",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Afresh-set:ordinal:1",
+            "threadId": "thread:fresh-set",
+            "ordinal": 1,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afresh-set%3Aordinal%3A1",
+            "userMessageId": "message:thread:fresh-set:/goal ship the port",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:02.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:42cce02b-3d9e-43ed-8f51-fdb82925edd3",
+          "threadId": "thread:fresh-set",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:attempt:1",
+            "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afresh-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:d05acb7d-117c-4718-8fa2-2d71d8e8f104",
+          "threadId": "thread:fresh-set",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "threadId": "thread:fresh-set",
+            "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afresh-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Afresh-set:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:551299f0-e24f-437a-874b-ce873785c4b2",
+          "threadId": "thread:fresh-set",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Afresh-set:name:root",
+            "threadId": "thread:fresh-set",
+            "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afresh-set%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:02.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:ea9b5527-6a8e-47e8-9a3f-675b6f502f6a",
+          "threadId": "thread:fresh-set",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:fresh-set:/goal ship the port",
+            "threadId": "thread:fresh-set",
+            "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "role": "user",
+            "text": "/goal ship the port",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:02.000Z",
+            "updatedAt": "2026-12-01T10:00:02.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:fresh-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Afresh-set:command:send%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port:123ea768-3bd1-41a0-b5c2-6bffc1238a1b",
+          "threadId": "thread:fresh-set",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:02.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Afresh-set%3A%2Fgoal%20ship%20the%20port",
+            "threadId": "thread:fresh-set",
+            "runId": "run:thread:thread%3Afresh-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Afresh-set%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Afresh-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:02.000Z",
+            "completedAt": "2026-12-01T10:00:02.000Z",
+            "updatedAt": "2026-12-01T10:00:02.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:fresh-set:/goal ship the port",
+            "inputIntent": "turn_start",
+            "text": "/goal ship the port",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:fresh-set:/goal ship the port:provider-turn.start:run:thread:thread%3Afresh-set:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Afresh-set:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a goal objective after a finished run starts a run",
+    "accepted": true,
+    "now": "2026-12-01T10:00:06.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:idle-set:/goal ship the port",
+      "threadId": "thread:idle-set",
+      "messageId": "message:thread:idle-set:/goal ship the port",
+      "text": "/goal ship the port",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:idle-set",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:idle-set"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:03.000Z",
+        "updatedAt": "2026-12-01T10:00:05.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-01T10:00:03.999Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Aidle-set:ordinal:1",
+          "threadId": "thread:idle-set",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+          "userMessageId": "message:thread:idle-set:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-01T10:00:04.000Z",
+          "startedAt": "2026-12-01T10:00:05.000Z",
+          "completedAt": "2026-12-01T10:00:05.000Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-set:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:idle-set",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-01T10:00:04.000Z",
+          "updatedAt": "2026-12-01T10:00:04.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:idle-set:one",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-01T10:00:04.000Z",
+          "updatedAt": "2026-12-01T10:00:04.000Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Aidle-set%3Aone",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-01T10:00:04.000Z",
+          "completedAt": "2026-12-01T10:00:04.000Z",
+          "updatedAt": "2026-12-01T10:00:04.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:idle-set:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Aidle-set:name:root",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/capture-workspace",
+          "createdAt": "2026-12-01T10:00:04.000Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:idle-set",
+          "sourceItemId": "turn-item:message:message%3Athread%3Aidle-set%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Aidle-set%3Aone",
+            "threadId": "thread:idle-set",
+            "runId": "run:thread:thread%3Aidle-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:04.000Z",
+            "completedAt": "2026-12-01T10:00:04.000Z",
+            "updatedAt": "2026-12-01T10:00:04.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-set:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:05.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:ff2531d2-709a-43ee-ada1-2a80ef43ef88",
+          "threadId": "thread:idle-set",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:idle-set",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 2,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:04.000Z",
+            "updatedAt": "2026-12-01T10:00:06.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:9c9c9fb9-9e7b-4615-a436-4923ef27c1c0",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aidle-set:ordinal:2",
+            "threadId": "thread:idle-set",
+            "ordinal": 2,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "userMessageId": "message:thread:idle-set:/goal ship the port",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:06.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:3d2c8b45-94cc-4ff3-b437-4c73d0549982",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:attempt:1",
+            "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:224fef60-dda2-4ec5-8b86-d2ff9bda0b8b",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "threadId": "thread:idle-set",
+            "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-set:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:84ebf231-4e65-4a2b-b81a-984348f2ae69",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aidle-set:name:root",
+            "threadId": "thread:idle-set",
+            "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:06.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:07ee63cf-09ea-4d35-bca7-3b72d011b6a0",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:idle-set:/goal ship the port",
+            "threadId": "thread:idle-set",
+            "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "role": "user",
+            "text": "/goal ship the port",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:06.000Z",
+            "updatedAt": "2026-12-01T10:00:06.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-set:command:send%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port:bcc3ff99-149d-4792-a785-7a727d4bb876",
+          "threadId": "thread:idle-set",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:06.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aidle-set%3A%2Fgoal%20ship%20the%20port",
+            "threadId": "thread:idle-set",
+            "runId": "run:thread:thread%3Aidle-set:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-set%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:06.000Z",
+            "completedAt": "2026-12-01T10:00:06.000Z",
+            "updatedAt": "2026-12-01T10:00:06.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-set:/goal ship the port",
+            "inputIntent": "turn_start",
+            "text": "/goal ship the port",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:idle-set:/goal ship the port:provider-turn.start:run:thread:thread%3Aidle-set:ordinal:2",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aidle-set:ordinal:2"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a bare goal command shows the goal",
+    "accepted": true,
+    "now": "2026-12-01T10:00:10.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:idle-show:/goal",
+      "threadId": "thread:idle-show",
+      "messageId": "message:thread:idle-show:/goal",
+      "text": "/goal",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:idle-show",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:idle-show"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:07.000Z",
+        "updatedAt": "2026-12-01T10:00:09.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-01T10:00:07.999Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Aidle-show:ordinal:1",
+          "threadId": "thread:idle-show",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+          "userMessageId": "message:thread:idle-show:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-01T10:00:08.000Z",
+          "startedAt": "2026-12-01T10:00:09.000Z",
+          "completedAt": "2026-12-01T10:00:09.000Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-show:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:idle-show",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-01T10:00:08.000Z",
+          "updatedAt": "2026-12-01T10:00:08.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:idle-show:one",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-01T10:00:08.000Z",
+          "updatedAt": "2026-12-01T10:00:08.000Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Aidle-show%3Aone",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-01T10:00:08.000Z",
+          "completedAt": "2026-12-01T10:00:08.000Z",
+          "updatedAt": "2026-12-01T10:00:08.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:idle-show:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Aidle-show:name:root",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/capture-workspace",
+          "createdAt": "2026-12-01T10:00:08.000Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:idle-show",
+          "sourceItemId": "turn-item:message:message%3Athread%3Aidle-show%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Aidle-show%3Aone",
+            "threadId": "thread:idle-show",
+            "runId": "run:thread:thread%3Aidle-show:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:08.000Z",
+            "completedAt": "2026-12-01T10:00:08.000Z",
+            "updatedAt": "2026-12-01T10:00:08.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-show:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:09.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:8bcb6cb4-68f4-4712-9a02-abcdb991f3c7",
+          "threadId": "thread:idle-show",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:idle-show",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 2,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:08.000Z",
+            "updatedAt": "2026-12-01T10:00:10.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:718bfc35-5ada-481a-881a-3ee7d98193c0",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aidle-show:ordinal:2",
+            "threadId": "thread:idle-show",
+            "ordinal": 2,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "userMessageId": "message:thread:idle-show:/goal",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:10.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:8876e64f-8061-4e61-b956-213b8321a892",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:attempt:1",
+            "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:4c4b680c-d8c6-4e5e-bd41-bcacfbcbec47",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "threadId": "thread:idle-show",
+            "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-show:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:950d43d9-dc4b-4b9b-a6d2-fd84d91d027b",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aidle-show:name:root",
+            "threadId": "thread:idle-show",
+            "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:10.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:1beb1260-cb47-4726-a052-fa6b2b563e59",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:idle-show:/goal",
+            "threadId": "thread:idle-show",
+            "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "role": "user",
+            "text": "/goal",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:10.000Z",
+            "updatedAt": "2026-12-01T10:00:10.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-show:/goal",
+        "event": {
+          "id": "event:thread:thread%3Aidle-show:command:send%3Athread%3Aidle-show%3A%2Fgoal:24d3f16f-f629-43b1-9736-7b3f3a8e1105",
+          "threadId": "thread:idle-show",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:10.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aidle-show%3A%2Fgoal",
+            "threadId": "thread:idle-show",
+            "runId": "run:thread:thread%3Aidle-show:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-show%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-show%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:10.000Z",
+            "completedAt": "2026-12-01T10:00:10.000Z",
+            "updatedAt": "2026-12-01T10:00:10.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-show:/goal",
+            "inputIntent": "turn_start",
+            "text": "/goal",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:idle-show:/goal:provider-turn.start:run:thread:thread%3Aidle-show:ordinal:2",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aidle-show:ordinal:2"
+        }
+      }
+    ]
+  },
+  {
+    "label": "goal clear after a finished run starts a run",
+    "accepted": true,
+    "now": "2026-12-01T10:00:14.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:idle-clear:/goal clear",
+      "threadId": "thread:idle-clear",
+      "messageId": "message:thread:idle-clear:/goal clear",
+      "text": "/goal clear",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:idle-clear",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:idle-clear"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:11.000Z",
+        "updatedAt": "2026-12-01T10:00:13.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-01T10:00:11.999Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Aidle-clear:ordinal:1",
+          "threadId": "thread:idle-clear",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+          "userMessageId": "message:thread:idle-clear:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-01T10:00:12.000Z",
+          "startedAt": "2026-12-01T10:00:13.000Z",
+          "completedAt": "2026-12-01T10:00:13.000Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-clear:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:idle-clear",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-01T10:00:12.000Z",
+          "updatedAt": "2026-12-01T10:00:12.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:idle-clear:one",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-01T10:00:12.000Z",
+          "updatedAt": "2026-12-01T10:00:12.000Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Aidle-clear%3Aone",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-01T10:00:12.000Z",
+          "completedAt": "2026-12-01T10:00:12.000Z",
+          "updatedAt": "2026-12-01T10:00:12.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:idle-clear:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Aidle-clear:name:root",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/capture-workspace",
+          "createdAt": "2026-12-01T10:00:12.000Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:idle-clear",
+          "sourceItemId": "turn-item:message:message%3Athread%3Aidle-clear%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Aidle-clear%3Aone",
+            "threadId": "thread:idle-clear",
+            "runId": "run:thread:thread%3Aidle-clear:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:12.000Z",
+            "completedAt": "2026-12-01T10:00:12.000Z",
+            "updatedAt": "2026-12-01T10:00:12.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-clear:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:13.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:092a87ab-2d3d-40fb-bf10-576cea6cbe6c",
+          "threadId": "thread:idle-clear",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:idle-clear",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 2,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:12.000Z",
+            "updatedAt": "2026-12-01T10:00:14.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:c8c8a1bd-67a0-4842-b918-f845cd6d7544",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aidle-clear:ordinal:2",
+            "threadId": "thread:idle-clear",
+            "ordinal": 2,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "userMessageId": "message:thread:idle-clear:/goal clear",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:14.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:32922512-e997-47d2-a06e-d563ce9bff38",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:attempt:1",
+            "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:f8d6d534-8219-4828-8e2a-bcf619f4eed7",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "threadId": "thread:idle-clear",
+            "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-clear:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:a9cf8b79-02ca-40ef-be4b-0be89a15d6a1",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aidle-clear:name:root",
+            "threadId": "thread:idle-clear",
+            "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:14.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:d4c6076b-72b6-410b-a747-ce14a9fbf920",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:idle-clear:/goal clear",
+            "threadId": "thread:idle-clear",
+            "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "role": "user",
+            "text": "/goal clear",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:14.000Z",
+            "updatedAt": "2026-12-01T10:00:14.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aidle-clear:command:send%3Athread%3Aidle-clear%3A%2Fgoal%20clear:2392e3dd-7bad-4dc0-af09-d4c53c29f923",
+          "threadId": "thread:idle-clear",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:14.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aidle-clear%3A%2Fgoal%20clear",
+            "threadId": "thread:idle-clear",
+            "runId": "run:thread:thread%3Aidle-clear:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-clear%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:14.000Z",
+            "completedAt": "2026-12-01T10:00:14.000Z",
+            "updatedAt": "2026-12-01T10:00:14.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-clear:/goal clear",
+            "inputIntent": "turn_start",
+            "text": "/goal clear",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:idle-clear:/goal clear:provider-turn.start:run:thread:thread%3Aidle-clear:ordinal:2",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aidle-clear:ordinal:2"
+        }
+      }
+    ]
+  },
+  {
+    "label": "goal pause on a Codex thread starts a run",
+    "accepted": true,
+    "now": "2026-12-01T10:00:18.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:idle-pause:/goal pause",
+      "threadId": "thread:idle-pause",
+      "messageId": "message:thread:idle-pause:/goal pause",
+      "text": "/goal pause",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:idle-pause",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:idle-pause"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:15.000Z",
+        "updatedAt": "2026-12-01T10:00:17.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-01T10:00:15.999Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Aidle-pause:ordinal:1",
+          "threadId": "thread:idle-pause",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+          "userMessageId": "message:thread:idle-pause:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-01T10:00:16.000Z",
+          "startedAt": "2026-12-01T10:00:17.000Z",
+          "completedAt": "2026-12-01T10:00:17.000Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-pause:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:idle-pause",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-01T10:00:16.000Z",
+          "updatedAt": "2026-12-01T10:00:16.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:idle-pause:one",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-01T10:00:16.000Z",
+          "updatedAt": "2026-12-01T10:00:16.000Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Aidle-pause%3Aone",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-01T10:00:16.000Z",
+          "completedAt": "2026-12-01T10:00:16.000Z",
+          "updatedAt": "2026-12-01T10:00:16.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:idle-pause:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Aidle-pause:name:root",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/capture-workspace",
+          "createdAt": "2026-12-01T10:00:16.000Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:idle-pause",
+          "sourceItemId": "turn-item:message:message%3Athread%3Aidle-pause%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Aidle-pause%3Aone",
+            "threadId": "thread:idle-pause",
+            "runId": "run:thread:thread%3Aidle-pause:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:16.000Z",
+            "completedAt": "2026-12-01T10:00:16.000Z",
+            "updatedAt": "2026-12-01T10:00:16.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-pause:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:17.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:9e5f01cb-1849-48cf-aab7-b67549ec05fc",
+          "threadId": "thread:idle-pause",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:idle-pause",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 2,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:16.000Z",
+            "updatedAt": "2026-12-01T10:00:18.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:9e928357-add5-4c64-a7cc-af38d88902ac",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aidle-pause:ordinal:2",
+            "threadId": "thread:idle-pause",
+            "ordinal": 2,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "userMessageId": "message:thread:idle-pause:/goal pause",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:18.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:8736fcb3-37b9-45e9-bedf-500ab850481d",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:attempt:1",
+            "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:dfcae140-8e93-4cc1-9bb2-b22c0cc4bf67",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "threadId": "thread:idle-pause",
+            "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-pause:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:c3d1e266-0bda-4772-a4a5-81e8d2129bf4",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aidle-pause:name:root",
+            "threadId": "thread:idle-pause",
+            "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:18.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:c0c24ab9-3b4c-44ae-8701-86e429d2d32d",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:idle-pause:/goal pause",
+            "threadId": "thread:idle-pause",
+            "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "role": "user",
+            "text": "/goal pause",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:18.000Z",
+            "updatedAt": "2026-12-01T10:00:18.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-pause:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Aidle-pause:command:send%3Athread%3Aidle-pause%3A%2Fgoal%20pause:f9944f2b-d6be-4aa2-8db8-5a343c874a55",
+          "threadId": "thread:idle-pause",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:18.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aidle-pause%3A%2Fgoal%20pause",
+            "threadId": "thread:idle-pause",
+            "runId": "run:thread:thread%3Aidle-pause:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-pause%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-pause%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:18.000Z",
+            "completedAt": "2026-12-01T10:00:18.000Z",
+            "updatedAt": "2026-12-01T10:00:18.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-pause:/goal pause",
+            "inputIntent": "turn_start",
+            "text": "/goal pause",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:idle-pause:/goal pause:provider-turn.start:run:thread:thread%3Aidle-pause:ordinal:2",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aidle-pause:ordinal:2"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a queued goal objective after a finished run starts a run",
+    "accepted": true,
+    "now": "2026-12-01T10:00:22.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:idle-queued:/goal ship the port",
+      "threadId": "thread:idle-queued",
+      "messageId": "message:thread:idle-queued:/goal ship the port",
+      "text": "/goal ship the port",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "queue_after_active"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:idle-queued",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:idle-queued"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:19.000Z",
+        "updatedAt": "2026-12-01T10:00:21.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-01T10:00:19.999Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Aidle-queued:ordinal:1",
+          "threadId": "thread:idle-queued",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+          "userMessageId": "message:thread:idle-queued:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-01T10:00:20.000Z",
+          "startedAt": "2026-12-01T10:00:21.000Z",
+          "completedAt": "2026-12-01T10:00:21.000Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-queued:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:idle-queued",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-01T10:00:20.000Z",
+          "updatedAt": "2026-12-01T10:00:20.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:idle-queued:one",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-01T10:00:20.000Z",
+          "updatedAt": "2026-12-01T10:00:20.000Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Aidle-queued%3Aone",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-01T10:00:20.000Z",
+          "completedAt": "2026-12-01T10:00:20.000Z",
+          "updatedAt": "2026-12-01T10:00:20.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:idle-queued:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Aidle-queued:name:root",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/capture-workspace",
+          "createdAt": "2026-12-01T10:00:20.000Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:idle-queued",
+          "sourceItemId": "turn-item:message:message%3Athread%3Aidle-queued%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Aidle-queued%3Aone",
+            "threadId": "thread:idle-queued",
+            "runId": "run:thread:thread%3Aidle-queued:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:20.000Z",
+            "completedAt": "2026-12-01T10:00:20.000Z",
+            "updatedAt": "2026-12-01T10:00:20.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-queued:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:21.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:4d92bc10-e37c-4899-97f1-16874dd07248",
+          "threadId": "thread:idle-queued",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:idle-queued",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 2,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:20.000Z",
+            "updatedAt": "2026-12-01T10:00:22.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:5bb024ab-bb2d-4755-8920-a1e827749de4",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aidle-queued:ordinal:2",
+            "threadId": "thread:idle-queued",
+            "ordinal": 2,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "userMessageId": "message:thread:idle-queued:/goal ship the port",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:22.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:1cc9e5b5-54be-4750-aba7-f566e61400ec",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:attempt:1",
+            "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:0b6e913e-28e3-4542-b591-fb366cb5e939",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "threadId": "thread:idle-queued",
+            "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aidle-queued:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:0ecb53d7-cfc7-4cab-9e02-1f809c7be5ef",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aidle-queued:name:root",
+            "threadId": "thread:idle-queued",
+            "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:22.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:164ecf08-4980-4a6a-9b46-39fd77697089",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:idle-queued:/goal ship the port",
+            "threadId": "thread:idle-queued",
+            "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "role": "user",
+            "text": "/goal ship the port",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:22.000Z",
+            "updatedAt": "2026-12-01T10:00:22.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:idle-queued:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aidle-queued:command:send%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port:e48202ef-fa07-40af-b5eb-b44bdebc1fa5",
+          "threadId": "thread:idle-queued",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:22.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aidle-queued%3A%2Fgoal%20ship%20the%20port",
+            "threadId": "thread:idle-queued",
+            "runId": "run:thread:thread%3Aidle-queued:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aidle-queued%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aidle-queued%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:22.000Z",
+            "completedAt": "2026-12-01T10:00:22.000Z",
+            "updatedAt": "2026-12-01T10:00:22.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:idle-queued:/goal ship the port",
+            "inputIntent": "turn_start",
+            "text": "/goal ship the port",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:idle-queued:/goal ship the port:provider-turn.start:run:thread:thread%3Aidle-queued:ordinal:2",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aidle-queued:ordinal:2"
+        }
+      }
+    ]
+  },
+  {
+    "label": "goal text with an attachment is an ordinary prompt",
+    "accepted": true,
+    "now": "2026-12-01T10:00:26.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:attached:/goal clear",
+      "threadId": "thread:attached",
+      "messageId": "message:thread:attached:/goal clear",
+      "text": "/goal clear",
+      "attachments": [
+        {
+          "type": "image",
+          "id": "capture-image-1",
+          "name": "screen.png",
+          "mimeType": "image/png",
+          "sizeBytes": 2048
+        }
+      ],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:attached",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.1-codex"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:attached"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:23.000Z",
+        "updatedAt": "2026-12-01T10:00:25.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": "2026-12-01T10:00:23.999Z",
+        "deletedAt": null
+      },
+      "runs": [
+        {
+          "id": "run:thread:thread%3Aattached:ordinal:1",
+          "threadId": "thread:attached",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.1-codex"
+          },
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+          "userMessageId": "message:thread:attached:one",
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:attempt:1",
+          "status": "completed",
+          "queuePosition": null,
+          "requestedAt": "2026-12-01T10:00:24.000Z",
+          "startedAt": "2026-12-01T10:00:25.000Z",
+          "completedAt": "2026-12-01T10:00:25.000Z",
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      ],
+      "attempts": [
+        {
+          "id": "run-attempt:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:attempt:1",
+          "runId": "run:thread:thread%3Aattached:ordinal:1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "providerInstanceId": "codex",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "nodes": [
+        {
+          "id": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:1",
+          "parentNodeId": null,
+          "rootNodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "kind": "root_turn",
+          "status": "pending",
+          "countsForRun": true,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": "checkpoint-scope:thread:thread%3Aattached:name:root",
+          "startedAt": null,
+          "completedAt": null
+        }
+      ],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [
+        {
+          "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": "provider-session:provider-instance:codex:shared",
+          "appThreadId": "thread:attached",
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": 1,
+          "lastRunOrdinal": 1,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-01T10:00:24.000Z",
+          "updatedAt": "2026-12-01T10:00:24.000Z"
+        }
+      ],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "message:thread:attached:one",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "role": "user",
+          "text": "one",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-01T10:00:24.000Z",
+          "updatedAt": "2026-12-01T10:00:24.000Z"
+        }
+      ],
+      "plans": [],
+      "turnItems": [
+        {
+          "id": "turn-item:message:message%3Athread%3Aattached%3Aone",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1000001,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-01T10:00:24.000Z",
+          "completedAt": "2026-12-01T10:00:24.000Z",
+          "updatedAt": "2026-12-01T10:00:24.000Z",
+          "createdBy": "user",
+          "creationSource": "web",
+          "type": "user_message",
+          "messageId": "message:thread:attached:one",
+          "inputIntent": "turn_start",
+          "text": "one",
+          "attachments": []
+        }
+      ],
+      "checkpointScopes": [
+        {
+          "id": "checkpoint-scope:thread:thread%3Aattached:name:root",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+          "parentScopeId": null,
+          "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+          "kind": "root_run",
+          "ordinalWithinParent": 0,
+          "advancesAppRunCount": true,
+          "cwd": "/capture-workspace",
+          "createdAt": "2026-12-01T10:00:24.000Z"
+        }
+      ],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [
+        {
+          "position": 0,
+          "visibility": "local",
+          "sourceThreadId": "thread:attached",
+          "sourceItemId": "turn-item:message:message%3Athread%3Aattached%3Aone",
+          "item": {
+            "id": "turn-item:message:message%3Athread%3Aattached%3Aone",
+            "threadId": "thread:attached",
+            "runId": "run:thread:thread%3Aattached:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:24.000Z",
+            "completedAt": "2026-12-01T10:00:24.000Z",
+            "updatedAt": "2026-12-01T10:00:24.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:attached:one",
+            "inputIntent": "turn_start",
+            "text": "one",
+            "attachments": []
+          }
+        }
+      ],
+      "updatedAt": "2026-12-01T10:00:25.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:def891d1-f458-4698-ade8-1a1abd6f3a0b",
+          "threadId": "thread:attached",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "provider-session:provider-instance:codex:shared",
+            "appThreadId": "thread:attached",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 2,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:24.000Z",
+            "updatedAt": "2026-12-01T10:00:26.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:64859f1a-612f-47ab-9fc1-4bdb812d4818",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aattached:ordinal:2",
+            "threadId": "thread:attached",
+            "ordinal": 2,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "gpt-5.1-codex"
+            },
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "userMessageId": "message:thread:attached:/goal clear",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:26.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:8cb83b50-727f-4e1a-aad4-991cf9c2c3f2",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:attempt:1",
+            "runId": "run:thread:thread%3Aattached:ordinal:2",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "providerInstanceId": "codex",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:7229a498-e348-4f92-8fe3-eb2fce116db4",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "threadId": "thread:attached",
+            "runId": "run:thread:thread%3Aattached:ordinal:2",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aattached:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:aaee48b5-2f00-4c05-b8d4-981adfbad505",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aattached:name:root",
+            "threadId": "thread:attached",
+            "runId": "run:thread:thread%3Aattached:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:26.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:3073f7d6-a860-42f0-bed1-85d1310537ea",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:attached:/goal clear",
+            "threadId": "thread:attached",
+            "runId": "run:thread:thread%3Aattached:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "role": "user",
+            "text": "/goal clear",
+            "attachments": [
+              {
+                "type": "image",
+                "id": "capture-image-1",
+                "name": "screen.png",
+                "mimeType": "image/png",
+                "sizeBytes": 2048
+              }
+            ],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:26.000Z",
+            "updatedAt": "2026-12-01T10:00:26.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:attached:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aattached:command:send%3Athread%3Aattached%3A%2Fgoal%20clear:0daab6e6-900b-414e-ac22-4c1e7416394a",
+          "threadId": "thread:attached",
+          "runId": "run:thread:thread%3Aattached:ordinal:2",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+          "providerInstanceId": "codex",
+          "occurredAt": "2026-12-01T10:00:26.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aattached%3A%2Fgoal%20clear",
+            "threadId": "thread:attached",
+            "runId": "run:thread:thread%3Aattached:ordinal:2",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aattached%3Aordinal%3A2:root",
+            "providerThreadId": "provider-thread:provider:codex:native-thread:pending%3Arun%3Athread%3Athread%253Aattached%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:26.000Z",
+            "completedAt": "2026-12-01T10:00:26.000Z",
+            "updatedAt": "2026-12-01T10:00:26.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:attached:/goal clear",
+            "inputIntent": "turn_start",
+            "text": "/goal clear",
+            "attachments": [
+              {
+                "type": "image",
+                "id": "capture-image-1",
+                "name": "screen.png",
+                "mimeType": "image/png",
+                "sizeBytes": 2048
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:attached:/goal clear:provider-turn.start:run:thread:thread%3Aattached:ordinal:2",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aattached:ordinal:2"
+        }
+      }
+    ]
+  },
+  {
+    "label": "goal pause on a Claude thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "message": "Failed to dispatch orchestration command message.dispatch (send:thread:claude-pause:/goal pause).",
+      "detail": "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal."
+    },
+    "now": "2026-12-01T10:00:28.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:claude-pause:/goal pause",
+      "threadId": "thread:claude-pause",
+      "messageId": "message:thread:claude-pause:/goal pause",
+      "text": "/goal pause",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:claude-pause",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "claudeAgent",
+        "modelSelection": {
+          "instanceId": "claudeAgent",
+          "model": "claude-sonnet-4-5"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:claude-pause"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:27.000Z",
+        "updatedAt": "2026-12-01T10:00:27.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:27.000Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "goal resume on a Claude thread is refused",
+    "accepted": false,
+    "error": {
+      "tag": "OrchestratorDispatchError",
+      "message": "Failed to dispatch orchestration command message.dispatch (send:thread:claude-resume:/goal resume).",
+      "detail": "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal."
+    },
+    "now": "2026-12-01T10:00:30.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:claude-resume:/goal resume",
+      "threadId": "thread:claude-resume",
+      "messageId": "message:thread:claude-resume:/goal resume",
+      "text": "/goal resume",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:claude-resume",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "claudeAgent",
+        "modelSelection": {
+          "instanceId": "claudeAgent",
+          "model": "claude-sonnet-4-5"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:claude-resume"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:29.000Z",
+        "updatedAt": "2026-12-01T10:00:29.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:29.000Z"
+    },
+    "events": [],
+    "effects": []
+  },
+  {
+    "label": "goal clear on a Claude thread starts a run",
+    "accepted": true,
+    "now": "2026-12-01T10:00:32.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:claude-clear:/goal clear",
+      "threadId": "thread:claude-clear",
+      "messageId": "message:thread:claude-clear:/goal clear",
+      "text": "/goal clear",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:claude-clear",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "claudeAgent",
+        "modelSelection": {
+          "instanceId": "claudeAgent",
+          "model": "claude-sonnet-4-5"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:claude-clear"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:31.000Z",
+        "updatedAt": "2026-12-01T10:00:31.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:31.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:bc359625-c397-4e36-8af4-11707e00e65c",
+          "threadId": "thread:claude-clear",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "thread.metadata-updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "thread:claude-clear",
+            "projectId": "project-1",
+            "title": "New thread",
+            "providerInstanceId": "claudeAgent",
+            "modelSelection": {
+              "instanceId": "claudeAgent",
+              "model": "claude-sonnet-4-5"
+            },
+            "runtimeMode": "full-access",
+            "interactionMode": "default",
+            "branch": null,
+            "worktreePath": null,
+            "pullRequests": [],
+            "activeProviderThreadId": null,
+            "lineage": {
+              "parentThreadId": null,
+              "relationshipToParent": null,
+              "rootThreadId": "thread:claude-clear"
+            },
+            "forkedFrom": null,
+            "createdAt": "2026-12-01T10:00:31.000Z",
+            "updatedAt": "2026-12-01T10:00:31.000Z",
+            "archivedAt": null,
+            "settledOverride": null,
+            "settledAt": null,
+            "snoozedUntil": null,
+            "snoozedAt": null,
+            "lastVisitedAt": "2026-12-01T10:00:31.999Z",
+            "deletedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:6e8e585a-ae4b-4b98-8e10-d0558cc88d20",
+          "threadId": "thread:claude-clear",
+          "driver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1",
+            "driver": "claudeAgent",
+            "providerInstanceId": "claudeAgent",
+            "providerSessionId": "provider-session:provider-instance:claudeAgent:thread:thread%3Aclaude-clear:309e6f02-8a5b-473e-ad6e-4274aced3d49",
+            "appThreadId": "thread:claude-clear",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 1,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:32.000Z",
+            "updatedAt": "2026-12-01T10:00:32.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:a94d5dfd-aff5-4455-b3c0-cdebc6ed46fd",
+          "threadId": "thread:claude-clear",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aclaude-clear:ordinal:1",
+            "threadId": "thread:claude-clear",
+            "ordinal": 1,
+            "providerInstanceId": "claudeAgent",
+            "modelSelection": {
+              "instanceId": "claudeAgent",
+              "model": "claude-sonnet-4-5"
+            },
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1",
+            "userMessageId": "message:thread:claude-clear:/goal clear",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:32.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:a39274c6-d217-4072-9e4a-07d7f0220c7b",
+          "threadId": "thread:claude-clear",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:attempt:1",
+            "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "providerInstanceId": "claudeAgent",
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:9287e6c0-406a-44c1-85f8-12b656c6577a",
+          "threadId": "thread:claude-clear",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "threadId": "thread:claude-clear",
+            "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aclaude-clear:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:614d4cfe-8484-4396-915d-6ca627f1ac76",
+          "threadId": "thread:claude-clear",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aclaude-clear:name:root",
+            "threadId": "thread:claude-clear",
+            "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:32.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:c2dffbc7-8567-429a-9131-65e6ba47be0f",
+          "threadId": "thread:claude-clear",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:claude-clear:/goal clear",
+            "threadId": "thread:claude-clear",
+            "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "role": "user",
+            "text": "/goal clear",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:32.000Z",
+            "updatedAt": "2026-12-01T10:00:32.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-clear:/goal clear",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-clear:command:send%3Athread%3Aclaude-clear%3A%2Fgoal%20clear:33dade77-2eb4-435d-9341-0a78c6a3cfda",
+          "threadId": "thread:claude-clear",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:32.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aclaude-clear%3A%2Fgoal%20clear",
+            "threadId": "thread:claude-clear",
+            "runId": "run:thread:thread%3Aclaude-clear:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-clear%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:32.000Z",
+            "completedAt": "2026-12-01T10:00:32.000Z",
+            "updatedAt": "2026-12-01T10:00:32.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:claude-clear:/goal clear",
+            "inputIntent": "turn_start",
+            "text": "/goal clear",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:claude-clear:/goal clear:provider-turn.start:run:thread:thread%3Aclaude-clear:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aclaude-clear:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "a goal objective on a Claude thread starts a run",
+    "accepted": true,
+    "now": "2026-12-01T10:00:34.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:claude-set:/goal ship the port",
+      "threadId": "thread:claude-set",
+      "messageId": "message:thread:claude-set:/goal ship the port",
+      "text": "/goal ship the port",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:claude-set",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "claudeAgent",
+        "modelSelection": {
+          "instanceId": "claudeAgent",
+          "model": "claude-sonnet-4-5"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:claude-set"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:33.000Z",
+        "updatedAt": "2026-12-01T10:00:33.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:33.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:9f9f0108-9fc5-45be-99b8-83c73ab2e44b",
+          "threadId": "thread:claude-set",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "thread.metadata-updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "thread:claude-set",
+            "projectId": "project-1",
+            "title": "New thread",
+            "providerInstanceId": "claudeAgent",
+            "modelSelection": {
+              "instanceId": "claudeAgent",
+              "model": "claude-sonnet-4-5"
+            },
+            "runtimeMode": "full-access",
+            "interactionMode": "default",
+            "branch": null,
+            "worktreePath": null,
+            "pullRequests": [],
+            "activeProviderThreadId": null,
+            "lineage": {
+              "parentThreadId": null,
+              "relationshipToParent": null,
+              "rootThreadId": "thread:claude-set"
+            },
+            "forkedFrom": null,
+            "createdAt": "2026-12-01T10:00:33.000Z",
+            "updatedAt": "2026-12-01T10:00:33.000Z",
+            "archivedAt": null,
+            "settledOverride": null,
+            "settledAt": null,
+            "snoozedUntil": null,
+            "snoozedAt": null,
+            "lastVisitedAt": "2026-12-01T10:00:33.999Z",
+            "deletedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:78b98716-a65a-4359-8ef4-8b765c4e8ea8",
+          "threadId": "thread:claude-set",
+          "driver": "claudeAgent",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1",
+            "driver": "claudeAgent",
+            "providerInstanceId": "claudeAgent",
+            "providerSessionId": "provider-session:provider-instance:claudeAgent:thread:thread%3Aclaude-set:38bad228-da26-4a7e-96eb-6351b4d00d2a",
+            "appThreadId": "thread:claude-set",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 1,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:34.000Z",
+            "updatedAt": "2026-12-01T10:00:34.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:d70f1f81-3aab-4065-a56f-2c4be4dcae8e",
+          "threadId": "thread:claude-set",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Aclaude-set:ordinal:1",
+            "threadId": "thread:claude-set",
+            "ordinal": 1,
+            "providerInstanceId": "claudeAgent",
+            "modelSelection": {
+              "instanceId": "claudeAgent",
+              "model": "claude-sonnet-4-5"
+            },
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1",
+            "userMessageId": "message:thread:claude-set:/goal ship the port",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:34.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:379c38ae-e489-4d73-b169-88acf435d592",
+          "threadId": "thread:claude-set",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:attempt:1",
+            "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "providerInstanceId": "claudeAgent",
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:ffc949f0-1e19-40c8-80cc-325d34f817e4",
+          "threadId": "thread:claude-set",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "threadId": "thread:claude-set",
+            "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Aclaude-set:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:cf5b47ea-57f0-48ef-8a11-9ef35be7be28",
+          "threadId": "thread:claude-set",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Aclaude-set:name:root",
+            "threadId": "thread:claude-set",
+            "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:34.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:d2f48975-5c07-46df-850d-6c43e2d81f74",
+          "threadId": "thread:claude-set",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:claude-set:/goal ship the port",
+            "threadId": "thread:claude-set",
+            "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "role": "user",
+            "text": "/goal ship the port",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:34.000Z",
+            "updatedAt": "2026-12-01T10:00:34.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:claude-set:/goal ship the port",
+        "event": {
+          "id": "event:thread:thread%3Aclaude-set:command:send%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port:97b69ad3-1ac9-4614-b02f-e5d28c5b75bd",
+          "threadId": "thread:claude-set",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+          "providerInstanceId": "claudeAgent",
+          "occurredAt": "2026-12-01T10:00:34.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Aclaude-set%3A%2Fgoal%20ship%20the%20port",
+            "threadId": "thread:claude-set",
+            "runId": "run:thread:thread%3Aclaude-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3Athread%253Aclaude-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:34.000Z",
+            "completedAt": "2026-12-01T10:00:34.000Z",
+            "updatedAt": "2026-12-01T10:00:34.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:claude-set:/goal ship the port",
+            "inputIntent": "turn_start",
+            "text": "/goal ship the port",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:claude-set:/goal ship the port:provider-turn.start:run:thread:thread%3Aclaude-set:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Aclaude-set:ordinal:1"
+        }
+      }
+    ]
+  },
+  {
+    "label": "goal text on a provider without native goals is an ordinary message",
+    "accepted": true,
+    "now": "2026-12-01T10:00:36.000Z",
+    "command": {
+      "type": "message.dispatch",
+      "commandId": "send:thread:cursor-set:/goal pause",
+      "threadId": "thread:cursor-set",
+      "messageId": "message:thread:cursor-set:/goal pause",
+      "text": "/goal pause",
+      "attachments": [],
+      "dispatchMode": {
+        "type": "start_immediately"
+      },
+      "createdBy": "user",
+      "creationSource": "web"
+    },
+    "before": {
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "web",
+        "id": "thread:cursor-set",
+        "projectId": "project-1",
+        "title": "New thread",
+        "providerInstanceId": "cursor",
+        "modelSelection": {
+          "instanceId": "cursor",
+          "model": "auto"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "pullRequests": [],
+        "activeProviderThreadId": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "thread:cursor-set"
+        },
+        "forkedFrom": null,
+        "createdAt": "2026-12-01T10:00:35.000Z",
+        "updatedAt": "2026-12-01T10:00:35.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "lastVisitedAt": null,
+        "deletedAt": null
+      },
+      "runs": [],
+      "attempts": [],
+      "nodes": [],
+      "subagents": [],
+      "providerSessions": [],
+      "providerThreads": [],
+      "providerTurns": [],
+      "runtimeRequests": [],
+      "messages": [],
+      "plans": [],
+      "turnItems": [],
+      "checkpointScopes": [],
+      "checkpoints": [],
+      "contextHandoffs": [],
+      "contextTransfers": [],
+      "visibleTurnItems": [],
+      "updatedAt": "2026-12-01T10:00:35.000Z"
+    },
+    "events": [
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:80f088be-9fc3-43a1-8c79-9a2e5ceaf123",
+          "threadId": "thread:cursor-set",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "thread.metadata-updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "thread:cursor-set",
+            "projectId": "project-1",
+            "title": "New thread",
+            "providerInstanceId": "cursor",
+            "modelSelection": {
+              "instanceId": "cursor",
+              "model": "auto"
+            },
+            "runtimeMode": "full-access",
+            "interactionMode": "default",
+            "branch": null,
+            "worktreePath": null,
+            "pullRequests": [],
+            "activeProviderThreadId": null,
+            "lineage": {
+              "parentThreadId": null,
+              "relationshipToParent": null,
+              "rootThreadId": "thread:cursor-set"
+            },
+            "forkedFrom": null,
+            "createdAt": "2026-12-01T10:00:35.000Z",
+            "updatedAt": "2026-12-01T10:00:35.000Z",
+            "archivedAt": null,
+            "settledOverride": null,
+            "settledAt": null,
+            "snoozedUntil": null,
+            "snoozedAt": null,
+            "lastVisitedAt": "2026-12-01T10:00:35.999Z",
+            "deletedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:9e7eca75-62b3-4b2c-ab8a-26e772d4b0df",
+          "threadId": "thread:cursor-set",
+          "driver": "cursor",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "provider-thread.updated",
+          "payload": {
+            "id": "provider-thread:provider:cursor:native-thread:pending%3Arun%3Athread%3Athread%253Acursor-set%3Aordinal%3A1",
+            "driver": "cursor",
+            "providerInstanceId": "cursor",
+            "providerSessionId": "provider-session:provider-instance:cursor:thread:thread%3Acursor-set:72112d3f-7931-49c9-8bb8-7cf007fe72fe",
+            "appThreadId": "thread:cursor-set",
+            "ownerNodeId": null,
+            "nativeThreadRef": null,
+            "nativeConversationHeadRef": null,
+            "status": "not_loaded",
+            "firstRunOrdinal": 1,
+            "lastRunOrdinal": 1,
+            "handoffIds": [],
+            "forkedFrom": null,
+            "pendingBackgroundTasks": [],
+            "contextUsage": null,
+            "nativeMetadata": null,
+            "goal": null,
+            "createdAt": "2026-12-01T10:00:36.000Z",
+            "updatedAt": "2026-12-01T10:00:36.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:46249c43-a8b2-4862-94d8-9be67740ed4c",
+          "threadId": "thread:cursor-set",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "run.created",
+          "payload": {
+            "id": "run:thread:thread%3Acursor-set:ordinal:1",
+            "threadId": "thread:cursor-set",
+            "ordinal": 1,
+            "providerInstanceId": "cursor",
+            "modelSelection": {
+              "instanceId": "cursor",
+              "model": "auto"
+            },
+            "providerThreadId": "provider-thread:provider:cursor:native-thread:pending%3Arun%3Athread%3Athread%253Acursor-set%3Aordinal%3A1",
+            "userMessageId": "message:thread:cursor-set:/goal pause",
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "activeAttemptId": "run-attempt:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:attempt:1",
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": "2026-12-01T10:00:36.000Z",
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:98317685-89f4-4d0f-a841-751fce523358",
+          "threadId": "thread:cursor-set",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "run-attempt.created",
+          "payload": {
+            "id": "run-attempt:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:attempt:1",
+            "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+            "attemptOrdinal": 1,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "providerInstanceId": "cursor",
+            "providerThreadId": "provider-thread:provider:cursor:native-thread:pending%3Arun%3Athread%3Athread%253Acursor-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:bf6c495e-d41a-4ff0-8e02-5e051a642f2d",
+          "threadId": "thread:cursor-set",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "node.updated",
+          "payload": {
+            "id": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "threadId": "thread:cursor-set",
+            "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+            "parentNodeId": null,
+            "rootNodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "kind": "root_turn",
+            "status": "pending",
+            "countsForRun": true,
+            "providerThreadId": "provider-thread:provider:cursor:native-thread:pending%3Arun%3Athread%3Athread%253Acursor-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": "checkpoint-scope:thread:thread%3Acursor-set:name:root",
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:1b2f5491-9127-43f1-bc3a-12862f2f5829",
+          "threadId": "thread:cursor-set",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "checkpoint-scope.created",
+          "payload": {
+            "id": "checkpoint-scope:thread:thread%3Acursor-set:name:root",
+            "threadId": "thread:cursor-set",
+            "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "parentScopeId": null,
+            "providerThreadId": "provider-thread:provider:cursor:native-thread:pending%3Arun%3Athread%3Athread%253Acursor-set%3Aordinal%3A1",
+            "kind": "root_run",
+            "ordinalWithinParent": 0,
+            "advancesAppRunCount": true,
+            "cwd": "/capture-workspace",
+            "createdAt": "2026-12-01T10:00:36.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:feb6b3d1-ef78-463c-86d5-20148b730d3b",
+          "threadId": "thread:cursor-set",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "message.updated",
+          "payload": {
+            "createdBy": "user",
+            "creationSource": "web",
+            "id": "message:thread:cursor-set:/goal pause",
+            "threadId": "thread:cursor-set",
+            "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "role": "user",
+            "text": "/goal pause",
+            "attachments": [],
+            "streaming": false,
+            "createdAt": "2026-12-01T10:00:36.000Z",
+            "updatedAt": "2026-12-01T10:00:36.000Z"
+          }
+        }
+      },
+      {
+        "commandId": "send:thread:cursor-set:/goal pause",
+        "event": {
+          "id": "event:thread:thread%3Acursor-set:command:send%3Athread%3Acursor-set%3A%2Fgoal%20pause:059681d6-baad-44a8-922c-5b2eda7cdb00",
+          "threadId": "thread:cursor-set",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+          "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+          "providerInstanceId": "cursor",
+          "occurredAt": "2026-12-01T10:00:36.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "turn-item:message:message%3Athread%3Acursor-set%3A%2Fgoal%20pause",
+            "threadId": "thread:cursor-set",
+            "runId": "run:thread:thread%3Acursor-set:ordinal:1",
+            "nodeId": "node:run:run%3Athread%3Athread%253Acursor-set%3Aordinal%3A1:root",
+            "providerThreadId": "provider-thread:provider:cursor:native-thread:pending%3Arun%3Athread%3Athread%253Acursor-set%3Aordinal%3A1",
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1000001,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-12-01T10:00:36.000Z",
+            "completedAt": "2026-12-01T10:00:36.000Z",
+            "updatedAt": "2026-12-01T10:00:36.000Z",
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": "message:thread:cursor-set:/goal pause",
+            "inputIntent": "turn_start",
+            "text": "/goal pause",
+            "attachments": []
+          }
+        }
+      }
+    ],
+    "effects": [
+      {
+        "id": "effect:send:thread:cursor-set:/goal pause:provider-turn.start:run:thread:thread%3Acursor-set:ordinal:1",
+        "request": {
+          "type": "provider-turn.start",
+          "runId": "run:thread:thread%3Acursor-set:ordinal:1"
+        }
+      }
+    ]
+  }
+]

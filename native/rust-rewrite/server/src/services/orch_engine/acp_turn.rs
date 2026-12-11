@@ -222,7 +222,9 @@ pub(super) async fn run_next(outbox: &SqliteOutbox, state_dir: &Path) -> Stored<
         )
         .await;
         match started {
-            Ok(()) => outbox.succeed(&row.id, &worker_id).await?,
+            Ok(()) => {
+                outbox.succeed(&row.id, &worker_id).await?;
+            }
             Err(error) if row.attempt_count < MAX_ATTEMPTS => {
                 outbox
                     .retry(
@@ -231,18 +233,25 @@ pub(super) async fn run_next(outbox: &SqliteOutbox, state_dir: &Path) -> Stored<
                         &error,
                         retry_delay_ms(row.attempt_count),
                     )
-                    .await?
+                    .await?;
             }
             Err(error) => match fail_starting_run(&store, &candidate.thread, &candidate.run) {
-                Ok(()) => outbox.succeed(&row.id, &worker_id).await?,
-                Err(_) => outbox.fail(&row.id, &worker_id, &error).await?,
+                Ok(()) => {
+                    outbox.succeed(&row.id, &worker_id).await?;
+                    run_ended(state_dir, &candidate.thread, &candidate.run, false).await;
+                }
+                Err(_) => {
+                    outbox.fail(&row.id, &worker_id, &error).await?;
+                }
             },
         };
         return Ok(true);
     }
     // No checkpoint workspace exists here, so a capture can never run. Left
     // pending it would hold back every later effect of its thread, the next
-    // message's start included.
+    // message's start included. The run's checkpoint stays unavailable, and
+    // the queue the capture held back starts now, as the reaction to a failed
+    // capture does in the original.
     let captures = store.read(|sql| Ok(pending_effects(sql, "checkpoint.capture", &instances)?))?;
     for capture in captures {
         if outbox
@@ -252,10 +261,22 @@ pub(super) async fn run_next(outbox: &SqliteOutbox, state_dir: &Path) -> Stored<
             )
             .await?
         {
+            run_ended(state_dir, &capture.thread, &capture.run, true).await;
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// A run ended or its capture gave up: the next queued message starts.
+async fn run_ended(state_dir: &Path, thread: &ThreadId, run: &RunId, after_capture_failure: bool) {
+    super::decide_message::queue_drain::after_run_ended_in(
+        state_dir,
+        thread,
+        run.as_str(),
+        after_capture_failure,
+    )
+    .await;
 }
 
 fn by_id<'a>(rows: &'a [Value], id: &str) -> Option<&'a Value> {
@@ -584,8 +605,9 @@ async fn start(
                 turn.turn_ordinal * 100 + 1,
                 None,
             );
-            if let Err(error) = settle(store, state_dir, &turn, failed) {
-                eprintln!("ACP run settlement failed for {run_id}: {error}");
+            match settle(store, state_dir, &turn, failed) {
+                Ok(()) => run_ended(state_dir, thread_id, run_id, false).await,
+                Err(error) => eprintln!("ACP run settlement failed for {run_id}: {error}"),
             }
         }
     }
@@ -811,8 +833,9 @@ async fn ingest(
         }
     };
     let broken = settled.broken;
-    if let Err(error) = settle(store, state_dir, turn, settled) {
-        eprintln!("ACP run settlement failed for {}: {error}", turn.run);
+    match settle(store, state_dir, turn, settled) {
+        Ok(()) => run_ended(state_dir, &turn.thread, &turn.run, false).await,
+        Err(error) => eprintln!("ACP run settlement failed for {}: {error}", turn.run),
     }
     if broken {
         runtime.sessions.lock().await.remove(&turn.session);
