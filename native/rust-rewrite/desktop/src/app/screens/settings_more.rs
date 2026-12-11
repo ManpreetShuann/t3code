@@ -9,12 +9,13 @@
 //! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
 //! patches and are gated on the scope the server checks for that patch.
 //!
-//! Gaps: select rows show every option as a button instead of opening a menu;
+//! Gaps: the Tools page has no add or edit dialog or sign-in; select rows show every option as a button instead of opening a menu;
 //! the scheduled-task editor, webhook tools and the licenses page are not
 //! ported.
 
 mod projects;
 mod system;
+mod tools;
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, Render, SharedString, Task, Window, div, prelude::*,
@@ -39,7 +40,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 11] = [
+const NAV: [(&str, &str); 12] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -47,6 +48,7 @@ const NAV: [(&str, &str); 11] = [
     ("archived", "Archived threads"),
     ("scheduled-tasks", "Scheduled tasks"),
     ("browser", "Browser"),
+    ("tools", "Tools"),
     ("maintenance", "Maintenance"),
     ("diagnostics", "Diagnostics"),
     ("labs", "Labs"),
@@ -75,6 +77,7 @@ pub(crate) struct View {
     confirm: Option<String>,
     diagnostics: system::Diagnostics,
     cleanup: system::Cleanup,
+    tools: tools::Tools,
     work: Vec<Task<()>>,
 }
 
@@ -96,6 +99,7 @@ impl Screen for View {
             confirm: None,
             diagnostics: system::Diagnostics::default(),
             cleanup: system::Cleanup::default(),
+            tools: tools::Tools::default(),
             work: Vec::new(),
         };
         view.local = client_settings::current(cx).values().clone();
@@ -180,6 +184,7 @@ impl View {
         match route {
             "diagnostics" => self.read_processes(cx),
             "maintenance" => self.watch_cleanup(cx),
+            "tools" => self.read_agent_servers(cx),
             _ => {}
         }
         cx.notify();
@@ -544,6 +549,7 @@ impl Render for View {
             "about" => self.about_page(theme, cx),
             "diagnostics" => self.diagnostics_page(theme, cx),
             "projects" => self.projects_page(theme, cx),
+            "tools" => self.tools_page(theme, cx),
             route => match server_settings::page(route) {
                 Some(page) => {
                     let mut sections = self.server_page(page, theme, cx);
@@ -604,7 +610,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects") || server_settings::page(route).is_some();
+            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }
