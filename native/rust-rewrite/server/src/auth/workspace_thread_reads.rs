@@ -416,7 +416,7 @@ mod tests {
             store
                 .connection()
                 .execute(
-                    "INSERT INTO projection_projects
+                    "INSERT OR IGNORE INTO projection_projects
                  (project_id,title,workspace_root,scripts_json,created_at,updated_at)
                  VALUES(?1,'Fixture project',?2,'[]',?3,?3)",
                     params![project, workspace.to_str().unwrap(), DATE],
@@ -556,7 +556,7 @@ mod tests {
             workspace::dispatch(
                 &ctx,
                 "projects.mutate",
-                &json!({"type":"project.delete","commandId":"delete-route-test","projectId":PROJECT}),
+                &json!({"type":"project.delete","commandId":"delete-route-test","projectId":PROJECT,"force":true}),
             )
             .await,
             Some(Dispatch::Success(_)),
