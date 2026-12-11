@@ -4,13 +4,14 @@
 //! Theme-library and device-preference persistence are not implemented here.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Render, Window,
+    AnyElement, Context, FocusHandle, SharedString, FontWeight, IntoElement, KeyDownEvent, Render, Window,
     WindowAppearance, div, prelude::*, px, rgba,
 };
 
 use crate::{
     app::{
         AppState, Screen,
+        logic::appearance_interface::Row,
         theme::{self, DARK, LIGHT, METRICS, Theme},
         widgets,
     },
@@ -25,6 +26,7 @@ const MODES: [(Appearance, &str, &str); 3] = [
 
 pub(crate) struct View {
     focus: [FocusHandle; 3],
+    problem: Option<String>,
 }
 
 impl Screen for View {
@@ -34,6 +36,7 @@ impl Screen for View {
     fn open(_: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus: std::array::from_fn(|_| cx.focus_handle()),
+            problem: None,
         }
     }
 }
@@ -44,6 +47,57 @@ impl View {
         theme::install(cx, Theme::of(mode, window.appearance()));
         window.refresh();
         cx.notify();
+    }
+
+    fn change(&mut self, patch: serde_json::Value, cx: &mut Context<Self>) {
+        self.problem = crate::app::client_settings::update(cx, &patch).err();
+        cx.notify();
+    }
+
+    /// Numbers step with the arrows, choices cycle on click, and Reset appears once a row differs.
+    fn interface_row(&self, row: Row, saved: &serde_json::Value, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = row.id();
+        let stepper = |name: &'static str, glyph: &'static str, forward: bool, cx: &mut Context<Self>| {
+            let saved = saved.clone();
+            div()
+                .id(SharedString::from(format!("{id}-{name}")))
+                .cursor_pointer()
+                .px_2()
+                .text_color(rgba(theme.muted_foreground))
+                .child(glyph)
+                .on_click(cx.listener(move |view, _, _, cx| view.change(row.step(&saved, forward), cx)))
+        };
+        let numeric = matches!(row, Row::Contrast | Row::GlassOpacity | Row::PanelAnimation);
+        let control = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(!row.is_default(saved), |control| {
+                control.child(
+                    div()
+                        .id(SharedString::from(format!("{id}-reset")))
+                        .cursor_pointer()
+                        .text_size(px(METRICS.text_xs))
+                        .text_color(rgba(theme.muted_foreground))
+                        .child("Reset")
+                        .on_click(cx.listener(move |view, _, _, cx| view.change(row.reset(), cx))),
+                )
+            })
+            .when(numeric, |control| control.child(stepper("less", "−", false, cx)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-value")))
+                    .cursor_pointer()
+                    .min_w(px(96.))
+                    .text_size(px(METRICS.text_sm))
+                    .child(row.label(saved))
+                    .when(!numeric, |value| {
+                        let saved = saved.clone();
+                        value.on_click(cx.listener(move |view, _, _, cx| view.change(row.step(&saved, true), cx)))
+                    }),
+            )
+            .when(numeric, |control| control.child(stepper("more", "+", true, cx)));
+        widgets::settings_row(theme, row.title(), row.description(), control)
     }
 
     fn tile(&self, i: usize, active: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -225,6 +279,13 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = theme::current(cx);
         let status = color_scheme_status(appearance::selected(cx), window.appearance());
+        let saved = crate::app::client_settings::current(cx).values().clone();
+        let interface = widgets::settings_section(
+            active,
+            "Interface",
+            Row::ALL.iter().map(|row| self.interface_row(*row, &saved, active, cx)).collect(),
+        )
+        .into_any_element();
         let group = div()
             .flex()
             .flex_col()
@@ -255,10 +316,21 @@ impl Render for View {
                     .px_4()
                     .text_size(px(METRICS.text_xs))
                     .text_color(rgba(active.muted_foreground))
-                    .child("Applies to this window. Theme library and other appearance settings are not available in this build."),
+                    .child("Applies to this window. The theme library is not available in this build."),
             )
             .into_any_element();
-        widgets::settings_page(active, vec![group])
+        let mut sections = vec![group, interface];
+        if let Some(problem) = &self.problem {
+            sections.push(
+                div()
+                    .px_4()
+                    .text_size(px(METRICS.text_xs))
+                    .text_color(rgba(active.error))
+                    .child(problem.clone())
+                    .into_any_element(),
+            );
+        }
+        widgets::settings_page(active, sections)
     }
 }
 
