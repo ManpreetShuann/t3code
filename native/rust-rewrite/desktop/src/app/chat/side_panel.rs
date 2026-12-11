@@ -1,5 +1,6 @@
 //! The right-hand panel beside the transcript: RightPanelTabs.tsx's tab strip
-//! hosting the diff, the files browser and terminals.
+//! hosting the diff, the files browser, the thread's pull request and linked
+//! items, and terminals.
 //!
 //! The panel belongs to the selected thread; switching threads closes its
 //! tabs (terminals keep running on the server).
@@ -22,6 +23,7 @@ use crate::{
 use super::{
     diff_panel::{DiffPanel, Scope},
     files_panel::{FilesPanel, workspace_of},
+    linked_panel::{Kind, LinkedPanel},
     panel_tabs::{DEFAULT_WIDTH, Tab, Tabs, clamp_width, next_terminal_id},
     terminal::Terminal,
 };
@@ -34,6 +36,8 @@ pub(crate) struct SidePanel {
     width: f32,
     diff: Entity<DiffPanel>,
     files: Option<Entity<FilesPanel>>,
+    pull_request: Option<Entity<LinkedPanel>>,
+    linked: Option<Entity<LinkedPanel>>,
     terminals: HashMap<String, Entity<Terminal>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -56,7 +60,7 @@ impl SidePanel {
                 cx.notify();
             }
         })];
-        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, diff, files: None, terminals: HashMap::new(), _subscriptions: subscriptions }
+        Self { store, tabs: Tabs::default(), thread: None, menu: false, width: DEFAULT_WIDTH, diff, files: None, pull_request: None, linked: None, terminals: HashMap::new(), _subscriptions: subscriptions }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -86,6 +90,8 @@ impl SidePanel {
         self.thread = selected;
         self.tabs.clear();
         self.files = None;
+        self.pull_request = None;
+        self.linked = None;
         self.terminals.clear();
         self.diff.update(cx, |panel, cx| panel.close(cx));
         true
@@ -103,6 +109,18 @@ impl SidePanel {
                 if self.files.is_none() {
                     let store = self.store.clone();
                     self.files = Some(cx.new(|cx| FilesPanel::new(store, cx)));
+                }
+            }
+            Tab::PullRequest => {
+                if self.pull_request.is_none() {
+                    let store = self.store.clone();
+                    self.pull_request = Some(cx.new(|cx| LinkedPanel::new(store, Kind::PullRequest, cx)));
+                }
+            }
+            Tab::Linked => {
+                if self.linked.is_none() {
+                    let store = self.store.clone();
+                    self.linked = Some(cx.new(|cx| LinkedPanel::new(store, Kind::Linked, cx)));
                 }
             }
             Tab::Terminal(id) => {
@@ -143,6 +161,8 @@ impl SidePanel {
         match &tab {
             Tab::Diff => self.diff.update(cx, |panel, cx| panel.close(cx)),
             Tab::Files => self.files = None,
+            Tab::PullRequest => self.pull_request = None,
+            Tab::Linked => self.linked = None,
             Tab::Terminal(id) => {
                 if let Some(terminal) = self.terminals.remove(id) {
                     terminal.update(cx, |terminal, cx| terminal.close(cx));
@@ -166,6 +186,8 @@ impl SidePanel {
                 let glyph = match &tab {
                     Tab::Diff => Icon::FileDiff,
                     Tab::Files => Icon::Files,
+                    Tab::PullRequest => Icon::GitPullRequest,
+                    Tab::Linked => Icon::ListTodo,
                     Tab::Terminal(_) => Icon::Terminal,
                 };
                 let close = tab.clone();
@@ -236,8 +258,13 @@ impl SidePanel {
     }
 
     fn menu(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let entries: [(&'static str, Icon, &'static str); 3] =
-            [("Diff", Icon::FileDiff, "D"), ("Files", Icon::Files, "F"), ("Terminal", Icon::Terminal, "T")];
+        let entries: [(&'static str, Icon, &'static str); 5] = [
+            ("Diff", Icon::FileDiff, "D"),
+            ("Files", Icon::Files, "F"),
+            ("Pull request", Icon::GitPullRequest, ""),
+            ("Linked items", Icon::ListTodo, ""),
+            ("Terminal", Icon::Terminal, "T"),
+        ];
         div()
             .absolute()
             .top(px(34.))
@@ -266,6 +293,8 @@ impl SidePanel {
                     .on_click(cx.listener(move |panel, _, window, cx| match label {
                         "Diff" => panel.open_tab(Tab::Diff, window, cx),
                         "Files" => panel.open_tab(Tab::Files, window, cx),
+                        "Pull request" => panel.open_tab(Tab::PullRequest, window, cx),
+                        "Linked items" => panel.open_tab(Tab::Linked, window, cx),
                         _ => panel.new_terminal(window, cx),
                     }))
                     .child(icon(glyph, 14., theme.muted_foreground))
@@ -300,6 +329,8 @@ impl Render for SidePanel {
                 Some(files) => files.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            Some(Tab::PullRequest) => self.pull_request.clone().map_or_else(|| div().into_any_element(), |panel| panel.into_any_element()),
+            Some(Tab::Linked) => self.linked.clone().map_or_else(|| div().into_any_element(), |panel| panel.into_any_element()),
             Some(Tab::Terminal(id)) => match self.terminals.get(id) {
                 Some(terminal) => terminal.clone().into_any_element(),
                 None => div()

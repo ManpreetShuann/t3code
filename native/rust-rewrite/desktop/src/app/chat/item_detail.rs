@@ -1,60 +1,88 @@
-//! Issue and pull request detail inside the Work routes: the facts and body,
-//! the conversation, and the comment, state, merge and review calls.
+//! One issue or pull request: the facts and body, the conversation, and the
+//! comment, state, merge and review calls. It is the Work routes' detail page
+//! and the thread side panel's Pull request and Linked items views.
 //!
 //! Gaps: bodies show as plain text rather than markdown; no labels,
 //! assignees, reactions, edit, reviewer or check views; reviews carry no line
 //! comments; older comments (`commentsCursor`) are not paged in.
 
-use gpui::{AnyElement, Context, Entity, IntoElement, SharedString, Subscription, div, prelude::*, px, rgba};
+use gpui::{AnyElement, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Task, Window, div, prelude::*, px, rgba};
 use serde_json::Value;
 
-use super::{Load, View, text};
 use crate::{
     app::{
         chat::time,
         logic::work_detail::{self, Comment, Detail, Target},
-        theme::{METRICS, Theme},
+        theme::{self, METRICS, Theme},
         widgets,
     },
     composer::{Composer, SendRequested},
+    rpc::Client,
 };
 
-pub(super) struct Open {
+enum Load {
+    Loading,
+    Failed(String),
+    Ready(Detail),
+}
+
+/// The Back button was pressed.
+pub(crate) struct BackRequested;
+
+pub(crate) struct ItemDetail {
+    client: Option<Client>,
     target: Target,
     title: String,
     url: Option<String>,
-    detail: Load<Detail>,
+    detail: Load,
     activity: Vec<Comment>,
     input: Entity<Composer>,
     notice: Option<String>,
     busy: bool,
+    back: bool,
+    jobs: Vec<Task<()>>,
     _subscription: Subscription,
 }
 
-impl View {
-    pub(super) fn open_detail(&mut self, route: &str, row: &crate::app::logic::work_lists::Row, cx: &mut Context<Self>) -> bool {
-        let Some(target) = work_detail::target_of(route, &row.raw) else { return false };
+impl EventEmitter<BackRequested> for ItemDetail {}
+
+fn text(theme: Theme, message: &str) -> AnyElement {
+    div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground)).child(message.to_owned()).into_any_element()
+}
+
+impl ItemDetail {
+    /// `back` shows a Back button that emits `BackRequested`.
+    pub(crate) fn new(client: Option<Client>, target: Target, title: String, url: Option<String>, back: bool, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| Composer::multiline("Leave a comment", cx));
         let subscription = cx.subscribe(&input, |view, _, _: &SendRequested, cx| view.send_comment(cx));
-        self.open = Some(Open {
+        let mut view = Self {
+            client,
             target,
-            title: row.title.clone(),
-            url: row.url.clone(),
+            title,
+            url,
             detail: Load::Loading,
             activity: Vec::new(),
             input,
             notice: None,
             busy: false,
+            back,
+            jobs: Vec::new(),
             _subscription: subscription,
-        });
-        self.read_detail(cx);
-        cx.notify();
-        true
+        };
+        view.read_detail(cx);
+        view
+    }
+
+    pub(crate) fn target(&self) -> &Target {
+        &self.target
     }
 
     fn read_detail(&mut self, cx: &mut Context<Self>) {
-        let (Some(client), Some(open)) = (self.client.clone(), &self.open) else { return };
-        let target = open.target.clone();
+        let Some(client) = self.client.clone() else {
+            self.detail = Load::Failed("The server is not connected.".into());
+            return;
+        };
+        let target = self.target.clone();
         let (tag, payload) = work_detail::detail_request(&target);
         let call = client.request(tag, payload);
         let activity = match &target {
@@ -71,20 +99,16 @@ impl View {
                 None => None,
             };
             let _ = view.update(cx, |view, cx| {
-                let Some(open) = &mut view.open else { return };
-                if open.target != target {
-                    return;
-                }
                 let now = time::now_ms();
-                open.detail = match answer {
+                view.detail = match answer {
                     Ok(reply) => Load::Ready(match &target {
                         Target::Issue(_) => work_detail::parse_issue(&reply, now),
-                        Target::PullRequest(_) => work_detail::parse_pull_request(&reply, now),
+                        Target::PullRequest(_) => work_detail::parse_pull_request(&reply),
                     }),
                     Err(error) => Load::Failed(error.message()),
                 };
                 if let Some(reply) = conversation {
-                    open.activity = work_detail::parse_activity(&reply, now);
+                    view.activity = work_detail::parse_activity(&reply, now);
                 }
                 cx.notify();
             });
@@ -93,31 +117,28 @@ impl View {
 
     fn run_call(&mut self, request: Result<(&'static str, Value), &'static str>, clear_input: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
-        let Some(open) = &mut self.open else { return };
         let (tag, payload) = match request {
             Ok(request) => request,
             Err(message) => {
-                open.notice = Some(message.to_owned());
+                self.notice = Some(message.to_owned());
                 cx.notify();
                 return;
             }
         };
-        if open.busy {
+        if self.busy {
             return;
         }
-        open.busy = true;
-        open.notice = None;
+        self.busy = true;
+        self.notice = None;
         let call = client.request(tag, payload);
         self.jobs.push(cx.spawn(async move |view, cx| {
             let answer = call.recv().await;
             let _ = view.update(cx, |view, cx| {
                 let succeeded = answer.is_ok();
-                if let Some(open) = &mut view.open {
-                    open.busy = false;
-                    open.notice = answer.err().map(|error| error.message());
-                    if succeeded && clear_input {
-                        open.input.update(cx, |field, cx| field.set_draft("", cx));
-                    }
+                view.busy = false;
+                view.notice = answer.err().map(|error| error.message());
+                if succeeded && clear_input {
+                    view.input.update(cx, |field, cx| field.set_draft("", cx));
                 }
                 if succeeded {
                     view.read_detail(cx);
@@ -129,17 +150,15 @@ impl View {
     }
 
     fn send_comment(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let body = open.input.read(cx).draft().to_owned();
-        let request = work_detail::comment_request(&open.target, &body);
+        let body = self.input.read(cx).draft().to_owned();
+        let request = work_detail::comment_request(&self.target, &body);
         self.run_call(request, true, cx);
     }
 
     fn send_review(&mut self, verdict: &'static str, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let Target::PullRequest(reference) = &open.target else { return };
-        let body = open.input.read(cx).draft().to_owned();
-        let head = match &open.detail {
+        let Target::PullRequest(reference) = &self.target else { return };
+        let body = self.input.read(cx).draft().to_owned();
+        let head = match &self.detail {
             Load::Ready(detail) => detail.head_sha.clone(),
             _ => None,
         };
@@ -148,24 +167,18 @@ impl View {
     }
 
     fn change_state(&mut self, state: String, cx: &mut Context<Self>) {
-        let Some(Target::Issue(reference)) = self.open.as_ref().map(|open| open.target.clone()) else { return };
+        let Target::Issue(reference) = self.target.clone() else { return };
         self.run_call(Ok(work_detail::set_state_request(&reference, &state)), false, cx);
     }
 
     fn run_action(&mut self, action: String, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let Target::PullRequest(reference) = &open.target else { return };
-        let (method, head) = match &open.detail {
+        let Target::PullRequest(reference) = &self.target else { return };
+        let (method, head) = match &self.detail {
             Load::Ready(detail) => (detail.merge_method.clone(), detail.head_sha.clone()),
             _ => (None, None),
         };
         let request = work_detail::pull_request_action_request(reference, &action, method.as_deref(), head.as_deref());
         self.run_call(Ok(request), false, cx);
-    }
-
-    pub(super) fn close_detail(&mut self, cx: &mut Context<Self>) {
-        self.open = None;
-        cx.notify();
     }
 
     fn action_button(&self, id: String, label: &str, theme: Theme, on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
@@ -177,13 +190,27 @@ impl View {
             .into_any_element()
     }
 
-    pub(super) fn detail_page(&mut self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(open) = &self.open else { return text(theme, "") };
-        let (title, url, input, notice, busy) = (open.title.clone(), open.url.clone(), open.input.clone(), open.notice.clone(), open.busy);
-        let is_issue = matches!(open.target, Target::Issue(_));
-        let conversation = open.activity.clone();
-        let detail = match &open.detail {
-            Load::Idle | Load::Loading => return div().flex().flex_col().gap_4().child(self.back_row(theme, &title, None, cx)).child(text(theme, "Loading\u{2026}")).into_any_element(),
+    fn back_row(&self, theme: Theme, title: &str, url: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let url = url.map(str::to_owned);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(self.back.then(|| self.action_button("detail-back".into(), "Back", theme, |_, cx| cx.emit(BackRequested), cx)))
+            .child(div().flex_1().min_w_0().text_size(px(METRICS.text_base)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_owned()))
+            .children(url.map(|url| self.action_button("detail-open".into(), "Open in browser", theme, move |_, cx| cx.open_url(&url), cx)))
+            .into_any_element()
+    }
+}
+
+impl Render for ItemDetail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme::current(cx);
+        let (title, url, input, notice, busy) = (self.title.clone(), self.url.clone(), self.input.clone(), self.notice.clone(), self.busy);
+        let is_issue = matches!(self.target, Target::Issue(_));
+        let conversation = self.activity.clone();
+        let detail = match &self.detail {
+            Load::Loading => return div().flex().flex_col().gap_4().child(self.back_row(theme, &title, None, cx)).child(text(theme, "Loading\u{2026}")).into_any_element(),
             Load::Failed(message) => {
                 let failure = div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.error)).child(message.clone());
                 return div().flex().flex_col().gap_4().child(self.back_row(theme, &title, url.as_deref(), cx)).child(failure).into_any_element();
@@ -255,17 +282,5 @@ impl View {
             ));
         }
         page.into_any_element()
-    }
-
-    fn back_row(&self, theme: Theme, title: &str, url: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let url = url.map(str::to_owned);
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(self.action_button("detail-back".into(), "Back", theme, |view, cx| view.close_detail(cx), cx))
-            .child(div().flex_1().min_w_0().text_size(px(METRICS.text_base)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_owned()))
-            .children(url.map(|url| self.action_button("detail-open".into(), "Open in browser", theme, move |_, cx| cx.open_url(&url), cx)))
-            .into_any_element()
     }
 }

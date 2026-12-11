@@ -28,6 +28,7 @@ pub(crate) mod scheduled_tasks;
 pub(crate) mod secrets;
 pub(crate) mod server_settings;
 pub(crate) mod storage_cleanup;
+pub(crate) mod thread_links;
 pub(crate) mod trace_diagnostics;
 pub(crate) mod tools;
 pub(crate) mod voice_input;

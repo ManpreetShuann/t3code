@@ -18,6 +18,8 @@ pub(crate) fn clamp_width(requested: f32, viewport: f32, container: f32) -> f32 
 pub(crate) enum Tab {
     Diff,
     Files,
+    PullRequest,
+    Linked,
     Terminal(String),
 }
 
@@ -26,6 +28,8 @@ impl Tab {
         match self {
             Self::Diff => "Diff".into(),
             Self::Files => "Files".into(),
+            Self::PullRequest => "Pull request".into(),
+            Self::Linked => "Linked items".into(),
             Self::Terminal(id) => terminal_label(id),
         }
     }

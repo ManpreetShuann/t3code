@@ -239,7 +239,7 @@ pub(crate) fn parse_issue(reply: &Value, now_ms: i64) -> Detail {
     }
 }
 
-pub(crate) fn parse_pull_request(reply: &Value, now_ms: i64) -> Detail {
+pub(crate) fn parse_pull_request(reply: &Value) -> Detail {
     let state = text(reply, "state").unwrap_or("");
     let state_label = match (state, reply.get("isDraft").and_then(Value::as_bool).unwrap_or(false)) {
         ("open", true) => "Draft".to_owned(),
@@ -381,7 +381,7 @@ mod tests {
             "capabilities": {"comment": true, "actions": ["merge", "close", "revert"], "mergeMethods": ["squash", "merge"]},
             "viewerPermissions": {"comment": true, "actions": ["merge", "close", "revert", "ready"], "verdicts": ["comment", "approve"]},
         });
-        let detail = parse_pull_request(&reply, NOW);
+        let detail = parse_pull_request(&reply);
         assert_eq!(detail.facts[0], ("State", "Draft".to_owned()));
         assert_eq!(detail.facts[2].1, "+10 \u{2212}2 in 3 files");
         assert_eq!(detail.actions, [("merge".to_owned(), "Merge"), ("close".to_owned(), "Close")]);

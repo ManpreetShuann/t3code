@@ -10,16 +10,14 @@
 //! create actions, no charts or limits tab on Usage, and listings stop at one
 //! page of 50.
 
-mod detail;
-
 use gpui::{
-    AnyElement, Context, IntoElement, Render, SharedString, Task, Window, div, prelude::*, px, rgba,
+    AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window, div, prelude::*, px, rgba,
 };
 use crate::{
     app::{
         AppState, Screen,
-        chat::time,
-        logic::work_lists::{self, Row, UsageTotals},
+        chat::{item_detail::{BackRequested, ItemDetail}, time},
+        logic::{work_detail, work_lists::{self, Row, UsageTotals}},
         theme::{self, METRICS, Theme},
         widgets,
     },
@@ -48,8 +46,7 @@ pub(crate) struct View {
     rows: Load<Vec<Row>>,
     usage: Load<UsageTotals>,
     fetch: Option<Task<()>>,
-    open: Option<detail::Open>,
-    jobs: Vec<Task<()>>,
+    open: Option<(Entity<ItemDetail>, Subscription)>,
 }
 
 impl Screen for View {
@@ -66,7 +63,6 @@ impl Screen for View {
             usage: Load::Idle,
             fetch: None,
             open: None,
-            jobs: Vec::new(),
         };
         view.refresh(cx);
         view
@@ -74,6 +70,20 @@ impl Screen for View {
 }
 
 impl View {
+    fn open_detail(&mut self, route: &str, row: &Row, cx: &mut Context<Self>) -> bool {
+        let Some(target) = work_detail::target_of(route, &row.raw) else { return false };
+        let client = self.client.clone();
+        let (title, url) = (row.title.clone(), row.url.clone());
+        let detail = cx.new(|cx| ItemDetail::new(client, target, title, url, true, cx));
+        let subscription = cx.subscribe(&detail, |view, _, _: &BackRequested, cx| {
+            view.open = None;
+            cx.notify();
+        });
+        self.open = Some((detail, subscription));
+        cx.notify();
+        true
+    }
+
     fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
         self.route = route;
         self.state = "open";
@@ -309,7 +319,7 @@ impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
         let body = if self.open.is_some() {
-            self.detail_page(theme, cx)
+            self.open.as_ref().map_or_else(|| div().into_any_element(), |(detail, _)| detail.clone().into_any_element())
         } else if self.route == "usage" {
             self.usage_page(theme)
         } else {

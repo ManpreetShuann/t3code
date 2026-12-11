@@ -27,6 +27,8 @@ pub(crate) mod term_select;
 pub(crate) mod terminal_session;
 pub(crate) mod terminal;
 pub(crate) mod files;
+pub(crate) mod item_detail;
+pub(crate) mod linked_panel;
 pub(crate) mod files_panel;
 pub(crate) mod panel_tabs;
 pub(crate) mod side_panel;
