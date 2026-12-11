@@ -13,3 +13,4 @@ pub(crate) mod sidebar;
 pub(crate) mod snooze;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod server_settings;
+pub(crate) mod work_lists;
