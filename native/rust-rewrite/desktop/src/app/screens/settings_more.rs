@@ -23,6 +23,7 @@ use crate::{
     app::{
         AppState, Screen,
         chat::time,
+        client_settings,
         icons::{Icon, icon},
         logic::{
             scheduled_tasks::{self, Task as ScheduledTask},
@@ -35,7 +36,9 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 7] = [
+const NAV: [(&str, &str); 9] = [
+    ("chat", "Chat"),
+    ("diffs", "Diffs"),
     ("threads", "Threads"),
     ("archived", "Archived threads"),
     ("scheduled-tasks", "Scheduled tasks"),
@@ -59,6 +62,7 @@ pub(crate) struct View {
     live: Option<Entity<LiveStore>>,
     route: &'static str,
     settings: Value,
+    local: Value,
     load: Load,
     problem: Option<String>,
     scheduled: Option<Vec<ScheduledTask>>,
@@ -75,8 +79,9 @@ impl Screen for View {
         let mut view = Self {
             client: app.client.clone(),
             live: app.live.clone(),
-            route: NAV[0].0,
+            route: "threads",
             settings: json!({}),
+            local: json!({}),
             load: Load::Loading,
             problem: None,
             scheduled: None,
@@ -84,6 +89,7 @@ impl Screen for View {
             confirm: None,
             work: Vec::new(),
         };
+        view.local = client_settings::current(cx).values().clone();
         if let Some(live) = &view.live {
             cx.observe(live, |_, _, cx| cx.notify()).detach();
         }
@@ -116,6 +122,20 @@ impl View {
 
     fn can_write(&self, patch: &Value) -> bool {
         self.client.as_ref().is_some_and(|client| client.scopes().holds(server_settings::required_scope(patch)))
+    }
+
+    fn save_field(&mut self, field: Field, patch: Value, cx: &mut Context<Self>) {
+        if field.local {
+            self.save_local(patch, cx);
+        } else {
+            self.save(patch, cx);
+        }
+    }
+
+    fn save_local(&mut self, patch: Value, cx: &mut Context<Self>) {
+        self.problem = client_settings::update(cx, &patch).err();
+        self.local = client_settings::current(cx).values().clone();
+        cx.notify();
     }
 
     fn save(&mut self, patch: Value, cx: &mut Context<Self>) {
@@ -222,7 +242,7 @@ impl View {
     }
 
     fn control(&self, field: Field, writable: bool, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let settings = &self.settings;
+        let settings = if field.local { &self.local } else { &self.settings };
         let id = field.id;
         let mut controls: Vec<AnyElement> = Vec::new();
         if writable && !field.is_default(settings) {
@@ -236,7 +256,7 @@ impl View {
                     .rounded(px(METRICS.radius_md))
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgba(theme.accent)))
-                    .on_click(cx.listener(move |view, _, _, cx| view.save(field.reset_patch(), cx)))
+                    .on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.reset_patch(), cx)))
                     .child(icon(Icon::RotateCcw, 14., theme.muted_foreground))
                     .into_any_element(),
             );
@@ -249,7 +269,7 @@ impl View {
                         .id(SharedString::from(format!("switch-{id}")))
                         .cursor_pointer()
                         .when(writable, |element| {
-                            element.on_click(cx.listener(move |view, _, _, cx| view.save(field.patch(json!(!on)), cx)))
+                            element.on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(!on)), cx)))
                         })
                         .when(!writable, |element| element.opacity(0.5))
                         .child(widgets::switch(theme, on))
@@ -262,7 +282,7 @@ impl View {
                     div()
                         .id(SharedString::from(format!("{id}-{}", field.id)))
                         .when(enabled && writable, |element| {
-                            element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save(field.patch(json!(field.clamp(next))), cx)))
+                            element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(field.clamp(next))), cx)))
                         })
                         .when(!(enabled && writable), |element| element.opacity(0.5))
                         .child(widgets::button(theme, label, false))
@@ -281,6 +301,21 @@ impl View {
                 );
                 controls.push(step("more", "+", value + NUMBER_STEP, value < max, cx));
             }
+            Kind::Flag { yes, no, .. } => {
+                let on = field.on(settings);
+                for (value, label) in [(false, no), (true, yes)] {
+                    controls.push(
+                        div()
+                            .id(SharedString::from(format!("flag-{id}-{value}")))
+                            .when(writable, |element| {
+                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(value)), cx)))
+                            })
+                            .when(!writable, |element| element.opacity(0.5))
+                            .child(widgets::button(theme, label, on == value))
+                            .into_any_element(),
+                    );
+                }
+            }
             Kind::Choice { options, .. } => {
                 let current = field.text(settings);
                 for (value, label, _) in options {
@@ -289,7 +324,7 @@ impl View {
                         div()
                             .id(SharedString::from(format!("choice-{id}-{value}")))
                             .when(writable, |element| {
-                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save(field.patch(json!(value)), cx)))
+                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(value)), cx)))
                             })
                             .when(!writable, |element| element.opacity(0.5))
                             .child(widgets::button(theme, label, active))
@@ -303,20 +338,23 @@ impl View {
 
     fn server_page(&self, page: &'static Page, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut sections: Vec<AnyElement> = Vec::new();
-        match &self.load {
-            Load::Loading => return vec![note(theme, "Reading settings\u{2026}")],
-            Load::Failed(message) => return vec![note(theme, &format!("Settings are unavailable. {message}"))],
-            Load::Ready => {}
+        let needs_server = page.sections.iter().any(|section| section.fields.iter().any(|field| !field.local));
+        if needs_server {
+            match &self.load {
+                Load::Loading => return vec![note(theme, "Reading settings\u{2026}")],
+                Load::Failed(message) => return vec![note(theme, &format!("Settings are unavailable. {message}"))],
+                Load::Ready => {}
+            }
         }
         let writable = self.can_write(&json!({}));
-        if !writable {
+        if needs_server && !writable {
             sections.push(note(theme, "Settings are read-only here. This session does not hold the settings:write scope."));
         }
         for section in page.sections {
             let rows = section
                 .fields
                 .iter()
-                .map(|field| widgets::settings_row(theme, &field.title(), &field.description(&self.settings), self.control(*field, writable, theme, cx)))
+                .map(|field| widgets::settings_row(theme, &field.title(), &field.description(if field.local { &self.local } else { &self.settings }), self.control(*field, writable || field.local, theme, cx)))
                 .collect();
             sections.push(widgets::settings_section(theme, section.title, rows).into_any_element());
         }

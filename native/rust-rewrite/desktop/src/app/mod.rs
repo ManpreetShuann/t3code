@@ -11,6 +11,7 @@
 //! screens with no client, and each shows its own unreachable state.
 
 mod branch_picker;
+pub(crate) mod client_settings;
 mod chat;
 mod command_palette;
 mod composer_bar;

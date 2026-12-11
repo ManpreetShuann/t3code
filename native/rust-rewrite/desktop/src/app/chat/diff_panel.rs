@@ -132,6 +132,7 @@ pub(crate) struct DiffPanel {
     wrap: bool,
     ignore_whitespace: bool,
     collapsed: HashSet<String>,
+    collapse_on_load: bool,
     fetch: Option<Task<()>>,
     commits: Vec<Commit>,
     commits_fetch: Option<Task<()>>,
@@ -147,6 +148,7 @@ impl DiffPanel {
             wrap: false,
             ignore_whitespace: false,
             collapsed: HashSet::new(),
+            collapse_on_load: false,
             fetch: None,
             commits: Vec::new(),
             commits_fetch: None,
@@ -169,6 +171,13 @@ impl DiffPanel {
     }
 
     pub(crate) fn open(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let settings = crate::app::client_settings::current(cx);
+        let values = settings.values();
+        if self.scope.is_none() {
+            self.split = values.get("diffLayout").and_then(Value::as_str) == Some("split");
+            self.ignore_whitespace = values.get("diffIgnoreWhitespace").and_then(Value::as_bool).unwrap_or(true);
+        }
+        self.collapse_on_load = values.get("diffFilesCollapsed").and_then(Value::as_bool).unwrap_or(true);
         self.scope = Some(scope);
         self.collapsed.clear();
         if self.commits.is_empty() {
@@ -216,7 +225,13 @@ impl DiffPanel {
                     return;
                 }
                 panel.load = match reply {
-                    Ok(reply) => Load::Ready(diff::parse(&diff_text(&reply))),
+                    Ok(reply) => {
+                        let files = diff::parse(&diff_text(&reply));
+                        if std::mem::take(&mut panel.collapse_on_load) {
+                            panel.collapsed = files.iter().enumerate().map(|(index, file)| format!("{index}:{}", file.path())).collect();
+                        }
+                        Load::Ready(files)
+                    }
                     Err(error) => Load::Failed(error.message()),
                 };
                 cx.notify();

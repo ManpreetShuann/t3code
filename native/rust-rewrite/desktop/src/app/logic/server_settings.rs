@@ -32,6 +32,8 @@ pub(crate) enum Kind {
     Switch(bool),
     /// An integer in `0..=max` with its default.
     Number { max: u32, default: u32 },
+    /// A boolean shown as two named options: `(true label, false label)`.
+    Flag { yes: &'static str, no: &'static str, default: bool },
     /// `(value, label, description)` options and the default value.
     Choice { options: &'static [(&'static str, &'static str, &'static str)], default: &'static str },
 }
@@ -44,6 +46,8 @@ pub(crate) struct Field {
     pub(crate) kind: Kind,
     /// Replaces the catalog description where the original's is JSX.
     pub(crate) description: Option<&'static str>,
+    /// Kept in the device's client settings rather than on the server.
+    pub(crate) local: bool,
 }
 
 impl Field {
@@ -73,7 +77,7 @@ impl Field {
     pub(crate) fn on(&self, settings: &Value) -> bool {
         match (self.lookup(settings).and_then(Value::as_bool), self.kind) {
             (Some(value), _) => value,
-            (None, Kind::Switch(default)) => default,
+            (None, Kind::Switch(default) | Kind::Flag { default, .. }) => default,
             _ => false,
         }
     }
@@ -97,6 +101,9 @@ impl Field {
     }
 
     pub(crate) fn label(&self, settings: &Value) -> String {
+        if let Kind::Flag { yes, no, .. } = self.kind {
+            return (if self.on(settings) { yes } else { no }).to_owned();
+        }
         if let Kind::Choice { options, .. } = self.kind {
             let current = self.text(settings);
             return options.iter().find(|(value, ..)| *value == current).map_or(current, |(_, label, _)| (*label).to_owned());
@@ -106,7 +113,7 @@ impl Field {
 
     pub(crate) fn is_default(&self, settings: &Value) -> bool {
         match self.kind {
-            Kind::Switch(default) => self.on(settings) == default,
+            Kind::Switch(default) | Kind::Flag { default, .. } => self.on(settings) == default,
             Kind::Number { default, .. } => self.number(settings) == default,
             Kind::Choice { default, .. } => self.text(settings) == default,
         }
@@ -114,7 +121,7 @@ impl Field {
 
     pub(crate) fn reset_patch(&self) -> Value {
         match self.kind {
-            Kind::Switch(default) => self.patch(json!(default)),
+            Kind::Switch(default) | Kind::Flag { default, .. } => self.patch(json!(default)),
             Kind::Number { default, .. } => self.patch(json!(default)),
             Kind::Choice { default, .. } => self.patch(json!(default)),
         }
@@ -172,8 +179,52 @@ pub(crate) struct Page {
 }
 
 const fn switch(id: &'static str, key: &'static [&'static str], default: bool) -> Field {
-    Field { id, path: key, kind: Kind::Switch(default), description: None }
+    Field { id, path: key, kind: Kind::Switch(default), description: None, local: false }
 }
+
+const fn local_switch(id: &'static str, key: &'static [&'static str], default: bool) -> Field {
+    Field { id, path: key, kind: Kind::Switch(default), description: None, local: true }
+}
+
+const fn local_choice(
+    id: &'static str,
+    key: &'static [&'static str],
+    options: &'static [(&'static str, &'static str, &'static str)],
+    default: &'static str,
+) -> Field {
+    Field { id, path: key, kind: Kind::Choice { options, default }, description: None, local: true }
+}
+
+#[cfg(target_os = "macos")]
+const SEND_SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("enter", "Enter", ""),
+    ("mod-enter-multiline", "\u{2318} + Enter for multiline prompts", ""),
+    ("mod-enter", "\u{2318} + Enter always", ""),
+];
+#[cfg(not(target_os = "macos"))]
+const SEND_SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("enter", "Enter", ""),
+    ("mod-enter-multiline", "Ctrl + Enter for multiline prompts", ""),
+    ("mod-enter", "Ctrl + Enter always", ""),
+];
+
+const FOLLOW_UPS: &[(&str, &str, &str)] = &[("queue", "Queue", ""), ("steer", "Steer", "")];
+const SIDE_THREADS: &[(&str, &str, &str)] = &[("panel", "Side panel", ""), ("main", "Main view", "")];
+const TOOL_CALLS: &[(&str, &str, &str)] = &[
+    ("showAll", "Show all", ""),
+    ("hideSuccessful", "Hide successful", ""),
+    ("hideAll", "Hide all", ""),
+    ("zen", "Zen", ""),
+];
+const ANNOUNCEMENTS: &[(&str, &str, &str)] =
+    &[("status", "Status only", ""), ("messages", "Status and messages", ""), ("everything", "Everything", "")];
+const DIFF_COLORS: &[(&str, &str, &str)] = &[("red-green", "Red & green", ""), ("blue-orange", "Blue & orange", "")];
+const DIFF_LAYOUTS: &[(&str, &str, &str)] = &[("stacked", "Stacked", ""), ("split", "Split", "")];
+
+const fn described(field: Field, text: &'static str) -> Field {
+    Field { description: Some(text), ..field }
+}
+
 
 const FEEDBACK: &[(&str, &str, &str)] = &[
     ("off", "Off", "Agents send no feedback to the T3 team."),
@@ -189,6 +240,81 @@ const STREAMING: &[(&str, &str, &str)] = &[
 const MAX_SKIPPED_RUNS: u32 = 10_000;
 
 pub(crate) const PAGES: &[Page] = &[
+    Page {
+        route: "chat",
+        title: "Chat",
+        sections: &[
+            Section {
+                title: "Composer",
+                fields: &[
+                    local_switch("composer-rich-text", &["composerRichTextEnabled"], true),
+                    local_choice("send-shortcut", &["sendShortcut"], SEND_SHORTCUTS, "enter"),
+                    described(
+                        local_switch("skills-in-slash-menu", &["showSkillsInSlashMenu"], true),
+                        "Also include skills in the / command menu. Skills always appear when you type $.",
+                    ),
+                ],
+            },
+            Section {
+                title: "Follow-ups",
+                fields: &[described(
+                    local_choice("follow-up-behavior", &["followUpBehavior"], FOLLOW_UPS, "steer"),
+                    if cfg!(target_os = "macos") {
+                        "Queue follow-ups while the agent runs or steer the current run. Press \u{2318} + Enter to do the opposite for one message."
+                    } else {
+                        "Queue follow-ups while the agent runs or steer the current run. Press Ctrl + Enter to do the opposite for one message."
+                    },
+                )],
+            },
+            Section {
+                title: "Subagents and side chats",
+                fields: &[described(
+                    local_choice("side-thread-open-target", &["sideThreadOpenTarget"], SIDE_THREADS, "panel"),
+                    if cfg!(target_os = "macos") {
+                        "Where a click opens a subagent, a side chat, or a thread on a linked environment. \u{2318}-click or middle-click opens it in the main view instead."
+                    } else {
+                        "Where a click opens a subagent, a side chat, or a thread on a linked environment. Ctrl-click or middle-click opens it in the main view instead."
+                    },
+                )],
+            },
+            Section {
+                title: "Activity",
+                fields: &[local_choice("tool-call-visibility", &["toolCallVisibility"], TOOL_CALLS, "showAll")],
+            },
+            Section {
+                title: "Screen reader",
+                fields: &[
+                    local_choice("screen-reader-announcements", &["screenReaderAnnouncements"], ANNOUNCEMENTS, "status"),
+                    local_switch("screen-reader-window-title", &["screenReaderWindowTitle"], false),
+                ],
+            },
+        ],
+    },
+    Page {
+        route: "diffs",
+        title: "Diffs",
+        sections: &[
+            Section {
+                title: "Diffs",
+                fields: &[
+                    local_choice("diff-color-scheme", &["diffColorScheme"], DIFF_COLORS, "red-green"),
+                    local_choice("diff-layout", &["diffLayout"], DIFF_LAYOUTS, "stacked"),
+                    local_switch("hide-whitespace-changes", &["diffIgnoreWhitespace"], true),
+                    Field {
+                        id: "default-diff-file-state",
+                        path: &["diffFilesCollapsed"],
+                        kind: Kind::Flag { yes: "Collapsed", no: "Expanded", default: true },
+                        description: None,
+                        local: true,
+                    },
+                ],
+            },
+            Section {
+                title: "Pull requests",
+                fields: &[local_switch("proactive-panels", &["proactivePanelsEnabled"], false)],
+            },
+        ],
+    },
     Page {
         route: "threads",
         title: "Threads",
@@ -211,6 +337,7 @@ pub(crate) const PAGES: &[Page] = &[
                     path: &["responseStreamingMode"],
                     kind: Kind::Choice { options: STREAMING, default: "paragraph" },
                     description: None,
+                    local: false,
                 }],
             },
         ],
@@ -263,6 +390,7 @@ pub(crate) const PAGES: &[Page] = &[
                     path: &["workflowSkippedRunsKept"],
                     kind: Kind::Number { max: MAX_SKIPPED_RUNS, default: 500 },
                     description: None,
+                    local: false,
                 },
                 switch("prompt-suggestions-beta", &["promptSuggestionsEnabled"], false),
                 switch("mcp-gateway-beta", &["mcpGatewayEnabled"], false),
@@ -272,6 +400,7 @@ pub(crate) const PAGES: &[Page] = &[
                     path: &["agentFeedback", "mode"],
                     kind: Kind::Choice { options: FEEDBACK, default: "off" },
                     description: None,
+                    local: false,
                 },
             ],
         }],
@@ -292,10 +421,11 @@ mod tests {
 
     #[test]
     fn every_row_has_a_pinned_title_and_a_description() {
-        for field in all() {
-            assert!(row(field.id).is_some(), "{} missing from the catalog", field.id);
-            assert!(!field.description(&json!({})).is_empty(), "{} has no description", field.id);
-        }
+        let missing: Vec<&str> = all()
+            .filter(|field| row(field.id).is_none() || field.description(&json!({})).is_empty())
+            .map(|field| field.id)
+            .collect();
+        assert!(missing.is_empty(), "no catalog row or description: {missing:?}");
     }
 
     #[test]
@@ -329,6 +459,20 @@ mod tests {
         assert_eq!(feedback.next_choice(&settings), Some("off"));
         assert_eq!(feedback.next_choice(&json!({})), Some("on-request"));
         assert_eq!(feedback.reset_patch(), json!({"agentFeedback": {"mode": "off"}}));
+    }
+
+    #[test]
+    fn local_rows_patch_and_read_the_client_settings_keys() {
+        let by = |id: &str| all().find(|field| field.id == id).unwrap();
+        let send = by("send-shortcut");
+        assert!(send.local);
+        assert_eq!(send.text(&json!({})), "enter");
+        assert_eq!(send.patch(json!("mod-enter")), json!({"sendShortcut": "mod-enter"}));
+        let files = by("default-diff-file-state");
+        assert_eq!(files.label(&json!({})), "Collapsed");
+        assert_eq!(files.label(&json!({"diffFilesCollapsed": false})), "Expanded");
+        assert!(by("hide-whitespace-changes").on(&json!({})));
+        assert_eq!(by("follow-up-behavior").text(&json!({})), "steer");
     }
 
     #[test]
