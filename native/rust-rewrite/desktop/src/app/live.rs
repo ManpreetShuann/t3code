@@ -422,6 +422,24 @@ impl LiveMain {
                     cx,
                 )
             }))
+            .children(has_changes.then(|| {
+                self.action_button(
+                    "thread-files",
+                    "Files",
+                    theme,
+                    |view, window, cx| view.transcript.update(cx, |transcript, cx| transcript.open_files(window, cx)),
+                    cx,
+                )
+            }))
+            .children(has_changes.then(|| {
+                self.action_button(
+                    "thread-terminal",
+                    "Terminal",
+                    theme,
+                    |view, window, cx| view.transcript.update(cx, |transcript, cx| transcript.open_terminal(window, cx)),
+                    cx,
+                )
+            }))
             .child(self.action_button(
                 "thread-rename",
                 "Rename",

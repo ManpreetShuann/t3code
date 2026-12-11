@@ -440,6 +440,36 @@ pub(crate) fn user_input_response(thread_id: &str, request_id: &str, answers: Va
     })
 }
 
+/// ComposerPendingUserInputPanel digit shortcuts: `1` to `9` pick the option
+/// at that position, when there is one.
+pub(crate) fn digit_option(key: &str, option_count: usize) -> Option<usize> {
+    let mut chars = key.chars();
+    let digit = chars.next()?.to_digit(10)?;
+    if chars.next().is_some() || digit == 0 {
+        return None;
+    }
+    let position = digit as usize - 1;
+    (position < option_count).then_some(position)
+}
+
+/// The prefix `proposedPlan.ts` puts before a plan sent for implementation.
+pub(crate) const PLAN_IMPLEMENTATION_PROMPT_PREFIX: &str = "PLEASE IMPLEMENT THIS PLAN:\n";
+
+/// `startThreadTurn` with `sourceProposedPlan`: the plan's markdown as the
+/// message, and `sourcePlanRef` naming the plan it came from.
+pub(crate) fn plan_implementation(thread_id: &str, plan_id: &str, markdown: &str) -> Value {
+    let mut command = crate::live::commands::message_dispatch(
+        &new_id(),
+        thread_id,
+        &new_id(),
+        &format!("{PLAN_IMPLEMENTATION_PROMPT_PREFIX}{markdown}"),
+        None,
+        None,
+    );
+    command["sourcePlanRef"] = json!({"threadId": thread_id, "planId": plan_id});
+    command
+}
+
 /// operations/commands.ts `dismissThreadUserInput`.
 pub(crate) fn dismiss_user_input(thread_id: &str, request_id: &str) -> Value {
     json!({
@@ -583,6 +613,25 @@ mod tests {
         drafts.insert("q1".to_owned(), toggle_option(&required, None, "A"));
         let both = [required, optional];
         assert_eq!(build_answers(&both, &drafts), Some(json!({"q1": "A"})));
+    }
+
+    #[test]
+    fn digits_pick_the_option_at_that_position() {
+        assert_eq!(digit_option("1", 3), Some(0));
+        assert_eq!(digit_option("3", 3), Some(2));
+        assert_eq!(digit_option("4", 3), None);
+        assert_eq!(digit_option("0", 3), None);
+        assert_eq!(digit_option("enter", 3), None);
+        assert_eq!(digit_option("12", 20), None);
+    }
+
+    #[test]
+    fn implementing_a_plan_sends_its_markdown_and_names_its_source() {
+        let command = plan_implementation("t1", "plan-9", "# Do it\n- a");
+        assert_eq!(command["type"], "message.dispatch");
+        assert_eq!(command["text"], "PLEASE IMPLEMENT THIS PLAN:\n# Do it\n- a");
+        assert_eq!(command["sourcePlanRef"], json!({"threadId": "t1", "planId": "plan-9"}));
+        assert_eq!(command["threadId"], "t1");
     }
 
     #[test]

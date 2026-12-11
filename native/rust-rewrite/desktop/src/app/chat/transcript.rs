@@ -9,17 +9,19 @@ use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, AppContext, Context, Entity, Image, ObjectFit, StyledImage, img, FocusHandle, FontWeight, KeyDownEvent, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder, px, relative, rgba,
 };
 use serde_json::Value;
 
 use crate::{
+    app::icons::{Icon, icon},
     appearance::LAYOUT,
     app::theme::{self, METRICS, Theme},
     composer::{Composer, SendRequested},
@@ -27,10 +29,17 @@ use crate::{
 };
 
 use super::{
-    diff_panel::{DiffPanel, Scope},
+    diff_panel::Scope,
+    panel_tabs::Tab,
+    side_panel::SidePanel,
     history,
     markdown::{self, Block},
     markdown_view::{self, Look},
+    announce::{self, Memory},
+    empty,
+    thumbs::{self, Layout},
+    toasts::{self, Stack, Tone as ToastTone},
+    revert::{self, Target},
     requests::{self, Draft, PendingApproval, PendingUserInput},
     style::{self, USER_BUBBLE_JOINED_RADIUS, USER_BUBBLE_PADDING, USER_BUBBLE_RADIUS, with_alpha},
     time, timeline::{self, Plan, PlanCard, Row, Tone, WorkGroup},
@@ -40,8 +49,12 @@ use super::{
 
 pub(crate) struct Transcript {
     store: Entity<LiveStore>,
-    diff: Entity<DiffPanel>,
+    side: Entity<SidePanel>,
     answer: Entity<Composer>,
+    question_focus: FocusHandle,
+    announced: Memory,
+    toasts: Stack,
+    pictures: HashMap<String, Picture>,
     scroll: ScrollHandle,
     expanded: HashSet<String>,
     parsed: HashMap<String, (u64, Rc<Vec<Block>>)>,
@@ -55,6 +68,12 @@ pub(crate) struct Transcript {
     _subscriptions: Vec<Subscription>,
 }
 
+enum Picture {
+    Loading,
+    Ready(Arc<Image>),
+    Failed,
+}
+
 fn hash_of(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
@@ -63,17 +82,24 @@ fn hash_of(text: &str) -> u64 {
 
 impl Transcript {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|_| DiffPanel::new(store.clone()));
+        let side = cx.new(|cx| SidePanel::new(store.clone(), cx));
         let answer = cx.new(|cx| Composer::with_placeholder("Type your own answer", false, cx));
         let subscriptions = vec![
-            cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.observe(&diff, |_, _, cx| cx.notify()),
+            cx.observe(&store, |view, _, cx| {
+                view.announce_changes(cx);
+                cx.notify();
+            }),
+            cx.observe(&side, |_, _, cx| cx.notify()),
             cx.subscribe(&answer, |view, _, _: &SendRequested, cx| view.submit_custom(cx)),
         ];
         Self {
             store,
-            diff,
+            side,
             answer,
+            question_focus: cx.focus_handle(),
+            announced: Memory::new(),
+            toasts: Stack::default(),
+            pictures: HashMap::new(),
             scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
             parsed: HashMap::new(),
@@ -85,6 +111,167 @@ impl Transcript {
             seen: (0, 0),
             ticker: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Other threads' status changes become toasts; opening a thread clears its own.
+    fn announce_changes(&mut self, cx: &mut Context<Self>) {
+        let (snapshots, open) = {
+            let store = self.store.read(cx);
+            let now = time::now_ms();
+            let snapshots: Vec<_> = store.shell.threads().iter().filter_map(|thread| announce::snapshot(&thread.raw, now)).collect();
+            (snapshots, store.selected.clone())
+        };
+        let (memory, found) = announce::next(&self.announced, &snapshots, open.as_deref());
+        self.announced = memory;
+        if let Some(open) = &open {
+            self.toasts.dismiss_thread(open);
+        }
+        for announcement in found {
+            if let Some(id) = self.toasts.push(&announcement) {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(toasts::DISMISS_AFTER_MS)).await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.toasts.dismiss(id);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn toast_stack(&mut self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let items: Vec<AnyElement> = self
+            .toasts
+            .items()
+            .iter()
+            .map(|toast| {
+                let id = toast.id;
+                let thread_key = toast.thread_key.clone();
+                let color = match toast.tone {
+                    ToastTone::Success => theme.success,
+                    ToastTone::Warning => theme.warning,
+                    ToastTone::Error => theme.error,
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(METRICS.radius_lg))
+                    .border_1()
+                    .border_color(rgba(theme.border))
+                    .bg(rgba(theme.popover))
+                    .text_color(rgba(theme.popover_foreground))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(toast.icon, 16., color))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(div().text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM).child(toast.title))
+                                    .child(
+                                        div()
+                                            .text_size(px(METRICS.text_xs))
+                                            .text_color(rgba(theme.muted_foreground))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(toast.description.clone()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(4.))
+                            .child(widgets::ghost(SharedString::from(format!("toast-dismiss-{id}")), "Dismiss", theme).on_click(cx.listener(move |view, _, _, cx| {
+                                view.toasts.dismiss(id);
+                                cx.notify();
+                            })))
+                            .child(widgets::ghost(SharedString::from(format!("toast-open-{id}")), "Open thread", theme).on_click(cx.listener(move |view, _, _, cx| {
+                                view.toasts.dismiss(id);
+                                let key = thread_key.clone();
+                                view.store.update(cx, |store, cx| store.select_thread(key, cx));
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div().absolute().bottom(px(16.)).right(px(16.)).w(px(360.)).flex().flex_col().gap(px(8.)).children(items).into_any_element()
+    }
+
+    /// Starts the download of an image attachment the first time a row shows it.
+    fn load_picture(&mut self, attachment: &timeline::Attachment, cx: &mut Context<Self>) {
+        if self.pictures.contains_key(&attachment.id) || attachment.id.is_empty() {
+            return;
+        }
+        let Some(format) = thumbs::format_of(&attachment.mime_type, &attachment.name) else {
+            self.pictures.insert(attachment.id.clone(), Picture::Failed);
+            return;
+        };
+        let (client, origin) = {
+            let store = self.store.read(cx);
+            (store.client(), store.origin.clone())
+        };
+        let Some(client) = client else { return };
+        self.pictures.insert(attachment.id.clone(), Picture::Loading);
+        let id = attachment.id.clone();
+        let (tag, payload) = thumbs::create_url_request(&attachment.id, &attachment.name, &attachment.mime_type);
+        cx.spawn(async move |this, cx| {
+            let url = client.request(tag, payload).recv().await.ok().and_then(|reply| thumbs::relative_url(&reply));
+            let bytes = match url {
+                Some(url) => cx.background_executor().spawn(async move { thumbs::download(&origin, &url) }).await.ok(),
+                None => None,
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.pictures.insert(
+                    id,
+                    match bytes {
+                        Some(bytes) => Picture::Ready(Arc::new(Image::from_bytes(format, bytes))),
+                        None => Picture::Failed,
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn picture(&self, attachment: &timeline::Attachment, width: Option<f32>, height: Option<f32>, theme: Theme) -> AnyElement {
+        let frame = div().overflow_hidden().rounded(px(METRICS.radius_lg)).bg(rgba(with_alpha(theme.background, 0.7)));
+        let frame = match width {
+            Some(width) => frame.w(px(width)),
+            None => frame,
+        };
+        let frame = match height {
+            Some(height) => frame.h(px(height)),
+            None => frame,
+        };
+        match self.pictures.get(&attachment.id) {
+            Some(Picture::Ready(image)) => frame.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)).into_any_element(),
+            _ => frame
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(rgba(with_alpha(theme.border, 0.8)))
+                .text_size(px(METRICS.text_xs))
+                .text_color(rgba(theme.muted_foreground))
+                .child(match self.pictures.get(&attachment.id) {
+                    Some(Picture::Failed) => attachment.name.clone(),
+                    _ => "Loading\u{2026}".to_owned(),
+                })
+                .into_any_element(),
         }
     }
 
@@ -200,6 +387,35 @@ impl Transcript {
         self.advance(input, cx);
     }
 
+    /// Picks the option at `position`, as a click or a digit key does. A single
+    /// choice moves on after 200ms, as the original's panel does.
+    fn pick(&mut self, input: &PendingUserInput, position: usize, cx: &mut Context<Self>) {
+        let index = self.question.get(&input.request_id).copied().unwrap_or(0);
+        let Some(question) = input.questions.get(index) else {
+            return;
+        };
+        let Some(option) = question.options.get(position) else {
+            return;
+        };
+        let key = format!("{}/{}", input.request_id, question.id);
+        let next = requests::toggle_option(question, self.drafts.get(&key), option.answer());
+        self.drafts.insert(key, next);
+        cx.notify();
+        if question.multi_select {
+            return;
+        }
+        let input = input.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.pending(cx).user_inputs.iter().any(|pending| pending.request_id == input.request_id) {
+                    view.advance(&input, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn advance(&mut self, input: &PendingUserInput, cx: &mut Context<Self>) {
         let index = self.question.get(&input.request_id).copied().unwrap_or(0);
         if index + 1 < input.questions.len() {
@@ -243,7 +459,7 @@ impl Transcript {
                 .and_then(|checkpoint| checkpoint.get("appRunOrdinal").and_then(Value::as_u64))
         });
         match ordinal {
-            Some(count) => self.diff.update(cx, |panel, cx| panel.open(Scope::Turn(count), cx)),
+            Some(count) => self.side.update(cx, |panel, cx| panel.show_diff(Scope::Turn(count), cx)),
             None => {
                 self.notice = Some("This turn has no recorded checkpoint to compare.".into());
                 cx.notify();
@@ -251,7 +467,8 @@ impl Transcript {
         }
     }
 
-    /// Opens the diff for every turn of the thread.
+    /// Opens the diff for every turn of the thread, or the uncommitted
+    /// changes when no turn has a checkpoint yet.
     pub(crate) fn open_thread_diff(&mut self, cx: &mut Context<Self>) {
         let latest = self.store.read(cx).thread.as_ref().and_then(|thread| {
             thread
@@ -259,21 +476,20 @@ impl Transcript {
                 .filter_map(|checkpoint| checkpoint.get("appRunOrdinal").and_then(Value::as_u64))
                 .max()
         });
-        match latest {
-            Some(count) => self.diff.update(cx, |panel, cx| panel.open(Scope::All(count), cx)),
-            None => {
-                self.notice = Some("This thread has no checkpoints to compare yet.".into());
-                cx.notify();
-            }
-        }
+        let scope = latest.map_or(Scope::Uncommitted, Scope::All);
+        self.side.update(cx, |panel, cx| panel.show_diff(scope, cx));
+    }
+
+    pub(crate) fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.update(cx, |panel, cx| panel.open_tab(Tab::Files, window, cx));
+    }
+
+    pub(crate) fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.update(cx, |panel, cx| panel.new_terminal(window, cx));
     }
 
     pub(crate) fn has_changes(&self, cx: &gpui::App) -> bool {
-        self.store
-            .read(cx)
-            .thread
-            .as_ref()
-            .is_some_and(|thread| thread.checkpoints().next().is_some())
+        self.store.read(cx).thread.is_some()
     }
 
     fn meta(&self, id: &str, text: String, copy: String, align_end: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -291,14 +507,44 @@ impl Transcript {
         div().flex().when(align_end, |row| row.justify_end()).child(row).into_any_element()
     }
 
-    fn user_row(&mut self, message: &timeline::UserMessage, joined: bool, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn user_row(&mut self, message: &timeline::UserMessage, joined: bool, revert: Option<&Target>, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look.theme;
         let id = message.id.clone();
         let collapsible = timeline::collapses(&message.text);
         let expanded = self.expanded.contains(&format!("full-{id}"));
         let user_look = Look { color: theme.message_foreground, ..look.clone() };
         let body = self.markdown(&format!("user-{id}"), &message.text, true, &user_look, window, cx);
-        let attachments = message.attachments.iter().map(|attachment| {
+        for attachment in message.attachments.iter().filter(|attachment| attachment.is_image) {
+            self.load_picture(attachment, cx);
+        }
+        let images: Vec<&timeline::Attachment> = message.attachments.iter().filter(|attachment| attachment.is_image).collect();
+        let standalone = message.text.trim().is_empty() && images.len() == message.attachments.len();
+        let media = match (images.len(), thumbs::layout(images.len(), standalone)) {
+            (0, _) => None,
+            (_, Layout::Lone) => Some(div().max_w_full().child(self.picture(images[0], None, Some(thumbs::LONE_HEIGHT), theme)).into_any_element()),
+            (_, Layout::Collage { height, tiles }) => Some(
+                div()
+                    .relative()
+                    .w(px(thumbs::COLLAGE_WIDTH))
+                    .h(px(height))
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .children(images.iter().zip(tiles).map(|(attachment, tile)| {
+                        div().absolute().left(px(tile.x)).top(px(tile.y)).child(self.picture(attachment, Some(tile.width), Some(tile.height), theme))
+                    }))
+                    .into_any_element(),
+            ),
+            (_, Layout::Grid { tile_width }) => Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(thumbs::GRID_GAP))
+                    .max_w(px(thumbs::GRID_WIDTH))
+                    .children(images.iter().map(|attachment| self.picture(attachment, Some(tile_width), Some(tile_width * 0.75), theme)))
+                    .into_any_element(),
+            ),
+        };
+        let files = message.attachments.iter().filter(|attachment| !attachment.is_image).map(|attachment| {
             div()
                 .flex()
                 .items_center()
@@ -308,7 +554,7 @@ impl Transcript {
                 .rounded(px(METRICS.radius_md))
                 .bg(rgba(with_alpha(theme.message_foreground, 0.1)))
                 .text_size(px(METRICS.text_xs))
-                .child(if attachment.is_image { "Image" } else { "File" })
+                .child("File")
                 .child(attachment.name.clone())
                 .child(div().text_color(rgba(with_alpha(theme.message_foreground, 0.6))).child(attachment.size.clone()))
         });
@@ -326,12 +572,16 @@ impl Transcript {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .p(px(USER_BUBBLE_PADDING))
-                    .rounded(px(USER_BUBBLE_RADIUS))
-                    .when(joined, |bubble| bubble.rounded_tr(px(USER_BUBBLE_JOINED_RADIUS)))
-                    .bg(rgba(theme.message_surface))
+                    .when(!standalone, |bubble| {
+                        bubble
+                            .p(px(USER_BUBBLE_PADDING))
+                            .rounded(px(USER_BUBBLE_RADIUS))
+                            .when(joined, |bubble| bubble.rounded_tr(px(USER_BUBBLE_JOINED_RADIUS)))
+                            .bg(rgba(theme.message_surface))
+                    })
                     .text_color(rgba(theme.message_foreground))
-                    .children(attachments)
+                    .children(media)
+                    .children(files)
                     .child(div().id(SharedString::from(format!("body-{id}"))).when(collapsible && !expanded, |body| body.max_h(px(176.)).overflow_hidden()).child(body))
                     .when(collapsible, |bubble| {
                         bubble.child(
@@ -341,7 +591,42 @@ impl Transcript {
                     }),
             )
             .child(self.meta(&id, message.created_at.clone().unwrap_or_default(), message.text.clone(), true, theme, window, cx))
+            .children(revert.map(|target| self.revert_controls(&id, target, theme, cx)))
             .into_any_element()
+    }
+
+    /// Rewinds the thread to before a message: `checkpoint.rollback`, with the
+    /// files restored or the conversation alone.
+    fn revert_controls(&mut self, id: &str, target: &Target, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("revert-{id}");
+        let open = self.expanded.contains(&key);
+        let toggle_key = key.clone();
+        let busy = self.responding.contains(&key);
+        let thread_id = self.store.read(cx).selected.clone().unwrap_or_default();
+        let choice = |this: &Self, label: &'static str, restore: bool, cx: &mut Context<Self>| -> AnyElement {
+            let command = requests::checkpoint_rollback(&thread_id, &target.scope_id, &target.checkpoint_id, Some(restore));
+            let request_key = key.clone();
+            let _ = this;
+            widgets::ghost(SharedString::from(format!("{key}-{restore}")), label, theme)
+                .when(busy, |button| button.opacity(0.5))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if !view.responding.contains(&request_key) {
+                        view.expanded.remove(&request_key);
+                        view.dispatch(request_key.clone(), command.clone(), cx);
+                    }
+                }))
+                .into_any_element()
+        };
+        let mut row = div().flex().items_center().justify_end().gap(px(6.)).text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground));
+        row = if open {
+            row.child("Rewind to before this message?")
+                .child(choice(self, "Restore files", true, cx))
+                .child(choice(self, "Conversation only", false, cx))
+                .child(widgets::ghost(SharedString::from(format!("{key}-cancel")), "Cancel", theme).on_click(cx.listener(move |view, _, _, cx| view.toggle(&toggle_key, cx))))
+        } else {
+            row.child(widgets::ghost(SharedString::from(format!("{key}-open")), "Revert", theme).on_click(cx.listener(move |view, _, _, cx| view.toggle(&toggle_key, cx))))
+        };
+        row.into_any_element()
     }
 
     fn assistant_row(&mut self, message: &timeline::AssistantMessage, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -377,11 +662,9 @@ impl Transcript {
         let has_detail = entry.command.is_some() || entry.output.is_some() || entry.detail.is_some();
         let key = format!("entry-{}", entry.id);
         let open = has_detail && self.expanded.contains(&key);
-        let dot = match entry.lifecycle {
-            Lifecycle::InProgress => theme.info,
-            Lifecycle::Failed | Lifecycle::Declined => theme.error,
-            Lifecycle::Stopped => theme.warning,
-            Lifecycle::Completed => theme.icon_muted,
+        let glyph_color = match entry.lifecycle {
+            Lifecycle::Failed | Lifecycle::Declined => with_alpha(theme.error, 0.4),
+            _ => with_alpha(theme.icon_muted, 0.7),
         };
         let toggle_key = key.clone();
         let row = div()
@@ -400,7 +683,7 @@ impl Transcript {
                     .justify_center()
                     .size(px(style::WORK_ICON_BOX))
                     .flex_shrink_0()
-                    .child(div().size(px(6.)).rounded_full().bg(rgba(dot))),
+                    .child(icon(work::entry_icon(entry), style::WORK_ICON_SIZE, glyph_color)),
             )
             .child(
                 div()
@@ -415,7 +698,7 @@ impl Transcript {
                 div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(time::clock(at))
             }))
             .when(has_detail, |row| {
-                row.child(div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.muted_foreground)).child(if open { "\u{25be}" } else { "\u{25b8}" }))
+                row.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12., theme.muted_foreground))
             });
         let detail: Option<AnyElement> = open.then(|| {
             let mut column = div().flex().flex_col().gap(px(6.)).ml(px(style::WORK_DETAIL_INDENT)).mb(px(4.));
@@ -452,9 +735,18 @@ impl Transcript {
             })
             .text_size(px(METRICS.text_sm))
             .text_color(rgba(if summary.has_failure { theme.error } else { theme.secondary_label }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(style::WORK_ICON_BOX))
+                    .flex_shrink_0()
+                    .child(icon(work::group_icon(&group.entries), style::WORK_ICON_SIZE, if summary.has_failure { with_alpha(theme.error, 0.4) } else { with_alpha(theme.icon_muted, 0.7) })),
+            )
             .child(summary.summary)
             .when(!group.live, |header| {
-                header.child(div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.muted_foreground)).child(if open { "\u{25be}" } else { "\u{25b8}" }))
+                header.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12., theme.muted_foreground))
             });
         let mut column = div().flex().flex_col().child(header);
         if open {
@@ -466,8 +758,13 @@ impl Transcript {
         column.into_any_element()
     }
 
-    fn plan_row(&mut self, card: &PlanCard, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn plan_row(&mut self, card: &PlanCard, implementable: bool, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look.theme;
+        let implement_markdown = match &card.plan {
+            Plan::Proposed { markdown } => markdown.clone(),
+            Plan::Todo { .. } => String::new(),
+        };
+        let implementable = implementable && card.plan_id.is_some() && matches!(card.plan, Plan::Proposed { .. });
         let (title, copy, body): (String, String, AnyElement) = match &card.plan {
             Plan::Proposed { markdown } => {
                 let title = timeline::plan_title(markdown).unwrap_or_else(|| "Proposed plan".into());
@@ -548,7 +845,30 @@ impl Transcript {
                             )
                             .child(div().truncate().text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM).child(title)),
                     )
-                    .child(widgets::copy_button(format!("plan-copy-{}", card.id), copy, theme, window, cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(implementable, |row| {
+                                let plan_id = card.plan_id.clone().unwrap_or_default();
+                                let markdown = implement_markdown.clone();
+                                let request_key = format!("implement-{}", card.id);
+                                let thread_id = self.store.read(cx).selected.clone().unwrap_or_default();
+                                row.child(
+                                    widgets::ghost(SharedString::from(request_key.clone()), "Implement plan", theme)
+                                        .bg(rgba(theme.primary))
+                                        .text_color(rgba(theme.primary_foreground))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if !view.responding.contains(&request_key) {
+                                                let command = requests::plan_implementation(&thread_id, &plan_id, &markdown);
+                                                view.dispatch(request_key.clone(), command, cx);
+                                            }
+                                        })),
+                                )
+                            })
+                            .child(widgets::copy_button(format!("plan-copy-{}", card.id), copy, theme, window, cx)),
+                    ),
             )
             .child(body)
             .into_any_element()
@@ -691,9 +1011,7 @@ impl Transcript {
         let mut options = div().flex().flex_col().gap(px(4.));
         for (position, option) in question.options.iter().enumerate() {
             let selected = requests::is_selected(&question, draft.as_ref(), option.answer());
-            let value = option.answer().to_owned();
-            let question_for_click = question.clone();
-            let draft_key = key.clone();
+            let input_for_pick = input.clone();
             let marker = match (question.multi_select, selected) {
                 (true, true) => "\u{2611}",
                 (true, false) => "\u{2610}",
@@ -713,10 +1031,9 @@ impl Transcript {
                     .border_1()
                     .border_color(rgba(if selected { theme.primary } else { theme.border }))
                     .hover(move |style| style.bg(rgba(theme.accent)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let next = requests::toggle_option(&question_for_click, view.drafts.get(&draft_key), &value);
-                        view.drafts.insert(draft_key.clone(), next);
-                        cx.notify();
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.question_focus);
+                        view.pick(&input_for_pick, position, cx);
                     }))
                     .child(div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground)).child(format!("{marker} {}", position + 1)))
                     .child(
@@ -734,7 +1051,19 @@ impl Transcript {
         let input_for_dismiss = input.request_id.clone();
         let request_back = input.request_id.clone();
         let thread_id = self.store.read(cx).selected.clone().unwrap_or_default();
+        let input_for_keys = input.clone();
+        let option_count = question.options.len();
         div()
+            .id("pending-question")
+            .track_focus(&self.question_focus)
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                if view.answer.read(cx).is_focused(window) || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                if let Some(position) = requests::digit_option(&event.keystroke.key, option_count) {
+                    view.pick(&input_for_keys, position, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -866,7 +1195,7 @@ impl Render for Transcript {
         let theme = theme::current(cx);
         let fonts = style::fonts(cx);
         let look = Look::new(theme, fonts.clone(), with_alpha(theme.foreground, style::PROSE_FOREGROUND_ALPHA));
-        let (rows, working_since, has_more, selected, has_project) = {
+        let (rows, working_since, has_more, selected, has_project, reverts) = {
             let store = self.store.read(cx);
             let selected = store.selected.clone();
             let has_project = !store.shell.projects().is_empty();
@@ -876,15 +1205,18 @@ impl Render for Transcript {
                     let items = thread.ordered_items();
                     let runs: Vec<&Value> = thread.runs().collect();
                     let active = thread.thread().get("activeRunId").and_then(Value::as_str);
+                    let checkpoints: Vec<&Value> = thread.checkpoints().collect();
+                    let reverts = if running { HashMap::new() } else { revert::targets(&items, &checkpoints, None) };
                     (
                         timeline::build(&items, running),
                         running.then(|| timeline::working_since(&runs, active)).flatten(),
                         thread.has_more_history,
                         selected,
                         has_project,
+                        reverts,
                     )
                 }
-                None => (Vec::new(), None, false, selected, has_project),
+                None => (Vec::new(), None, false, selected, has_project, HashMap::new()),
             }
         };
         let working = working_since.is_some() || self.store.read(cx).thread.as_ref().is_some_and(|thread| thread.active_run_status().is_some());
@@ -929,27 +1261,26 @@ impl Render for Transcript {
                     .on_click(cx.listener(|view, _, _, cx| view.load_older(cx))),
             ));
         }
-        if rows.is_empty() {
+        let hero = empty::hero(selected.is_some(), has_project);
+        if rows.is_empty() && hero.is_none() {
             lane = lane.child(
                 div()
                     .text_size(px(METRICS.text_sm))
                     .text_color(rgba(theme.muted_foreground))
-                    .child(if selected.is_some() {
-                        "Send a message to start the conversation."
-                    } else if has_project {
-                        "Select a thread in the sidebar, or write the first message of a new one."
-                    } else {
-                        "This server has no projects yet."
-                    }),
+                    .child("Send a message to start the conversation."),
             );
         }
+        let latest_plan = rows.iter().rev().find_map(|row| match row {
+            Row::Plan(card) if matches!(card.plan, Plan::Proposed { .. }) => Some(card.id.clone()),
+            _ => None,
+        });
         for index in 0..rows.len() {
             let joined = timeline::joins_previous_user(&rows, index);
             let element = match &rows[index] {
-                Row::User(message) => self.user_row(message, joined, &look, window, cx),
+                Row::User(message) => self.user_row(message, joined, reverts.get(&message.id), &look, window, cx),
                 Row::Assistant(message) => self.assistant_row(message, &look, window, cx),
                 Row::Work(group) => self.work_row(group, &look, window, cx),
-                Row::Plan(card) => self.plan_row(card, &look, window, cx),
+                Row::Plan(card) => self.plan_row(card, !working && latest_plan.as_deref() == Some(card.id.as_str()), &look, window, cx),
                 Row::Checkpoint(card) => self.checkpoint_row(card, theme, &fonts, cx),
                 Row::Notice { text, tone, .. } => div()
                     .text_size(px(METRICS.text_xs))
@@ -1010,8 +1341,10 @@ impl Render for Transcript {
             cards.push(self.question_card(input, &look, window, cx));
         }
         let notice = self.notice.clone();
-        let diff_open = self.diff.read(cx).is_open();
+        let side_open = self.side.read(cx).is_open();
+        let toast_stack = (!self.toasts.items().is_empty()).then(|| self.toast_stack(theme, cx));
         div()
+            .relative()
             .flex()
             .flex_1()
             .min_h_0()
@@ -1023,15 +1356,17 @@ impl Render for Transcript {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(
-                        div()
+                    .child(match hero {
+                        Some(hero) => crate::app::widgets::empty_hero(theme, hero.title, hero.description, Vec::new()).into_any_element(),
+                        None => div()
                             .id("live-transcript")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .child(lane),
-                    )
+                            .child(lane)
+                            .into_any_element(),
+                    })
                     .when(!cards.is_empty() || notice.is_some(), |column| {
                         column.child(
                             div()
@@ -1048,6 +1383,7 @@ impl Render for Transcript {
                         )
                     }),
             )
-            .when(diff_open, |row| row.child(self.diff.clone()))
+            .when(side_open, |row| row.child(self.side.clone()))
+            .children(toast_stack)
     }
 }

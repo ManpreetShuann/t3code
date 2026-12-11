@@ -14,6 +14,8 @@ mod branch_picker;
 mod chat;
 mod command_palette;
 mod composer_bar;
+mod icons;
+mod icons_data;
 mod key_event;
 mod keybinding_editor;
 mod keybindings_fixture_check;
@@ -156,7 +158,7 @@ pub(crate) fn run(
     };
     let server_slot = LiveStore::new_server_slot();
     let window_slot = server_slot.clone();
-    Application::new().run(move |cx| {
+    Application::new().with_assets(icons::Assets).run(move |cx| {
         crate::appearance::install(cx, appearance);
         crate::composer::bind(cx);
         // Until a window exists, System resolves the way the rest of the
