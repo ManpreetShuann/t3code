@@ -314,6 +314,7 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
             | "queue.resume"
             | "queued-run.start"
             | "delegated_task.request"
+            | "thread.pull-request-watch.sync"
     ) {
         super::provider_instances::load(&ctx.state_dir)
     } else {

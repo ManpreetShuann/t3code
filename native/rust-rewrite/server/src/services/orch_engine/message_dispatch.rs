@@ -1022,7 +1022,10 @@ pub(crate) async fn intake(
             return Ok((stamped, None));
         }
         // `RuntimePolicy.resolve` reads the project's root for the run's cwd.
-        "prepared-run.release" | "queue.resume" | "queued-run.start" => {
+        "prepared-run.release"
+        | "queue.resume"
+        | "queued-run.start"
+        | "thread.pull-request-watch.sync" => {
             let root = store
                 .read(|connection| {
                     Ok(connection
