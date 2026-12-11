@@ -213,15 +213,19 @@ pub(super) fn routes(include_fixture_shell: bool) -> Router<BrowserAuth> {
     } else {
         router
     };
-    router
-        .route(
-            "/api/orchestration/threads/{thread_id}/bounded",
-            get(http_bounded),
-        )
-        .route(
+    let router = router.route(
+        "/api/orchestration/threads/{thread_id}/bounded",
+        get(http_bounded),
+    );
+    // The workspace-service lane serves history from its own store.
+    if include_fixture_shell {
+        router.route(
             "/api/orchestration/threads/{thread_id}/history",
             get(http_history),
         )
+    } else {
+        router
+    }
 }
 
 #[derive(Deserialize)]
