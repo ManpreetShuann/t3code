@@ -777,7 +777,7 @@ impl Render for LiveMain {
                         .child("What should we work on?"))
                     .child(div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground))
                         .child("Add a project to start your first thread."))
-                    .child(div().id("welcome-project").cursor_pointer().mt(px(24.))
+                    .child(div().id("welcome-project").cursor_pointer().mt(px(17.))
                         .flex().items_center().gap_1().h(px(28.)).px(px(9.)).rounded(px(METRICS.radius_md))
                         .bg(rgba(theme.primary)).text_color(rgba(theme.primary_foreground))
                         .text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM)

@@ -99,7 +99,7 @@ impl Clock {
     }
 }
 
-const WEEKDAYS: [&str; 7] = [
+pub(crate) const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
@@ -121,8 +121,8 @@ pub(crate) fn system_clock() -> Clock {
     Clock { now_ms, offset_minutes }
 }
 
-const MAX_PRESET_MINUTES: i64 = 30 * 24 * 60;
-const MAX_PRESETS: usize = 8;
+pub(crate) const MAX_PRESET_MINUTES: i64 = 30 * 24 * 60;
+pub(crate) const MAX_PRESETS: usize = 8;
 
 fn parse_setting(entry: &serde_json::Value) -> Option<PresetSetting> {
     match entry.get("kind")?.as_str()? {
@@ -360,7 +360,7 @@ fn parse_date(text: &str) -> Option<(i64, i64, i64)> {
     Some((number(0..4)?, number(5..7)?, number(8..10)?))
 }
 
-fn parse_time(text: &str) -> Option<(i64, i64)> {
+pub(crate) fn parse_time(text: &str) -> Option<(i64, i64)> {
     let bytes = text.as_bytes();
     if bytes.len() != 5 || bytes[2] != b':' {
         return None;

@@ -981,7 +981,7 @@ impl Render for SidebarList {
                                 .child(div().opacity(0.6).child(if archived { "No archived projects or threads" } else { "No projects yet" }))
                                 .when(!archived && !picker && !self.adding, |col| col.child(
                                     div().id("empty-add-project").cursor_pointer().tab_stop(true)
-                                        .flex().items_center().gap(px(6.)).px(px(10.)).py_1()
+                                        .flex().items_center().gap(px(6.)).px(px(10.)).h(px(26.)).text_size(px(METRICS.text_2xs))
                                         .rounded_md().border_1().border_color(rgba(theme.sidebar_border))
                                         .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
                                         .child(icon(Icon::Plus, 12., theme.sidebar_icon)).child("Add project")

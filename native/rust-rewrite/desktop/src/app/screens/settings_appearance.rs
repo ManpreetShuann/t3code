@@ -3,6 +3,7 @@
 //! This first slice applies the native light/dark palette to this window.
 //! Native built-in palette selection is stored with the device settings.
 
+mod editor;
 use gpui::{
     AnyElement, Context, FocusHandle, SharedString, FontWeight, IntoElement, KeyDownEvent, Render, Window,
     WindowAppearance, div, prelude::*, px, rgba,
@@ -26,6 +27,7 @@ const MODES: [(Appearance, &str, &str); 3] = [
 
 pub(crate) struct View {
     focus: [FocusHandle; 3],
+    editor: Option<editor::Editor>,
     problem: Option<String>,
 }
 
@@ -36,6 +38,7 @@ impl Screen for View {
     fn open(_: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus: std::array::from_fn(|_| cx.focus_handle()),
+            editor: None,
             problem: None,
         }
     }
@@ -113,6 +116,7 @@ impl View {
     }
 
     fn library(&self, theme: Theme, selected: [&str; 2], cx: &mut Context<Self>) -> AnyElement {
+        let controls = self.theme_controls(theme, cx);
         let cards = theme::BUILTINS.chunks(2).map(|pair| {
             div().flex().gap_2().children(pair.iter().map(|&(id, name, light, dark)| {
                 let swatch = |palette: Theme, night: bool| {
@@ -134,7 +138,15 @@ impl View {
                     .tab_stop(true).hover(|s| s.bg(rgba(theme.accent)))
                     .focus(|s| s.border_color(rgba(theme.ring)))
                     .child(div().flex().gap_2().justify_center().child(swatch(light, false)).child(swatch(dark, true)))
-                    .child(div().text_sm().child(name))
+                     .child(div().flex().items_center().justify_between().text_sm().child(name)
+                        .child(div().id(("duplicate-theme", id)).cursor_pointer()
+                            .tooltip(|_,cx|cx.new(|_|widgets::Hint("Duplicate theme")).into())
+                            .child(crate::app::icons::icon(crate::app::icons::Icon::Copy,16.,theme.icon_muted))
+                            .on_click(cx.listener(move |view,_,window,cx|{
+                                let night=Theme::of(appearance::selected(cx),window.appearance())==DARK;
+                                view.start_editor(if night{dark}else{light}, &format!("{name} copy"),window,cx);
+                                cx.stop_propagation();
+                            }))))
                     .on_click(cx.listener(move |view, _, window, cx| view.choose_palette(None, id, window, cx)))
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                         if activation_key(&event.keystroke.key, event.is_held, event.keystroke.modifiers.number_of_modifiers() != 0) {
@@ -145,7 +157,7 @@ impl View {
             }).collect::<Vec<_>>())
         }).collect::<Vec<_>>();
         div().flex().flex_col().gap_2()
-            .child(div().flex().h(px(28.)).items_center().px_4().font_weight(FontWeight::BOLD).child("Themes"))
+            .child(controls)
             .children(cards).into_any_element()
     }
 
@@ -185,7 +197,8 @@ impl View {
                     .border_color(rgba(active.border))
                     .overflow_hidden()
                     .children(preview_palettes(mode).iter().map(|&base| {
-                        let palette = theme::resolve(base, theme::palette_id(saved.values(), base == DARK));
+                        let id = theme::palette_id(saved.values(), base == DARK);
+                        let palette = theme::user::lookup(saved.values(),id,base == DARK).unwrap_or_else(||theme::resolve(base,id));
                         wireframe(palette, mode == Appearance::System, base == DARK)
                     })),
             )
@@ -324,17 +337,7 @@ impl Render for View {
                 .children((0..MODES.len()).map(|i| self.tile(i, active, window, cx))))
             .into_any_element();
         let palette = [theme::palette_id(&saved, false), theme::palette_id(&saved, true)];
-        let mut sections = vec![widgets::device_scope(active), group, self.library(active, palette, cx), interface];
-        if let Some(problem) = &self.problem {
-            sections.push(
-                div()
-                    .px_4()
-                    .text_size(px(METRICS.text_xs))
-                    .text_color(rgba(active.error))
-                    .child(problem.clone())
-                    .into_any_element(),
-            );
-        }
+        let sections = vec![widgets::device_scope(active), group, self.library(active, palette, cx), interface];
         widgets::settings_page(active, sections)
     }
 }

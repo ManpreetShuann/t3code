@@ -91,6 +91,7 @@ pub(crate) struct View {
     live: Option<Entity<LiveStore>>,
     access: Option<Entity<crate::app::connections_panel::ConnectionsPanel>>,
     route: &'static str,
+    snooze_editor: Option<thread_defaults::SnoozeEditor>,
     base_directory: Entity<crate::composer::Composer>,
     providers: Option<Entity<crate::live::server_config::ServerConfig>>,
     dropdown: Dropdown,
@@ -124,6 +125,7 @@ impl Screen for View {
             view.save(json!({"addProjectBaseDirectory":path}), cx);
         }).detach();
         let mut view = Self {
+            snooze_editor: None,
             base_directory,
             providers: None,
             client: app.client.clone(),

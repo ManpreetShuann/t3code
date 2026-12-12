@@ -1,14 +1,17 @@
+mod snooze_editor;
+pub(super) use snooze_editor::SnoozeEditor;
+
 use super::*;
 use crate::app::logic::model_picker::{ModelSelection, is_picker_ready};
 
 impl View {
-    pub(super) fn thread_defaults(&self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn thread_defaults(&mut self, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let writable = self.can_write(&json!({}));
         let directory = div()
             .flex()
             .items_center()
             .w(px(288.))
-            .h(px(32.))
+            .h(px(28.))
             .px_2()
             .rounded_md()
             .border_1()
@@ -75,7 +78,7 @@ impl View {
             }
             if choices.len() == 1 {
                 return div()
-                    .text_xs()
+                    .text_sm().opacity(0.5)
                     .text_color(rgba(theme.muted_foreground))
                     .child(
                         current.map_or("No providers available".to_owned(), |selection| {
@@ -152,6 +155,6 @@ impl View {
                 ),
             ],
         );
-        vec![projects.into_any_element(), threads.into_any_element()]
+        vec![projects.into_any_element(), threads.into_any_element(), self.snooze_section(theme, cx)]
     }
 }
