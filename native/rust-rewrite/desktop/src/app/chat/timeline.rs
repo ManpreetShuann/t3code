@@ -279,7 +279,10 @@ pub(crate) fn build(items: &[&Value], run_active: bool) -> Vec<Row> {
         match item_type {
             "user_message" => rows.push(Row::User(UserMessage {
                 id,
-                text: text(item, "text").unwrap_or_default(),
+                text: text(item, "text").filter(|body| {
+                    body != crate::live::compose::ATTACHMENT_ONLY_PROMPT
+                        || !item["attachments"].as_array().is_some_and(|files| !files.is_empty())
+                }).unwrap_or_default(),
                 created_at: text(item, "startedAt")
                     .or_else(|| text(item, "createdAt"))
                     .or_else(|| text(item, "updatedAt")),

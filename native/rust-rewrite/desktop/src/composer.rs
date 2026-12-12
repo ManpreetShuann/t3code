@@ -46,6 +46,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PastePlain,
         Undo,
         Redo
     ]
@@ -89,8 +90,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-x", Cut, Some("TestComposer")),
         KeyBinding::new("secondary-v", Paste, Some("TestComposer")),
         // The original composer exposes this distinct command to bypass
-        // attachment/rich clipboard import. Native Preview only pastes text.
-        KeyBinding::new("secondary-shift-v", Paste, Some("MultilineComposer")),
+        // attachment/rich clipboard import.
+        KeyBinding::new("secondary-shift-v", PastePlain, Some("MultilineComposer")),
         KeyBinding::new("secondary-z", Undo, Some("TestComposer")),
         KeyBinding::new("secondary-shift-z", Redo, Some("TestComposer")),
         KeyBinding::new(
@@ -299,6 +300,7 @@ pub struct Composer {
     locked: bool,
     menu_keys: bool,
     paste_attachments: bool,
+    has_attachments: bool,
     prompt_history_epoch: Option<u64>,
 }
 
@@ -381,6 +383,7 @@ impl Composer {
             locked: false,
             menu_keys: false,
             paste_attachments: false,
+            has_attachments: false,
             prompt_history_epoch: None,
         }
     }
@@ -493,8 +496,12 @@ impl Composer {
         }
     }
 
+    pub(crate) fn set_has_attachments(&mut self, has_attachments: bool) {
+        self.has_attachments = has_attachments;
+    }
+
     pub fn can_send(&self) -> bool {
-        !self.locked && self.marked.is_none() && (self.allow_empty || !self.text.trim().is_empty())
+        !self.locked && self.marked.is_none() && (self.allow_empty || self.has_attachments || !self.text.trim().is_empty())
     }
 
     pub fn set_pending(&mut self, pending: bool, clear: bool, cx: &mut Context<Self>) {
@@ -1454,7 +1461,7 @@ impl Render for Composer {
                 }
                 match project_enter(
                     shortcut,
-                    &input.text,
+                    if input.has_attachments && input.text.trim().is_empty() { "attachment" } else { &input.text },
                     event,
                     input.is_composing(),
                     input.locked,
@@ -1535,6 +1542,14 @@ impl Render for Composer {
             .on_action(cx.listener(|input, _: &Cut, _, cx| input.copy(true, cx)))
             .on_action(cx.listener(|input, _: &Undo, _, cx| input.history_step(false, cx)))
             .on_action(cx.listener(|input, _: &Redo, _, cx| input.history_step(true, cx)))
+            .on_action(cx.listener(|input, _: &PastePlain, window, cx| {
+                if input.take_selection_shortcut(cx)
+                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    && let Some(text) = clipboard_text(&text, input.multiline)
+                {
+                    input.replace_text_in_range(None, text, window, cx);
+                }
+            }))
             .on_action(cx.listener(|input, _: &Paste, window, cx| {
                 if !input.take_selection_shortcut(cx) {
                     return;

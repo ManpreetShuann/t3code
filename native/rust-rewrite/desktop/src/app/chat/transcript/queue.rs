@@ -5,6 +5,7 @@ pub(super) struct Edit {
     pub(super) key: String,
     input: Entity<Composer>,
     _limit: Subscription,
+    removed: HashSet<String>,
 }
 
 fn ordinary<'a>(
@@ -111,6 +112,11 @@ impl Transcript {
 
     fn begin_edit(&mut self, key: String, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(Composer::file_editor);
+        let text = if text == crate::live::compose::ATTACHMENT_ONLY_PROMPT {
+            ""
+        } else {
+            text
+        };
         input.update(cx, |editor, cx| editor.set_draft(text, cx));
         input.read(cx).focus(window);
         let limit = cx.subscribe(
@@ -124,6 +130,7 @@ impl Transcript {
             key: key.clone(),
             input,
             _limit: limit,
+            removed: HashSet::new(),
         });
         cx.notify();
     }
@@ -181,13 +188,22 @@ impl Transcript {
                                 return;
                             };
                             let draft = edit.input.read(cx).draft();
-                            if draft.trim().is_empty() || draft.trim_start().starts_with('/') {
+                            let has_files = command["attachments"]
+                                .as_array()
+                                .is_some_and(|files| !files.is_empty());
+                            if draft.trim().is_empty() && !has_files
+                                || draft.trim_start().starts_with('/')
+                            {
                                 view.notice =
                                     Some("Enter a message without a slash command.".into());
                                 cx.notify();
                                 return;
                             }
-                            command["text"] = json!(draft);
+                            command["text"] = if draft.trim().is_empty() {
+                                json!(crate::live::compose::ATTACHMENT_ONLY_PROMPT)
+                            } else {
+                                json!(draft)
+                            };
                         }
                         view.dispatch(key.clone(), command, cx);
                         cx.notify();
@@ -197,9 +213,78 @@ impl Transcript {
             if busy {
                 row = row.child("Updating…");
             } else if let Some(edit) = self.queue_edit.as_ref().filter(|e| e.key == key) {
+                let mut editor = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(edit.input.clone());
+                let mut kept = Vec::new();
+                let message_id = thread
+                    .runs()
+                    .find(|run| run["id"] == id)
+                    .and_then(|run| run["userMessageId"].as_str());
+                let files = thread
+                    .messages()
+                    .find(|m| message_id.is_some() && m["id"].as_str() == message_id)
+                    .and_then(|m| m["attachments"].as_array());
+                for file in files.into_iter().flatten() {
+                    let Some(file_id) = file["id"].as_str() else {
+                        continue;
+                    };
+                    let removed = edit.removed.contains(file_id);
+                    if !removed {
+                        kept.push(file.clone());
+                    }
+                    let name = file["name"].as_str().unwrap_or("Attachment").to_owned();
+                    let file_id = file_id.to_owned();
+                    let target = key.clone();
+                    editor = editor.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgba(if removed {
+                                        theme.muted_foreground
+                                    } else {
+                                        theme.foreground
+                                    }))
+                                    .child(name),
+                            )
+                            .child(
+                                widgets::ghost(
+                                    format!("{key}-remove-{file_id}"),
+                                    if removed { "Undo" } else { "Remove" },
+                                    theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        if let Some(edit) =
+                                            view.queue_edit.as_mut().filter(|e| e.key == target)
+                                        {
+                                            if !edit.removed.remove(&file_id) {
+                                                edit.removed.insert(file_id.clone());
+                                            }
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    );
+                }
+                let extra = if !edit.removed.is_empty() || !kept.is_empty() {
+                    json!({"attachments":kept})
+                } else {
+                    Value::Null
+                };
                 row = row
-                    .child(div().flex_1().min_w_0().child(edit.input.clone()))
-                    .child(action("Save", "queued-run.edit", Value::Null))
+                    .child(editor)
+                    .child(action("Save", "queued-run.edit", extra))
                     .child(
                         widgets::ghost(format!("{key}-discard"), "Discard", theme).on_click(
                             cx.listener(|view, _, _, cx| {
@@ -209,7 +294,9 @@ impl Transcript {
                         ),
                     );
             } else {
-                let preview = if text.trim().is_empty() {
+                let preview = if text.trim().is_empty()
+                    || text == crate::live::compose::ATTACHMENT_ONLY_PROMPT
+                {
                     "Attachment"
                 } else {
                     text.trim()

@@ -313,6 +313,13 @@ impl LiveMain {
             });
             return;
         }
+        if !self.bar.read(cx).workspace_ready(cx) {
+            self.store.update(cx, |store, cx| {
+                store.notice = Some("Choose a base branch for the new worktree or switch to Local.".into());
+                cx.notify();
+            });
+            return;
+        }
         let mut options = self.bar.read(cx).options_for_send(cx);
         options.delivery = delivery;
         let draft_key = self.bar.read(cx).draft_key();

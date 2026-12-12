@@ -8,6 +8,8 @@
 //! the original's behaviour; this file only draws them. Nothing here has been
 //! seen on a screen.
 
+mod preview;
+
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, KeyDownEvent, Render,
     Subscription, Task, Window, deferred, div, prelude::*, px, relative, rgba,
@@ -123,6 +125,8 @@ pub(crate) struct ComposerBar {
     draft_dir: Option<std::path::PathBuf>,
     draft_key: String,
     draft_save: Option<Task<()>>,
+    file_drafts: std::collections::HashMap<String, Vec<Attachment>>,
+    preview: Option<(u64, preview::Preview)>,
     next_attachment: u64,
     attach_problem: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -153,7 +157,8 @@ impl ComposerBar {
                 let selected = store.read(cx).selected.clone();
                 if selected != bar.shown_thread {
                     bar.shown_thread = selected;
-                    bar.chosen = ComposeOptions::default();
+                    let files = std::mem::take(&mut bar.chosen.attachments);
+                    bar.chosen = ComposeOptions { attachments: files, ..ComposeOptions::default() };
                     bar.menu = Menu::Closed;
                     bar.switch_draft(cx);
                 }
@@ -202,10 +207,25 @@ impl ComposerBar {
             draft_dir,
             draft_key,
             draft_save: None,
+            file_drafts: Default::default(),
+            preview: None,
             next_attachment: 1,
             attach_problem: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn workspace_ready(&self, cx: &gpui::App) -> bool {
+        self.branch.read(cx).workspace_ready(cx)
+    }
+
+    fn sync_attachments(&mut self, cx: &mut Context<Self>) {
+        let files = &self.chosen.attachments;
+        if self.preview.as_ref().is_some_and(|(key, _)| !files.iter().any(|file| file.key == *key)) {
+            self.preview = None;
+        }
+        self.editor.update(cx, |editor, _| editor.set_has_attachments(!files.is_empty()));
+        cx.notify();
     }
 
     fn add_attachment(&mut self, build: impl FnOnce(u64, &[Attachment]) -> Attachment, cx: &mut Context<Self>) {
@@ -216,6 +236,7 @@ impl ComposerBar {
             Ok(attachment) => {
                 self.chosen.attachments.push(attachment);
                 self.attach_problem = None;
+                self.sync_attachments(cx);
             }
             Err(problem) => self.attach_problem = Some(problem),
         }
@@ -223,10 +244,20 @@ impl ComposerBar {
     }
 
     pub(crate) fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let mut problem = None;
         for path in paths {
-            let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+            let size = match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => meta.len(),
+                _ => {
+                    problem = Some(format!("Choose a readable file instead of {}.", path.display()));
+                    continue;
+                }
+            };
             self.add_attachment(|key, _| attachments::from_path(key, path, size), cx);
+            if let Some(error) = self.attach_problem.take() { problem = Some(error); }
         }
+        self.attach_problem = problem;
+        cx.notify();
     }
 
     fn pasted(&mut self, content: PastedContent, cx: &mut Context<Self>) {
@@ -241,6 +272,7 @@ impl ComposerBar {
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let draft = self.draft_key.clone();
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -249,7 +281,9 @@ impl ComposerBar {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |bar, cx| bar.attach_paths(paths, cx));
+                let _ = this.update(cx, |bar, cx| {
+                    if draft == bar.draft_key { bar.attach_paths(paths, cx); }
+                });
             }
         })
         .detach();
@@ -278,7 +312,10 @@ impl ComposerBar {
                         .border_1()
                         .border_color(rgba(theme.border))
                         .text_size(px(METRICS.text_xs))
-                        .child(attachment.name.clone())
+                        .child(div().id(gpui::SharedString::from(format!("preview-attachment-{key}")))
+                            .max_w(px(180.)).truncate().cursor_pointer().hover(|s| s.text_color(rgba(theme.primary)))
+                            .child(attachment.name.clone())
+                            .on_click(cx.listener(move |bar, _, _, cx| bar.toggle_preview(key, cx))))
                         .child(
                             div()
                                 .text_color(rgba(theme.muted_foreground))
@@ -294,10 +331,19 @@ impl ComposerBar {
                                 .child("×")
                                 .on_click(cx.listener(move |bar, _, _, cx| {
                                     bar.chosen.attachments.retain(|a| a.key != key);
-                                    cx.notify();
+                                    bar.attach_problem = None;
+                                    bar.sync_attachments(cx);
                                 })),
                         )
                 }))
+                .when(self.chosen.attachments.len() > 1, |row| row.child(
+                    div().id("remove-all-attachments").cursor_pointer()
+                        .text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground))
+                        .child("Remove all").on_click(cx.listener(|bar, _, _, cx| {
+                            bar.chosen.attachments.clear();
+                            bar.attach_problem = None;
+                            bar.sync_attachments(cx);
+                        }))))
                 .when_some(self.attach_problem.clone(), |row, problem| {
                     row.child(
                         div()
@@ -329,6 +375,14 @@ impl ComposerBar {
         }
         let leaving = self.editor.read(cx).draft().to_owned();
         self.drafts.set(&self.draft_key, &leaving);
+        // File handles and pasted bytes stay in memory and never enter the draft JSON.
+        let files = std::mem::take(&mut self.chosen.attachments);
+        if !files.is_empty() {
+            self.file_drafts.insert(self.draft_key.clone(), files);
+        }
+        self.chosen.attachments = self.file_drafts.remove(&key).unwrap_or_default();
+        self.attach_problem = None;
+        self.sync_attachments(cx);
         self.draft_key = key;
         let restored = self.drafts.get(&self.draft_key).to_owned();
         self.editor.update(cx, |editor, cx| editor.set_draft(&restored, cx));
@@ -349,11 +403,15 @@ impl ComposerBar {
             self.save_drafts(cx);
         }
         if key != self.draft_key {
+            if let Some(saved) = self.file_drafts.get_mut(key) {
+                saved.retain(|item| !files.contains(&item.key));
+                if saved.is_empty() { self.file_drafts.remove(key); }
+            }
             return false;
         }
         self.chosen.attachments.retain(|item| !files.contains(&item.key));
         self.attach_problem = None;
-        cx.notify();
+        self.sync_attachments(cx);
         self.editor.read(cx).draft() == text
     }
 
@@ -1278,6 +1336,7 @@ impl Render for ComposerBar {
                 .rounded(px(16.)).bg(rgba(theme.card)).border_1()
                 .border_color(rgba(if self.editor.read(cx).is_focused(window) { theme.ring } else { theme.border }))
                 .child(self.editor.clone())
+                .children(self.preview_element(theme, cx))
                 .children(chips)
                 .child(controls))
             .child(self.branch.clone())

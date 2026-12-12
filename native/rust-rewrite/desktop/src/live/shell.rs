@@ -18,6 +18,8 @@ pub(crate) struct ProjectEntry {
     pub(crate) title: String,
     pub(crate) workspace_root: String,
     pub(crate) default_model_selection: Option<Value>,
+    pub(crate) default_env_mode: Option<String>,
+    pub(crate) auto_pull: bool,
     pub(crate) pinned_at: Option<String>,
     pub(crate) archived_at: Option<String>,
     pub(crate) created_at: String,
@@ -52,6 +54,8 @@ impl ProjectEntry {
             id: text(value, "id")?,
             title: text(value, "title")?,
             workspace_root: text(value, "workspaceRoot").unwrap_or_default(),
+            default_env_mode: text(value, "defaultThreadEnvMode"),
+            auto_pull: value["autoPull"] == true,
             default_model_selection: value
                 .get("defaultModelSelection")
                 .filter(|selection| !selection.is_null())
@@ -587,4 +591,14 @@ mod tests {
         let ids: Vec<&str> = shell.sidebar_at(1_800_000_000_000)[0].threads.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["pinned", "new", "woke", "old", "snoozed", "settled"]);
     }
+}
+
+#[test]
+fn project_preferences_follow_the_server_and_allow_inheritance() {
+    let mut value = serde_json::json!({"id":"p","title":"Repo","autoPull":true,"defaultThreadEnvMode":"worktree"});
+    let project = ProjectEntry::from_value(&value).unwrap();
+    assert!(project.auto_pull);
+    assert_eq!(project.default_env_mode.as_deref(), Some("worktree"));
+    value["defaultThreadEnvMode"] = Value::Null;
+    assert!(ProjectEntry::from_value(&value).unwrap().default_env_mode.is_none());
 }

@@ -97,6 +97,16 @@ pub(crate) fn apply_to_defaults(defaults: ThreadDefaults, options: &ComposeOptio
     }
 }
 
+pub(crate) const ATTACHMENT_ONLY_PROMPT: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+fn prompt_for_send(text: &str, has_files: bool) -> Result<&str, String> {
+    match text.trim() {
+        "" if has_files => Ok(ATTACHMENT_ONLY_PROMPT),
+        "" => Err("Write a message first.".to_owned()),
+        prompt => Ok(prompt),
+    }
+}
+
 impl Actions {
     pub(crate) async fn send_composed(
         &self,
@@ -106,15 +116,13 @@ impl Actions {
         first_message: bool,
         options: &ComposeOptions,
     ) -> Result<u64, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("Write a message first.".to_owned());
-        }
+        let title = text.trim();
+        let text = prompt_for_send(text, !options.attachments.is_empty())?;
         let uploaded = self.upload_attachments(&options.attachments).await?;
         for command in mode_commands(thread_id, thread, options) {
             self.dispatch(command).await?;
         }
-        let seed = first_message.then(|| commands::title_seed(text)).flatten();
+        let seed = first_message.then(|| commands::title_seed(title)).flatten();
         let selection = options.model.as_ref().map(ModelSelection::to_json);
         let mut command = commands::message_dispatch_with(
             &commands::new_id(),
@@ -160,7 +168,7 @@ impl Actions {
             }
             let selection = options.model.as_ref().map(ModelSelection::to_json);
             let text = if prompt.is_empty() {
-                "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+                ATTACHMENT_ONLY_PROMPT
             } else {
                 prompt
             };
@@ -181,11 +189,9 @@ impl Actions {
     ) -> Result<String, String> {
         // Validate and upload before the single launch RPC. An upload
         // failure must not leave an empty thread in the sidebar.
-        let text = text.trim();
-        if text.is_empty() {
-            return Err("Write a message first.".to_owned());
-        }
-        let seed = commands::title_seed(text).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
+        let title = text.trim();
+        let text = prompt_for_send(text, !options.attachments.is_empty())?;
+        let seed = commands::title_seed(title).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
         let uploaded = self.upload_attachments(&options.attachments).await?;
         let defaults = apply_to_defaults(self.thread_defaults(project_default).await?, options);
         let thread_id = commands::new_id();
@@ -394,4 +400,11 @@ mod tests {
         assert_eq!(chosen.interaction_mode, "plan");
         assert_eq!(apply_to_defaults(defaults.clone(), &ComposeOptions::default()), defaults);
     }
+}
+
+#[test]
+fn attachment_only_dispatch_uses_the_shared_bootstrap_prompt() {
+    assert!(prompt_for_send("  ", false).is_err());
+    assert_eq!(prompt_for_send("  ", true).unwrap(), ATTACHMENT_ONLY_PROMPT);
+    assert_eq!(prompt_for_send("  read this  ", true).unwrap(), "read this");
 }

@@ -70,6 +70,8 @@ pub(crate) struct SidebarList {
     expanded_shelves: HashSet<(String, Shelf)>,
     _clock: gpui::Task<()>,
     project_menu: Option<String>,
+    removal: Option<(String, bool)>,
+    create_folder: bool,
     project_name: Entity<Composer>,
     updating: bool,
     project_error: Option<String>,
@@ -110,6 +112,8 @@ impl SidebarList {
                 }
             }),
             project_menu: None,
+            removal: None,
+            create_folder: false,
             project_name,
             updating: false,
             project_error: None,
@@ -143,7 +147,8 @@ impl SidebarList {
             cx.notify();
             return;
         };
-        let archive = (change["archived"] == true)
+        self.removal = None;
+        let archive = (change["archived"] == true || change["type"] == "project.delete")
             .then(|| change["projectId"].as_str().map(str::to_owned)).flatten();
         self.updating = true;
         self.project_error = None;
@@ -156,6 +161,7 @@ impl SidebarList {
                 list.project_name.update(cx, |input, cx| input.set_pending(false, false, cx));
                 match result {
                     Ok(_) => {
+                        list.removal = None;
                         list.project_menu = None;
                         if let Some(project) = archive {
                             list.store.update(cx, |store, cx| {
@@ -174,10 +180,65 @@ impl SidebarList {
     }
 
     fn project_controls(&self, id: String, pinned: bool, path: String, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(project) = store.shell.project(&id) else { return div().into_any_element() };
+        let auto_pull = project.auto_pull;
+        let auto_id = id.clone();
         let archive_id = id.clone();
+        let remove_id = id.clone();
+        let mode = project.default_env_mode.as_deref();
+        let count = store.shell.threads().iter().chain(store.shell.archived_threads())
+            .filter(|thread| thread.project_id == id).count();
+        let confirming = self.removal.as_ref().filter(|(target, _)| target == &id).map(|(_, delete)| *delete);
         let action = |name: &'static str, label: &'static str| div().id(name)
             .px_2().py_1().rounded(px(METRICS.radius_sm)).cursor_pointer()
             .hover(|style| style.bg(rgba(theme.accent))).child(label);
+        if let Some(delete) = confirming {
+            let explanation = if delete {
+                format!("Remove {} and permanently delete all its threads, including archived threads? {count} loaded. Files on disk are kept.", project.title)
+            } else {
+                format!("Archive {} and hide its threads? Restore it from Archive at any time.", project.title)
+            };
+            return div().flex().flex_col().gap_2().p_2().rounded(px(METRICS.radius_lg))
+                .border_1().border_color(rgba(theme.border)).bg(rgba(theme.card))
+                .text_size(px(METRICS.text_xs))
+                .child(explanation)
+                .child(div().flex().gap_1()
+                    .child(action("cancel-removal", "Cancel").on_click(cx.listener(|list, _, _, cx| {
+                        list.removal = None;
+                        cx.notify();
+                    })))
+                    .child(action("confirm-removal", if delete { "Remove permanently" } else { "Archive" })
+                        .text_color(rgba(if delete { theme.error } else { theme.primary }))
+                        .on_click(cx.listener(move |list, _, _, cx| {
+                            if list.removal.as_ref() != Some(&(id.clone(), delete)) { return; }
+                            let change = if delete {
+                                let mut change = commands::project_delete(&commands::new_id(), &id);
+                                change["force"] = serde_json::Value::Bool(true);
+                                change
+                            } else {
+                                commands::project_flag(&commands::new_id(), &id, "archived", true)
+                            };
+                            list.update_project(change, cx);
+                        }))))
+                .children(self.project_error.clone().map(|message| div().text_color(rgba(theme.error)).child(message)))
+                .into_any_element();
+        }
+        let workspace = |key: &'static str, label: &'static str, value: Option<&'static str>| {
+            let target = id.clone();
+            action(key, label)
+                .when(mode == value, |item| item.bg(rgba(theme.accent)).text_color(rgba(theme.primary)))
+                .on_click(cx.listener(move |list, _, _, cx| {
+                    list.update_project(serde_json::json!({
+                        "type":"project.update", "projectId":target, "commandId":commands::new_id(),
+                        "defaultThreadEnvMode":value,
+                    }), cx);
+                }))
+        };
+        let workspace_options = div().flex().gap_1().flex_wrap()
+            .child(workspace("default-env", "Default", None))
+            .child(workspace("local-env", "Local", Some("local")))
+            .child(workspace("worktree-env", "Worktree", Some("worktree")));
         div().flex().flex_col().gap_1().p_2().rounded(px(METRICS.radius_lg))
             .border_1().border_color(rgba(theme.border)).bg(rgba(theme.card))
             .text_size(px(METRICS.text_xs))
@@ -194,10 +255,25 @@ impl SidebarList {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
                     }))))
-            .child(action("archive-project", "Archive project")
+            .child(div().mt_1().text_color(rgba(theme.muted_foreground)).child("New thread workspace"))
+            .child(workspace_options)
+            .child(action("project-auto-pull", if auto_pull { "Auto-pull enabled" } else { "Auto-pull disabled" })
                 .on_click(cx.listener(move |list, _, _, cx| {
-                    list.update_project(commands::project_flag(&commands::new_id(), &archive_id, "archived", true), cx);
+                    list.update_project(commands::project_flag(&commands::new_id(), &auto_id, "autoPull", !auto_pull), cx);
                 })))
+            .child(div().flex().flex_wrap().gap_1()
+                .child(action("archive-project", "Archive…")
+                    .on_click(cx.listener(move |list, _, _, cx| {
+                        if list.updating { return; }
+                        list.removal = Some((archive_id.clone(), false));
+                        cx.notify();
+                    })))
+                .child(action("remove-project", "Remove…").text_color(rgba(theme.error))
+                    .on_click(cx.listener(move |list, _, _, cx| {
+                        if list.updating { return; }
+                        list.removal = Some((remove_id.clone(), true));
+                        cx.notify();
+                    }))))
             .children(self.project_error.clone().map(|message| div().text_color(rgba(theme.error)).child(message)))
             .into_any_element()
     }
@@ -220,6 +296,7 @@ impl SidebarList {
             .filter(|p| p.workspace_root == path)
             .min_by_key(|p| p.archived_at.is_some())
             .map(|p| (p.id.clone(), p.archived_at.is_some()));
+        let create = self.create_folder;
         self.saving = true;
         self.add_error = None;
         self.folder.update(cx, |field, cx| field.set_pending(true, false, cx));
@@ -230,6 +307,12 @@ impl SidebarList {
                 Some((id, true)) => actions.mutate_project(commands::project_flag(
                     &commands::new_id(), &id, "archived", false,
                 )).await.map(|_| id),
+                None if create => {
+                    let id = commands::new_id();
+                    let mut change = commands::project_create(&commands::new_id(), &id, &title, &path);
+                    change["createWorkspaceRootIfMissing"] = serde_json::Value::Bool(true);
+                    actions.mutate_project(change).await.map(|_| id)
+                }
                 None => actions.add_project(&title, &path).await,
             };
             let _ = this.update(cx, |list, cx| {
@@ -259,6 +342,7 @@ impl SidebarList {
 
     fn toggle_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving { return; }
+        self.create_folder = false;
         self.adding = !self.adding;
         self.add_error = None;
         if self.adding {
@@ -286,6 +370,13 @@ impl SidebarList {
                 })))
             .when(self.adding, |el| el
                 .child(self.folder.clone())
+                .child(div().id("create-project-folder").cursor_pointer()
+                    .child(if self.create_folder { "☑ Create folder if missing" } else { "☐ Create folder if missing" })
+                    .on_click(cx.listener(|list, _, _, cx| {
+                        if list.saving { return; }
+                        list.create_folder = !list.create_folder;
+                        cx.notify();
+                    })))
                 .child(div().flex().gap_3()
                     .when(local && !self.saving, |row| row.child(
                         div().id("browse-project").cursor_pointer().child("Browse…")
@@ -724,6 +815,7 @@ impl Render for SidebarList {
                     .child(if archived { "Back to threads" } else { "Archive" })
                     .on_click(cx.listener(|list, _, _, cx| {
                         if list.updating { return; }
+                        list.removal = None;
                         list.project_menu = None;
                         list.project_error = None;
                         list.archived = !list.archived;
@@ -794,6 +886,7 @@ impl Render for SidebarList {
                                             .hover(|s| s.text_color(rgba(theme.sidebar_foreground)))
                                             .on_click(cx.listener(move |list, _, window, cx| {
                                                 if list.updating { return; }
+                                                list.removal = None;
                                                 list.project_error = None;
                                                 if list.project_menu.as_ref() == Some(&edit_id) {
                                                     list.project_menu = None;

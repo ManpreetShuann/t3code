@@ -72,6 +72,7 @@ pub(crate) struct BranchStrip {
     open: bool,
     /// With no thread open: the checkout, or a new worktree for the first message.
     env_mode: EnvMode,
+    draft_default: Option<(String, bool)>,
     base_ref: Option<Ref>,
     prepared: Option<Workspace>,
     previous: Option<PreviousWorktreeSeed>,
@@ -98,6 +99,7 @@ impl BranchStrip {
             is_repo: false,
             open: false,
             env_mode: EnvMode::Local,
+            draft_default: None,
             base_ref: None,
             prepared: None,
             previous: None,
@@ -119,6 +121,7 @@ impl BranchStrip {
     }
 
     fn forget_draft_workspace(&mut self) {
+        self.draft_default = None;
         self.env_mode = EnvMode::Local;
         self.base_ref = None;
         self.prepared = None;
@@ -128,6 +131,11 @@ impl BranchStrip {
 
     fn drafting(&self, cx: &gpui::App) -> bool {
         self.store.read(cx).selected.is_none()
+    }
+
+    /// Never fall back to the local checkout when a worktree was requested.
+    pub(crate) fn workspace_ready(&self, cx: &gpui::App) -> bool {
+        !self.choosing_base(cx) || self.workspace(cx).is_some()
     }
 
     /// Where the first message of a new thread should work, when not in the project's checkout.
@@ -160,7 +168,7 @@ impl BranchStrip {
             let id = thread
                 .map(|thread| thread.project_id.clone())
                 .or_else(|| self.project.clone())
-                .or_else(|| store.shell.projects().first().map(|project| project.id.clone()))?;
+                .or_else(|| store.shell.sidebar().first().map(|group| group.project.id.clone()))?;
             store.shell.project(&id).map(|project| project.workspace_root.clone())
         })
     }
@@ -168,6 +176,22 @@ impl BranchStrip {
     fn reload_if_moved(&mut self, cx: &mut Context<Self>) {
         if !self.drafting(cx) {
             self.forget_draft_workspace();
+        } else {
+            let shell = &self.store.read(cx).shell;
+            let project = match &self.project {
+                Some(id) => shell.project(id),
+                None => shell.sidebar().first().map(|group| group.project),
+            };
+            let default = project.map(|p| (p.id.clone(), p.default_env_mode.as_deref() == Some("worktree")));
+            // Preserve a manual choice across unrelated shell events.
+            if default != self.draft_default {
+                self.forget_draft_workspace();
+                if default.as_ref().is_some_and(|(_, worktree)| *worktree) {
+                    self.env_mode = EnvMode::Worktree;
+                }
+                self.draft_default = default;
+                cx.notify();
+            }
         }
         let cwd = self.cwd(cx);
         if cwd != self.loaded_for {
@@ -637,6 +661,13 @@ impl BranchStrip {
 impl Render for BranchStrip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.is_repo {
+            if self.choosing_base(cx) {
+                return div().id("fallback-local").text_size(px(METRICS.text_xs))
+                    .text_color(rgba(current(cx).muted_foreground)).cursor_pointer()
+                    .child("Worktree unavailable · Use local checkout")
+                    .on_click(cx.listener(|strip, _, _, cx| strip.set_env_mode(EnvMode::Local, cx)))
+                    .into_any_element();
+            }
             return div().into_any_element();
         }
         let theme = current(cx);

@@ -19,12 +19,28 @@ pub(crate) struct UploadTarget {
     pub(crate) bearer: String,
 }
 
-fn read_bytes(source: &Source) -> Result<Vec<u8>, String> {
-    match source {
-        Source::Bytes(bytes) => Ok(bytes.clone()),
-        Source::Path(path) => std::fs::read(path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display())),
+fn read_bytes(source: Source, expected: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if expected == 0 || expected > attachments::MAX_FILE_BYTES {
+        return Err("Invalid attachment size.".into());
     }
+    let changed = || "Attachment size changed. Remove the file and attach it again.".to_owned();
+    let bytes = match source {
+        Source::Bytes(bytes) => bytes,
+        Source::Path(path) => {
+            let error = |e| format!("Could not read {}: {e}", path.display());
+            let file = std::fs::File::open(&path).map_err(error)?;
+            let meta = file.metadata().map_err(error)?;
+            if !meta.is_file() || meta.len() != expected {
+                return Err(changed());
+            }
+            let mut bytes = Vec::with_capacity(expected as usize);
+            file.take(expected + 1).read_to_end(&mut bytes).map_err(error)?;
+            bytes
+        }
+    };
+    if bytes.len() as u64 != expected { return Err(changed()); }
+    Ok(bytes)
 }
 
 fn post_body(target: &UploadTarget, relative_url: &str, mime: &str, bytes: Vec<u8>) -> Result<String, String> {
@@ -66,11 +82,12 @@ pub(crate) async fn upload_all(
             .map_err(|error| error.message())?;
         let id = minted["attachmentId"].as_str().ok_or("The server minted no attachment id.")?.to_owned();
         let url = minted["relativeUrl"].as_str().ok_or("The server minted no upload URL.")?.to_owned();
-        let bytes = read_bytes(&item.source)?;
+        let (source, size) = (item.source.clone(), item.size);
         let (sender, receiver) = async_channel::bounded(1);
         let (target, mime) = (target.clone(), item.mime.clone());
         std::thread::spawn(move || {
-            let _ = sender.send_blocking(post(&target, &url, &mime, bytes));
+            let result = read_bytes(source, size).and_then(|bytes| post(&target, &url, &mime, bytes));
+            let _ = sender.send_blocking(result);
         });
         receiver.recv().await.map_err(|_| "The upload stopped.".to_owned())??;
         out.push(attachments::message_attachment(item, &id));
@@ -100,4 +117,11 @@ pub(crate) async fn post_json_reply(target: &UploadTarget, path: &str, body: &Va
         }));
     });
     receiver.recv().await.map_err(|_| "The request stopped.".to_owned())?
+}
+
+#[test]
+fn upload_requires_a_byte_count_matching_the_signed_request() {
+    assert!(read_bytes(Source::Bytes(vec![0]), 2).is_err());
+    assert!(read_bytes(Source::Bytes(vec![]), 0).is_err());
+    assert_eq!(read_bytes(Source::Bytes(vec![1, 2]), 2).unwrap(), [1, 2]);
 }
