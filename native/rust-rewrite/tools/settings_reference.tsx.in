@@ -1,3 +1,4 @@
+import { setAppearanceMode } from "../../hooks/useTheme";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -39,9 +40,10 @@ for (const [id, Panel] of Object.entries(panels)) {
     it(id + " " + theme, async () => {
       const route = "/settings/" + id;
       await page.viewport(1100, 775);
-      document.documentElement.classList.toggle("dark", theme === "dark");
+      if (!setAppearanceMode(theme)) throw new Error("Could not set reference appearance");
       await using screen = await render(
         <SidebarProvider defaultOpen>
+          <main className="fixed inset-0 bg-background" />
           <SettingsScopeProvider search={{}} onChange={() => {}}>
             <AppRouteModal label="Settings">
               <div className="relative flex min-h-0 flex-1">

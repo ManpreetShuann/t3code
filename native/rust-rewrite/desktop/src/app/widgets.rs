@@ -12,7 +12,7 @@ use super::{
 };
 use std::time::Instant;
 
-fn alpha(color: u32, opacity: f32) -> u32 {
+pub(crate) fn alpha(color: u32, opacity: f32) -> u32 {
     (color & 0xffffff00) | ((color & 255) as f32 * opacity).round() as u32
 }
 
@@ -75,7 +75,7 @@ pub(crate) fn settings_section(
                 .items_center()
                 .min_h(px(28.))
                 .text_size(px(METRICS.text_base))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .text_color(rgba(theme.foreground))
                 .child(title.to_owned()),
         )

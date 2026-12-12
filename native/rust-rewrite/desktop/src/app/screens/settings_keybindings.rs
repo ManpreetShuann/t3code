@@ -6,6 +6,7 @@ mod scratch;
 use crate::{
     app::{
         AppState, Screen,
+        chat::style::{fonts, with_alpha},
         icons::{Icon, icon},
         theme::{self, METRICS, Theme},
         widgets,
@@ -180,20 +181,36 @@ pub(crate) fn keycaps(theme: Theme, chord: &str) -> impl IntoElement {
     div().flex().items_center().gap_1().children(keys.into_iter().map(|key| {
         div().h(px(20.)).min_w(px(20.)).px_1().rounded_sm().text_center()
             .text_xs().line_height(px(20.)).text_color(rgba(theme.muted_foreground))
-            .bg(rgba(theme.accent)).child(key.to_owned())
+            .bg(rgba(with_alpha(theme.foreground, 0.07))).child(key.to_owned())
     }))
+}
+
+/// Keep the label visible for unconditional shortcuts too. Both the read-only
+/// catalog and the live shortcut recorder display the same rule expressions.
+#[derive(IntoElement)]
+struct WhenClause {
+    theme: Theme,
+    expression: String,
+}
+
+impl gpui::RenderOnce for WhenClause {
+    fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let muted = self.theme.muted_foreground;
+        let always = self.expression.is_empty();
+        div().flex().items_center().gap_3().text_xs().h(px(24.))
+            .child(div().flex_shrink_0().text_color(rgba(with_alpha(muted, 0.7))).child("When"))
+            .child(div().min_w_0().truncate()
+                .text_size(px(11.)).font_family(fonts(cx).mono)
+                .text_color(rgba(if always { muted } else { self.theme.foreground }))
+                .child(if always { "Always".to_owned() } else { self.expression }))
+    }
 }
 
 pub(crate) fn binding_row(theme: Theme, title: &str, when: &str, controls: impl IntoElement) -> impl IntoElement {
     div().flex().items_center().px_4().py_3().gap_3().min_h(px(72.))
         .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
             .child(div().text_sm().line_height(px(20.)).child(title.to_owned()))
-            .child(div().flex().items_center().gap_3().text_xs().h(px(24.))
-                .text_color(rgba(theme.muted_foreground))
-                .child(if when.is_empty() { "Always" } else { "When" })
-                .when(!when.is_empty(), |row| row.child(div().min_w_0().truncate()
-                    .text_size(px(11.)).font_family("monospace").text_color(rgba(theme.foreground))
-                    .child(when.to_owned())))))
+            .child(WhenClause { theme, expression: when.to_owned() }))
         .child(controls)
 }
 
@@ -566,13 +583,20 @@ impl Render for View {
             return editor.clone().into_any_element();
         }
         let theme = theme::current(cx);
-        let toolbar = div().flex().items_center().gap_2().px_4().py_3()
-            .child(search_box(theme, self.input.clone()))
+        let toolbar = div().flex().flex_wrap().items_center().gap_2().px_4().py_3()
+            .child(div().flex().min_w_0()
+                .map(|slot| if window.viewport_size().width < px(640.) {
+                    slot.w_full()
+                } else {
+                    slot.flex_1()
+                })
+                .child(search_box(theme, self.input.clone())))
             .child(div().flex().items_center().gap_2().px(px(10.)).h(px(32.)).opacity(0.6)
+                .bg(rgba(theme.card))
                 .rounded_md().border_1().border_color(rgba(theme.border)).text_sm()
                 .child(icon(Icon::Plus, 14., theme.icon_muted)).child("Add keybinding"))
             .child(div().flex().items_center().justify_center().size(px(32.)).opacity(0.6)
-                .rounded_md().border_1().border_color(rgba(theme.border))
+                .bg(rgba(theme.card)).rounded_md().border_1().border_color(rgba(theme.border))
                 .child(icon(Icon::FileText, 14., theme.icon_muted)))
             .into_any_element();
         let mut sections = vec![

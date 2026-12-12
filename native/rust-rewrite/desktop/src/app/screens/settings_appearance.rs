@@ -129,7 +129,7 @@ impl View {
                             .border_2().border_color(rgba(theme.background)))
                 };
                 div().id(id).flex().flex_col().flex_1().min_w_0().gap_3().p_3()
-                    .h(px(126.)).bg(rgba(theme.muted)).rounded(px(12.)).border_1()
+                    .h(px(126.)).bg(rgba(widgets::alpha(theme.card, 0.6))).rounded(px(12.)).border_1()
                     .border_color(rgba(theme.border)).cursor_pointer()
                     .tab_stop(true).hover(|s| s.bg(rgba(theme.accent)))
                     .focus(|s| s.border_color(rgba(theme.ring)))
@@ -145,7 +145,7 @@ impl View {
             }).collect::<Vec<_>>())
         }).collect::<Vec<_>>();
         div().flex().flex_col().gap_2()
-            .child(div().flex().h(px(28.)).items_center().px_4().font_weight(FontWeight::SEMIBOLD).child("Themes"))
+            .child(div().flex().h(px(28.)).items_center().px_4().font_weight(FontWeight::BOLD).child("Themes"))
             .children(cards).into_any_element()
     }
 
@@ -172,7 +172,7 @@ impl View {
             .border(if selected { px(2.) } else { px(1.) })
             .border_color(rgba(border))
             .p(px(if selected { 7. } else { 8. }))
-            .bg(rgba(if selected { active.background } else { active.muted }))
+            .bg(rgba(if selected { widgets::alpha(active.accent, 0.3) } else { widgets::alpha(active.card, 0.6) }))
             .hover(|style| style.bg(rgba(active.accent)))
             .cursor_pointer()
             .child(
@@ -317,9 +317,9 @@ impl Render for View {
             Row::ALL.iter().map(|row| self.interface_row(*row, &saved, active, cx)).collect(),
         )
         .into_any_element();
-        let group = div().flex().flex_col().gap(px(10.))
+        let group = div().flex().flex_col().gap_3()
             .child(div().flex().items_center().px_4().h(px(28.))
-                .text_size(px(METRICS.text_base)).font_weight(FontWeight::SEMIBOLD).child("Color scheme"))
+                .text_size(px(METRICS.text_base)).font_weight(FontWeight::BOLD).child("Color scheme"))
             .child(div().flex().w_full().gap_3()
                 .children((0..MODES.len()).map(|i| self.tile(i, active, window, cx))))
             .into_any_element();

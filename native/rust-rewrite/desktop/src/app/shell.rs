@@ -211,6 +211,7 @@ pub(crate) struct Shell {
     confirm_restore: bool,
     restore_error: Option<String>,
     search_index: usize,
+    search_expanded: bool,
     settings_scroll: gpui::ScrollHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
@@ -373,6 +374,7 @@ impl Shell {
             let filtering = !field.read(cx).draft().is_empty();
             match key {
                 MenuKey::Dismiss => {
+                    shell.search_expanded = false;
                     field.update(cx, |input, cx| input.set_draft("", cx));
                     if let Some(page) = shell.navigation.settings {
                         window.focus(shell.settings_focus(page));
@@ -391,6 +393,7 @@ impl Shell {
             confirm_restore: false,
             restore_error: None,
             search_index: 0,
+            search_expanded: false,
             settings_scroll: gpui::ScrollHandle::new(),
             app: app.clone(),
             screen,
@@ -516,6 +519,7 @@ impl Shell {
     }
 
     fn select_setting(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_expanded = false;
         self.settings_search.update(cx, |input, cx| input.set_draft("", cx));
         if self.navigation.settings == Some(page) {
             window.focus(self.settings_focus(page));
@@ -586,7 +590,7 @@ impl Shell {
                 SettingsPage::More(_) => Icon::Wrench,
                 SettingsPage::Work => Icon::CalendarClock,
             }, 16., if selected { theme.foreground } else { theme.sidebar_icon }))
-            .when(f32::from(window.viewport_size().width) >= 768., |button| button.child(label))
+            .when(f32::from(window.viewport_size().width) >= 768. || self.search_expanded, |button| button.child(label))
             .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.select_setting(page, window, cx);
             }))
@@ -623,8 +627,14 @@ impl Shell {
         }
     }
 
+    fn expand_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_expanded = true;
+        self.settings_search.read(cx).focus(window);
+        cx.notify();
+    }
+
     fn settings_sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-            let compact = f32::from(window.viewport_size().width) < 768.;
+            let compact = f32::from(window.viewport_size().width) < 768. && !self.search_expanded;
             let query = self.settings_search.read(cx).draft();
             let pages = SettingsPage::matching(query);
             let searching = !query.is_empty();
@@ -636,6 +646,8 @@ impl Shell {
                     .rounded(px(METRICS.radius_md)).hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
                     .when(!searching && self.settings_search.read(cx).is_focused(window), |s| s.bg(rgba(theme.sidebar_row_hover)))
                     .child(icon(Icon::Search, 16., theme.sidebar_icon))
+                    .when(compact, |row| row.h(px(32.)).cursor_pointer()
+                        .on_click(cx.listener(|shell, _, window, cx| shell.expand_search(window, cx))))
                     .when(!compact, |row| row.child(div().flex_1().min_w_0().child(self.settings_search.clone())))
                     .when(!searching && !compact, |row| row.child(div().px_1().rounded_sm()
                         .text_xs().bg(rgba(theme.accent)).child("/")))
@@ -821,6 +833,7 @@ impl Shell {
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation.settings = None;
         self.confirm_restore = false;
+        self.search_expanded = false;
         self.settings_search.update(cx, |input, cx| input.set_draft("", cx));
         if let Some(main) = &self.live_main {
             main.read(cx).focus_chat(window, cx);
@@ -890,7 +903,7 @@ impl Shell {
                 });
         gpui::deferred(div().absolute().inset_0().flex().items_center().justify_center()
             .child(div().id("settings-scrim").absolute().inset_0().occlude()
-                .bg(rgba((theme.background & 0xffffff00) | 0x99))
+                .bg(rgba((theme.background & 0xffffff00) | 0xcc))
                 .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))))
             .child(panel)).with_priority(2).into_any_element()
     }
@@ -963,8 +976,8 @@ impl Render for Shell {
                             cx.stop_propagation();
                             return;
                         }
-                        "/" if f32::from(window.viewport_size().width) >= 768. => {
-                            shell.settings_search.read(cx).focus(window);
+                        "/" => {
+                            shell.expand_search(window, cx);
                             cx.stop_propagation();
                             return;
                         }

@@ -26,41 +26,92 @@ use crate::app::{
 /// The rows this page owns, with the contract's decoding defaults.
 /// packages/contracts/src/settings.ts `ClientSettingsSchema`.
 struct DeviceSettings {
-    notification_mode: &'static str,
     in_app_notifications: bool,
     project_grouping: bool,
-    project_order: &'static str,
     working_shelf: bool,
     confirm_unpin: bool,
     confirm_archive: bool,
     confirm_delete: bool,
     confirm_terminal_close: bool,
-    quit_shortcut: &'static str,
-    language: &'static str,
 }
 
 impl Default for DeviceSettings {
     fn default() -> Self {
         Self {
-            // NOTIFICATION_MODE_LABELS in apps/web/src/threadNotifications.ts.
-            notification_mode: "Off",
             in_app_notifications: false,
             // DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE is "repository", and
             // isProjectGroupingEnabled calls anything but "separate" enabled.
             project_grouping: true,
-            // SIDEBAR_PROJECT_SORT_ORDER_LABELS for "updated_at".
-            project_order: "Last user message",
             working_shelf: true,
             confirm_unpin: false,
             confirm_archive: false,
             confirm_delete: true,
             confirm_terminal_close: true,
-            // QUIT_CONFIRMATION_MODE_LABELS for "hold".
-            quit_shortcut: "Hold",
-            // SUPPORTED_LOCALES holds the default "en".
-            language: "English",
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Choice {
+    key: &'static str,
+    options: &'static [(&'static str, &'static str)],
+    default: &'static str,
+    width: f32,
+}
+
+const NOTIFICATIONS: Choice = Choice {
+    key: "notificationMode", width: 224., default: "off",
+    options: &[
+        ("off", "Off"), ("notifications", "Notifications only"),
+        ("sound", "Sound only"), ("notifications-and-sound", "Notifications with sound"),
+    ],
+};
+const PROJECT_ORDER: Choice = Choice {
+    key: "sidebarProjectSortOrder", width: 176., default: "updated_at",
+    options: &[("updated_at", "Last user message"), ("created_at", "Created at"), ("manual", "Manual")],
+};
+const QUIT: Choice = Choice {
+    key: "confirmQuit", width: 160., default: "hold",
+    options: &[("direct", "Direct"), ("hold", "Hold"), ("double-click", "Double press")],
+};
+const LANGUAGE: Choice = Choice {
+    key: "language", width: 160., default: "en",
+    options: &[
+        ("system", "System default"), ("en", "English"), ("de", "Deutsch"),
+        ("es", "Español"), ("fr", "Français"), ("ja", "日本語"), ("ko", "한국어"),
+        ("pl", "Polski"), ("pt-BR", "Português (Brasil)"), ("ru", "Русский"),
+        ("sv", "Svenska"), ("zh", "中文（简体）"),
+    ],
+};
+const CHOICES: [Choice; 4] = [NOTIFICATIONS, PROJECT_ORDER, QUIT, LANGUAGE];
+
+impl Choice {
+    fn selected(self, saved: &serde_json::Value) -> (&'static str, &'static str) {
+        let value = match (self.key, saved.get(self.key)) {
+            ("confirmQuit", Some(serde_json::Value::Bool(false))) => "direct",
+            (_, Some(serde_json::Value::String(value))) => value.as_str(),
+            _ => self.default,
+        };
+        self.options.iter().copied().find(|(key, _)| *key == value)
+            .unwrap_or_else(|| self.options.iter().copied()
+                .find(|(key, _)| *key == if self.key == "language" { "system" } else { self.default })
+                .expect("choice fallback exists"))
+    }
+}
+
+#[test]
+fn general_choices_decode_and_reset_each_renderer_value() {
+    for choice in CHOICES {
+        assert_eq!(choice.selected(&json!({})).0, choice.default);
+        for &(key, label) in choice.options {
+            let saved = json!({choice.key: key});
+            assert_eq!(choice.selected(&saved), (key, label));
+            let expected = if key == choice.default { json!({}) } else { json!({choice.key: choice.default}) };
+            assert_eq!(defaults_patch(&saved), expected);
+        }
+    }
+    assert_eq!(QUIT.selected(&json!({"confirmQuit":false})).1, "Direct");
+    assert_eq!(LANGUAGE.selected(&json!({"language":"unknown"})).1, "System default");
 }
 
 /// Which switch a click flips. The original addresses each row by the same id.
@@ -226,6 +277,7 @@ impl Environment {
 
 pub(crate) struct View {
     settings: DeviceSettings,
+    dropdown: super::settings_more::Dropdown,
     environment: Environment,
     switch_focus: [FocusHandle; SWITCH_COUNT],
     reset_focus: [FocusHandle; SWITCH_COUNT],
@@ -243,6 +295,11 @@ pub(crate) fn defaults_patch(saved: &serde_json::Value) -> serde_json::Value {
         let default = toggle.stored(defaults.value(toggle));
         if saved.get(toggle.key()).is_some_and(|current| current != &default) {
             patch[toggle.key()] = default;
+        }
+    }
+    for choice in CHOICES {
+        if saved.get(choice.key).is_some_and(|value| value != choice.default) {
+            patch[choice.key] = json!(choice.default);
         }
     }
     for (key, default) in [("timestampFormat", "locale"), ("nativeTheme", "t3-code"), ("nativeLightTheme", "t3-code"), ("nativeDarkTheme", "t3-code")] {
@@ -351,6 +408,43 @@ fn activation_key(key: &str, held: bool, modified: bool) -> bool {
 }
 
 impl View {
+    fn choice(&self, choice: Choice, saved: &serde_json::Value, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        use crate::app::icons::{Icon, icon};
+        let writable = self.environment.allows_changes();
+        let (current, label) = choice.selected(saved);
+        let options = choice.options.iter().map(|&(value, name)| {
+            (name.to_owned(), json!({choice.key: value}))
+        }).collect();
+        let menu = super::settings_more::choice_menu(
+            choice.key, options, label.to_owned(), choice.width, writable, theme, self.dropdown,
+            |view: &mut Self| &mut view.dropdown, Self::save_choice, cx,
+        );
+        if current == choice.default || !writable { return menu; }
+        let reset = div().id(gpui::SharedString::from(format!("reset-{}", choice.key)))
+            .focusable().tab_stop(true).cursor_pointer().p_1().rounded_md()
+            .hover(|s| s.bg(rgba(theme.accent)))
+            .focus(|s| s.bg(rgba(theme.accent)))
+            .child(icon(Icon::RotateCcw, 14., theme.icon_muted))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.save_choice(json!({choice.key: choice.default}), cx);
+            }))
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                if activation_key(&event.keystroke.key, event.is_held, event.keystroke.modifiers.number_of_modifiers() != 0) {
+                    view.save_choice(json!({choice.key: choice.default}), cx);
+                    cx.stop_propagation();
+                }
+            }));
+        div().flex().items_center().gap_2().child(reset).child(menu).into_any_element()
+    }
+
+    fn save_choice(&mut self, patch: serde_json::Value, cx: &mut Context<Self>) {
+        if !self.environment.allows_changes() { return; }
+        if let Err(error) = crate::app::client_settings::update(cx, &patch) {
+            eprintln!("Could not save device preference: {error}");
+        }
+        cx.notify();
+    }
+
     fn reset_confirmation(
         &mut self,
         toggle: Toggle,
@@ -616,6 +710,7 @@ impl Screen for View {
         let Some(client) = app.client.clone() else {
             return Self {
                 settings: saved,
+                dropdown: None,
                 environment: Environment::Unavailable("The server is not connected.".into()),
                 switch_focus,
                 reset_focus,
@@ -637,6 +732,7 @@ impl Screen for View {
         .detach();
         Self {
             settings: saved,
+            dropdown: None,
             environment: Environment::Reading,
             switch_focus,
             reset_focus,
@@ -649,7 +745,7 @@ impl Screen for View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
-        let settings = &self.settings;
+        let settings = crate::app::client_settings::current(cx);
         let notifications = widgets::settings_section(
             theme,
             "Notifications",
@@ -658,7 +754,7 @@ impl Render for View {
                     theme,
                     "Thread notifications",
                     "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.",
-                    widgets::select(theme, settings.notification_mode, 224.),
+                    self.choice(NOTIFICATIONS, settings.values(), theme, cx),
                 ),
                 self.switch_row(
                     theme,
@@ -689,7 +785,7 @@ impl Render for View {
                     theme,
                     "Project order",
                     "Order of projects in the sidebar project picker and command palette.",
-                    widgets::select(theme, settings.project_order, 176.),
+                    self.choice(PROJECT_ORDER, settings.values(), theme, cx),
                 ),
                 self.switch_row(
                     theme,
@@ -749,7 +845,7 @@ impl Render for View {
                     theme,
                     "Quit shortcut",
                     "Hold mode also quits on two quick presses.",
-                    widgets::select(theme, settings.quit_shortcut, 160.),
+                    self.choice(QUIT, settings.values(), theme, cx),
                 ),
             ],
         )
@@ -762,7 +858,7 @@ impl Render for View {
                     theme,
                     "Language",
                     "System default follows your browser or OS language.",
-                    widgets::select(theme, settings.language, 160.),
+                    self.choice(LANGUAGE, settings.values(), theme, cx),
                 ),
                 widgets::settings_row(
                     theme,

@@ -93,8 +93,7 @@ pub(crate) struct View {
     route: &'static str,
     base_directory: Entity<crate::composer::Composer>,
     providers: Option<Entity<crate::live::server_config::ServerConfig>>,
-    dropdown: Option<(&'static str, usize)>,
-    menu_focus: gpui::FocusHandle,
+    dropdown: Dropdown,
     advanced: bool,
     settings: Value,
     local: Value,
@@ -132,7 +131,6 @@ impl Screen for View {
             access: None,
             route: "threads",
             dropdown: None,
-            menu_focus: cx.focus_handle(),
             advanced: false,
             settings: json!({}),
             local: json!({}),
@@ -158,6 +156,84 @@ impl Screen for View {
         view.read_settings(cx);
         view
     }
+}
+
+pub(super) type Dropdown = Option<(&'static str, usize)>;
+
+/// Keep focus on the trigger so tab traversal works with the popup open or closed.
+pub(super) fn choice_menu<V: 'static>(
+    id: &'static str,
+    options: Vec<(String, Value)>,
+    label: String,
+    width: f32,
+    writable: bool,
+    theme: Theme,
+    dropdown: Dropdown,
+    state: fn(&mut V) -> &mut Dropdown,
+    save: impl Fn(&mut V, Value, &mut Context<V>) + Copy + 'static,
+    cx: &Context<V>,
+) -> AnyElement {
+    let mut trigger = div().id(SharedString::from(format!("select-{id}")))
+        .relative().child(widgets::select(theme, &label, width));
+    if !writable || options.is_empty() { return trigger.opacity(0.5).into_any_element(); }
+    let current = options.iter().position(|(name, _)| *name == label).unwrap_or(0);
+    let n = options.len();
+    let active = dropdown.filter(|entry| entry.0 == id).map(|entry| entry.1.min(n - 1));
+    trigger = trigger.focusable().tab_stop(true).cursor_pointer()
+        .rounded(px(METRICS.radius_lg))
+        .focus(|f| f.shadow(vec![gpui::BoxShadow {
+            color: rgba(theme.ring).into(), spread_radius: px(2.),
+            offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.),
+        }]))
+        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |view, _, _, cx| {
+            *state(view) = active.is_none().then_some((id, current));
+            cx.notify();
+        }));
+    if let Some(highlight) = active {
+        let rows = options.iter().enumerate().map(|(index, (name, value))| {
+            let patch = value.clone();
+            div().id((id, index)).flex().items_center().justify_between().px_2().py_1()
+                .rounded_md().text_sm().cursor_pointer()
+                .when(index == highlight, |row| row.bg(rgba(theme.accent)))
+                .hover(|row| row.bg(rgba(theme.accent)))
+                .child(name.clone())
+                .when(index == current, |row| row.child(icon(Icon::Check, 14., theme.icon_muted)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    *state(view) = None;
+                    save(view, patch.clone(), cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }))
+        }).collect::<Vec<_>>();
+        let menu = div().id("setting-options").occlude().max_h(px(220.)).overflow_y_scroll()
+            .w(px(234.)).p_1().rounded_lg().shadow_lg().border_1()
+            .bg(rgba(theme.popover)).border_color(rgba(theme.border))
+            .children(rows)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(move |view, _, _, cx| {
+                *state(view) = None;
+                cx.notify();
+            }));
+        let popup = div().absolute().right_0().top_full().mt_1()
+            .child(gpui::anchored().anchor(gpui::Corner::TopRight).child(menu));
+        trigger = trigger.child(gpui::deferred(popup).with_priority(4));
+    }
+    trigger.on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
+        let key = event.keystroke.key.as_str();
+        match (key, active) {
+            ("tab" | "escape", Some(_)) => *state(view) = None,
+            ("down" | "up" | "enter" | "space", None) => *state(view) = Some((id, current)),
+            ("down", Some(i)) => *state(view) = Some((id, (i + 1) % n)),
+            ("up", Some(i)) => *state(view) = Some((id, (i + n - 1) % n)),
+            ("enter" | "space", Some(i)) => {
+                *state(view) = None;
+                save(view, options[i].1.clone(), cx);
+            }
+            _ => return,
+        }
+        cx.notify();
+        if key != "tab" { cx.stop_propagation(); }
+    })).into_any_element()
 }
 
 impl View {
@@ -401,56 +477,11 @@ impl View {
 
     fn choice(&self, id: &'static str, options: Vec<(String, Value)>, label: String, local: bool,
         writable: bool, theme: Theme, cx: &Context<Self>) -> AnyElement {
-        let current = options.iter().position(|(name, _)| *name == label).unwrap_or(0);
-        let active = self.dropdown.filter(|entry| entry.0 == id).map(|entry| entry.1);
-        let mut trigger = div().id(SharedString::from(format!("select-{id}")))
-            .relative().child(widgets::select(theme, &label, 160.));
-        if !writable || options.is_empty() { return trigger.opacity(0.5).into_any_element(); }
-        trigger = trigger.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
-            window.focus(&view.menu_focus);
-            view.dropdown = Some((id, current));
-            cx.notify();
-        }));
-        if let Some(highlight) = active {
-            let highlight = highlight.min(options.len() - 1);
-            let rows = options.iter().enumerate().map(|(index, (name, value))| {
-                let patch = value.clone();
-                div().id((id, index)).flex().items_center().justify_between().px_2().py_1()
-                    .rounded_md().text_sm().cursor_pointer()
-                    .when(index == highlight, |row| row.bg(rgba(theme.accent)))
-                    .hover(|row| row.bg(rgba(theme.accent)))
-                    .child(name.clone())
-                    .when(index == current, |row| row.child(icon(Icon::Check, 14., theme.icon_muted)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.dropdown = None;
-                        if local { view.save_local(patch.clone(), cx); } else { view.save(patch.clone(), cx); }
-                        cx.stop_propagation();
-                    }))
-            }).collect::<Vec<_>>();
-            let menu = div().id("setting-options").absolute().right_0().top_full().mt_1()
-                .occlude().max_h(px(220.)).overflow_y_scroll().w(px(234.)).p_1().rounded_lg().shadow_lg().border_1()
-                .bg(rgba(theme.popover)).border_color(rgba(theme.border))
-                .track_focus(&self.menu_focus).children(rows)
-                .on_mouse_down_out(cx.listener(|view, _, _, cx| { view.dropdown = None; cx.notify(); }))
-                .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
-                    let n = options.len();
-                    match event.keystroke.key.as_str() {
-                        "escape" => view.dropdown = None,
-                        "down" => view.dropdown = Some((id, (highlight + 1) % n)),
-                        "up" => view.dropdown = Some((id, (highlight + n - 1) % n)),
-                        "enter" => {
-                            view.dropdown = None;
-                            let patch = options[highlight].1.clone();
-                            if local { view.save_local(patch, cx); } else { view.save(patch, cx); }
-                        }
-                        _ => return,
-                    }
-                    cx.notify();
-                    cx.stop_propagation();
-                }));
-            trigger = trigger.child(gpui::deferred(menu).with_priority(4));
-        }
-        trigger.into_any_element()
+        choice_menu(id, options, label, 160., writable, theme, self.dropdown,
+            |view: &mut Self| &mut view.dropdown,
+            move |view, patch, cx| {
+                if local { view.save_local(patch, cx); } else { view.save(patch, cx); }
+            }, cx)
     }
 
     fn server_page(&self, page: &'static Page, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

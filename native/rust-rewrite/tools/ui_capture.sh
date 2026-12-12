@@ -22,7 +22,7 @@ for tool in Xvfb openbox xdotool import convert xdpyinfo xprop; do
 done
 
 display_file=$(mktemp)
-Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3>"$display_file" >/dev/null 2>&1 &
+Xvfb -noreset -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3>"$display_file" >/dev/null 2>&1 &
 xvfb=$!
 app=
 wm=
@@ -44,7 +44,7 @@ done
 read -r display_number < "$display_file" || { echo 'Xvfb failed to allocate a display' >&2; exit 1; }
 export DISPLAY=":$display_number"
 xdpyinfo >/dev/null 2>&1 || { echo "Xvfb never came up on $DISPLAY" >&2; exit 1; }
-openbox >/dev/null 2>&1 &
+openbox >/dev/null &
 wm=$!
 # Opening the GPUI window before Openbox owns the display can leave it black.
 for _ in $(seq 1 50); do
