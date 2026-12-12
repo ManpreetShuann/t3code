@@ -51,6 +51,9 @@ const MAX_ATTEMPTS: u32 = 5;
 /// `START_GAVE_UP_MESSAGE` in `ProviderTurnStartService.ts`.
 const START_GAVE_UP_MESSAGE: &str = "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
 
+#[path = "steer_recovery.rs"]
+mod steer_recovery;
+
 const ADAPTER_DRIVER: &str = "acp";
 
 struct Live {
@@ -244,7 +247,7 @@ pub(super) async fn run_next(outbox: &SqliteOutbox, state_dir: &Path) -> Stored<
         return Ok(false);
     }
     let store = sqlite_store::shared(state_dir)?;
-    if deliver_control(&runtime, &store, outbox).await? {
+    if deliver_control(&runtime, &store, outbox, state_dir).await? {
         return Ok(true);
     }
     let candidates =
@@ -1192,6 +1195,7 @@ async fn deliver_control(
     runtime: &AcpRuntime,
     store: &SqliteEngineStore,
     outbox: &SqliteOutbox,
+    state_dir: &Path,
 ) -> Stored<bool> {
     let pending = store.read(|sql| {
         let mut stmt = sql.prepare(
@@ -1258,6 +1262,11 @@ async fn deliver_control(
         let delivered = if steer {
             let input = steer_input(store, &row, &instance, provider_thread);
             let Ok(input) = input else {
+                if let Some(run) = steer_recovery::recover(store, &row, false).await {
+                    outbox.succeed(&row.id, &worker_id).await?;
+                    run_ended(state_dir, &thread, &run, false).await;
+                    return Ok(true);
+                }
                 outbox
                     .fail(
                         &row.id,
@@ -1279,8 +1288,16 @@ async fn deliver_control(
             session.interrupt_turn(input).await
         };
         match delivered {
-            Ok(()) => outbox.succeed(&row.id, &worker_id).await?,
-            Err(error) => outbox.fail(&row.id, &worker_id, &error.message).await?,
+            Ok(()) => { outbox.succeed(&row.id, &worker_id).await?; }
+            Err(error) if steer && error.tag == "ProviderAdapterSteerDeclinedError" => {
+                if let Some(run) = steer_recovery::recover(store, &row, true).await {
+                    outbox.succeed(&row.id, &worker_id).await?;
+                    run_ended(state_dir, &thread, &run, false).await;
+                } else {
+                    outbox.fail(&row.id, &worker_id, &error.message).await?;
+                }
+            }
+            Err(error) => { outbox.fail(&row.id, &worker_id, &error.message).await?; }
         };
         return Ok(true);
     }
@@ -1354,7 +1371,10 @@ fn steer_input(
         "createdBy": message["createdBy"],
         "creationSource": message["creationSource"],
     });
-    if let Some(task) = message.get("scheduledTaskId").filter(|task| !task.is_null()) {
+    if let Some(task) = message
+        .get("scheduledTaskId")
+        .filter(|task| !task.is_null())
+    {
         prompt["scheduledTaskId"] = task.clone();
     }
     let mut rest = Map::new();

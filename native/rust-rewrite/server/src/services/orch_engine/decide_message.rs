@@ -282,7 +282,7 @@ fn reorder(mut input: DecideInput<'_>) -> Decided {
     Ok(plan)
 }
 
-/// Plain owner-authored queued text edits, preserving all attached files.
+/// Owner edits can pin a model and retain or remove the message’s existing uploads.
 fn edit(mut input: DecideInput<'_>) -> Decided {
     let command = input.command;
     let reject = || Rejection::Dispatch {
@@ -302,12 +302,7 @@ fn edit(mut input: DecideInput<'_>) -> Decided {
     // Until the original goal parser and provider policy are ported, leave
     // slash edits unavailable. Preserve untrimmed text in the actual event.
     let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || ["modelSelection", "context", "attachments"]
-            .iter()
-            .any(|key| command.body().get(*key).is_some())
-    {
+    if trimmed.is_empty() || trimmed.starts_with('/') || command.field("context").is_some() {
         return Err(reject());
     }
     let run_id = command.str_field("runId").map_err(|_| reject())?;
@@ -374,11 +369,70 @@ fn edit(mut input: DecideInput<'_>) -> Decided {
         return Err(reject());
     }
 
+    use super::effect::{EffectRequest, PendingEffect};
+    use crate::services::server_misc::attachments::{parse_thread_segment, to_safe_thread_segment};
     let mut plan = Plan::accepted();
+    if let Some(attachments) = command.field("attachments") {
+        let kept = attachments.as_array().ok_or_else(reject)?;
+        let old = message["attachments"].as_array().ok_or_else(reject)?;
+        let mut ids = HashSet::new();
+        // A client cannot introduce an arbitrary disk reference or change an upload's metadata.
+        for file in kept {
+            if !old.contains(file) || !ids.insert(field(file, "id").ok_or_else(reject)?) {
+                return Err(reject());
+            }
+        }
+        let segment = to_safe_thread_segment(thread);
+        let dropped: Vec<_> = old
+            .iter()
+            .filter_map(|file| field(file, "id"))
+            .filter(|id| {
+                !ids.contains(id) && segment.is_some() && parse_thread_segment(id) == segment
+            })
+            .collect();
+        if !dropped.is_empty() {
+            let request = EffectRequest::decode(&json!({
+                "type":"attachment.cleanup","attachmentIds":dropped,"skipReferenced":true
+            }))
+            .map_err(|_| reject())?;
+            plan.effects.push(PendingEffect::deterministic(
+                command.command_id().clone(),
+                command.thread_id().clone(),
+                request,
+            ));
+        }
+    }
+    if let Some(raw) = command.field("modelSelection") {
+        let selection = super::provider_switch::decode_selection(raw).ok_or_else(reject)?;
+        if field(&selection, "instanceId") != Some(provider) {
+            return Err(reject());
+        }
+        let mut updated = run.clone();
+        updated["modelSelection"] = selection;
+        let mut base = input.base().with_run(RunId::new(run_id));
+        base.provider_instance_id = Some(ProviderInstanceId::new(provider));
+        if let Some(node) = node {
+            base = base.with_node(NodeId::new(node));
+        }
+        plan.events.push(DomainEvent::new(
+            base,
+            EventKind::parse("run.updated").expect("run update"),
+            updated,
+        ));
+    }
     for (kind, row) in std::iter::once(("message.updated", message))
         .chain(item.map(|item| ("turn-item.updated", item)))
     {
         let mut payload = row.clone();
+        if let Some(attachments) = command.field("attachments") {
+            payload["attachments"] = attachments.clone();
+        }
+        if kind == "message.updated" && command.field("modelSelection").is_some() {
+            payload
+                .as_object_mut()
+                .ok_or_else(reject)?
+                .remove("followsThreadSelection");
+        }
         payload["text"] = Value::from(text);
         payload["updatedAt"] = Value::from(input.now.as_str());
         let mut base = input.base().with_run(RunId::new(run_id));

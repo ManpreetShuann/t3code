@@ -172,7 +172,7 @@ fn decide_edit(state: &ThreadState, text: Value, extra: Value) -> (Decided, usiz
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     let command = ServerCommand::decode_client(&body).unwrap();
-    let mut ids = IdAllocator::seeded(["event-msg", "event-item"]);
+    let mut ids = IdAllocator::seeded(["event-msg", "event-item", "event-third"]);
     let answer = decide_message::decide(DecideInput {
         state,
         command: &command,
@@ -236,7 +236,10 @@ fn queued_edit_rejects_unsupported_inputs_before_allocating_ids() {
         (json!(" \t"), json!({})),
         (json!(null), json!({})),
         (json!(" \u{feff}/goal clear"), json!({})),
-        (json!("new"), json!({"attachments":[]})),
+        (
+            json!("new"),
+            json!({"attachments":[{"id":"another-thread"}]}),
+        ),
         (json!("new"), json!({"context":{}})),
         (json!("new"), json!({"modelSelection":{}})),
     ] {
@@ -800,4 +803,39 @@ mod dispatch {
             "effect:command-1:thread-title.generate"
         );
     }
+}
+
+#[test]
+fn edit_can_remove_owned_uploads_and_pin_the_queued_model() {
+    let mut state = editable();
+    let id =
+        t3_native_server::services::server_misc::attachments::create_id("thread-1", Some("txt"))
+            .unwrap();
+    state.messages[1]["attachments"][0]["id"] = json!(id);
+    state.turn_items[0]["attachments"] = state.messages[1]["attachments"].clone();
+    let (result, n) = decide_edit(
+        &state,
+        json!("revision"),
+        json!({"attachments":[],
+        "modelSelection":{"instanceId":"provider-1","model":"new-model"}}),
+    );
+    let plan = result.unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(
+        plan.events[0].payload["modelSelection"]["model"],
+        "new-model"
+    );
+    assert!(
+        plan.events[1]
+            .payload
+            .get("followsThreadSelection")
+            .is_none()
+    );
+    for e in &plan.events[1..] {
+        assert_eq!(e.payload["attachments"], json!([]));
+    }
+    assert_eq!(
+        plan.effects[0].request.to_wire(),
+        json!({"type":"attachment.cleanup","attachmentIds":[id],"skipReferenced":true})
+    );
 }
