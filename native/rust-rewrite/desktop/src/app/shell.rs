@@ -208,6 +208,8 @@ pub(crate) struct Shell {
     more_focus: std::collections::HashMap<&'static str, FocusHandle>,
     work_focus: FocusHandle,
     settings_search: Entity<Composer>,
+    confirm_restore: bool,
+    restore_error: Option<String>,
     search_index: usize,
     settings_scroll: gpui::ScrollHandle,
     sample_focus: FocusHandle,
@@ -386,6 +388,8 @@ impl Shell {
         }).detach();
         Self {
             settings_search,
+            confirm_restore: false,
+            restore_error: None,
             search_index: 0,
             settings_scroll: gpui::ScrollHandle::new(),
             app: app.clone(),
@@ -481,6 +485,8 @@ impl Shell {
     }
 
     fn toggle_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_restore = false;
+        self.restore_error = None;
         let opening = self.navigation.settings != Some(page);
         if let Some(store) = &self.app.live {
             self.app.client = store.read(cx).client();
@@ -814,11 +820,39 @@ impl Shell {
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation.settings = None;
+        self.confirm_restore = false;
         self.settings_search.update(cx, |input, cx| input.set_draft("", cx));
         if let Some(main) = &self.live_main {
             main.read(cx).focus_chat(window, cx);
         }
         cx.notify();
+    }
+
+    fn restore_control(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let saved = super::client_settings::current(cx);
+        let patch = screens::settings_general::defaults_patch(saved.values());
+        let enabled = patch != serde_json::json!({});
+        div().id("restore-device").flex().items_center().gap_1().px_2().h(px(24.)).rounded_md()
+            .text_xs().opacity(if enabled { 1. } else { 0.5 })
+            .child(icon(Icon::RotateCcw, 14., theme.icon_muted))
+            .child(if self.confirm_restore { "Confirm restore" } else { "Restore device defaults" })
+            .when(enabled, |button| button.cursor_pointer().hover(|s| s.bg(rgba(theme.accent)))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if !shell.confirm_restore {
+                        shell.confirm_restore = true;
+                        cx.notify();
+                        return;
+                    }
+                    shell.confirm_restore = false;
+                    shell.restore_error = super::client_settings::update(cx, &patch).err();
+                    let mode = appearance::selected(cx);
+                    theme::install(cx, Theme::of(mode, window.appearance()));
+                    shell.more_screen = None;
+                    shell.appearance_screen = None;
+                    shell.general_screen = screens::open(SettingsPage::General.screen_id(), &shell.app, window, cx);
+                    window.refresh();
+                    cx.notify();
+                }))).into_any_element()
     }
 
     fn settings_modal(&self, page: SettingsPage, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -832,16 +866,23 @@ impl Shell {
             .text_color(rgba(theme.muted_foreground))
             .child("Settings").child("/")
             .child(div().flex_1().min_w_0().truncate().text_color(rgba(theme.foreground)).child(page.label()))
+            .when(page == SettingsPage::General && width >= 768., |header| header.child(self.restore_control(theme, cx)))
             .child(div().id("close-settings").size(px(32.)).rounded_md().cursor_pointer()
                 .flex().items_center().justify_center().hover(|s| s.bg(rgba(theme.accent)))
                 .child(icon(Icon::X, 16., theme.icon_muted))
                 .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))));
         let panel = div().id("settings-modal").flex().occlude().overflow_hidden()
             .bg(rgba(theme.background)).text_color(rgba(theme.foreground))
-            .when(inset > 0., |panel| panel.rounded(px(16.)).border_1().border_color(rgba(theme.border)).shadow_2xl())
+            .when(inset > 0., |panel| panel.rounded(px(16.)).border_1().border_color(rgba(theme.border)).shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.4), offset: gpui::point(px(0.), px(25.)),
+                blur_radius: px(50.), spread_radius: px(-12.),
+            }]))
             .child(self.settings_sidebar(theme, window, cx))
             .child(div().flex().flex_col().flex_1().min_w_0().min_h_0()
-                .child(header).child(self.body(theme)))
+                .child(header)
+                .when_some(self.restore_error.clone(), |body, error| body.child(div().text_xs()
+                    .text_color(rgba(theme.error)).child(error)))
+                .child(self.body(theme)))
             .with_animation("settings-open", Animation::new(std::time::Duration::from_millis(150))
                 .with_easing(gpui::ease_out_quint()), move |panel, t| {
                     let scale = 0.985 + 0.015 * t;
@@ -992,8 +1033,8 @@ mod tests {
 
     #[test]
     fn settings_switching_preserves_the_primary_route() {
-        let (primary, mut nav) = Navigation::initial("settings-secrets", false);
-        assert_eq!(primary, "settings-secrets");
+        let (primary, mut nav) = Navigation::initial("sample-attachments", false);
+        assert_eq!(primary, "sample-attachments");
         assert_eq!(nav.settings, None);
         nav.toggle_settings(SettingsPage::General);
         assert_eq!(nav.settings, Some(SettingsPage::General));
@@ -1002,6 +1043,15 @@ mod tests {
         nav.toggle_settings(SettingsPage::Appearance);
         assert_eq!(nav.settings, None);
         assert!(!nav.sample);
+    }
+
+    #[test]
+    fn every_settings_alias_opens_its_own_section() {
+        for &(id, route) in screens::settings_more::ROUTES {
+            let (primary, nav) = Navigation::initial(id, false);
+            assert_eq!(primary, DEFAULT_SCREEN);
+            assert_eq!(nav.settings, Some(SettingsPage::More(route)));
+        }
     }
 
     #[test]

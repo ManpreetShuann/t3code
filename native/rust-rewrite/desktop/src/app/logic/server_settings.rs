@@ -309,7 +309,6 @@ pub(crate) const PAGES: &[Page] = &[
             Section {
                 title: "Diffs",
                 fields: &[
-                    local_choice("diff-color-scheme", &["diffColorScheme"], DIFF_COLORS, "red-green"),
                     local_choice("diff-layout", &["diffLayout"], DIFF_LAYOUTS, "stacked"),
                     local_switch("hide-whitespace-changes", &["diffIgnoreWhitespace"], true),
                     Field {
@@ -319,11 +318,16 @@ pub(crate) const PAGES: &[Page] = &[
                         description: None,
                         local: true,
                     },
+                    local_choice("diff-color-scheme", &["diffColorScheme"], DIFF_COLORS, "red-green"),
                 ],
             },
             Section {
                 title: "Pull requests",
-                fields: &[local_switch("proactive-panels", &["proactivePanelsEnabled"], false)],
+                fields: &[
+                    local_switch("proactive-panels", &["proactivePanelsEnabled"], false),
+                    described(local_switch("pull-request-links-open-in-app", &["pullRequestLinksOpenInApp"], true),
+                        "Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host."),
+                ],
             },
         ],
     },

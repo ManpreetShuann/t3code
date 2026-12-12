@@ -1,0 +1,81 @@
+import { SettingsScopeProvider } from "./SettingsScopeContext";
+import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
+import { SidebarProvider } from "../ui/sidebar";
+import { SettingsSidebarNav } from "./SettingsSidebarNav";
+
+vi.mock("./useAvailableSettingsSearchItems", () => ({
+  useAvailableSettingsSearchItems: () => [
+    { id: "theme", title: "Theme", to: "/settings/appearance" },
+  ],
+  useHasSecretProvidersEnvironment: () => false,
+}));
+vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
+import "../../index.css";
+import {
+  GeneralSettingsPanel,
+  ChatSettingsPanel,
+  DiffsSettingsPanel,
+  ThreadsSettingsPanel,
+} from "./SettingsPanels";
+import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
+import { AppearanceSettingsPanel } from "./AppearanceSettingsPanel";
+import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
+import { Button } from "../ui/button";
+import { RotateCcwIcon } from "lucide-react";
+const panels = {
+  general: GeneralSettingsPanel,
+  appearance: AppearanceSettingsPanel,
+  keybindings: KeybindingsSettingsPanel,
+  chat: ChatSettingsPanel,
+  diffs: DiffsSettingsPanel,
+  threads: ThreadsSettingsPanel,
+};
+for (const [id, Panel] of Object.entries(panels)) {
+  for (const theme of ["dark", "light"]) {
+    it(id + " " + theme, async () => {
+      const route = "/settings/" + id;
+      await page.viewport(1100, 775);
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      await using screen = await render(
+        <SidebarProvider defaultOpen>
+          <SettingsScopeProvider search={{}} onChange={() => {}}>
+            <AppRouteModal label="Settings">
+              <div className="relative flex min-h-0 flex-1">
+                <SettingsSidebarNav pathname={route} />
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
+                    <SettingsBreadcrumb pathname={route} />
+                    <div className="ms-auto flex shrink-0 items-center gap-1">
+                      {id === "general" && (
+                        <Button size="xs" variant="ghost" disabled>
+                          <RotateCcwIcon className="size-3.5" />
+                          Restore device defaults
+                        </Button>
+                      )}
+                      <AppRouteModalClose />
+                    </div>
+                  </header>
+                  <Panel />
+                </div>
+              </div>
+            </AppRouteModal>
+          </SettingsScopeProvider>
+        </SidebarProvider>,
+        { router: route },
+      );
+      await expect.element(page.getByRole("combobox", { name: "Search settings" })).toBeVisible();
+      await document.fonts.ready;
+      await Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getTiming().iterations === 1)
+          .map((a) => a.finished.catch(() => {})),
+      );
+      await page.screenshot({ path: "t3ref-" + id + "-" + theme + ".png" });
+    });
+  }
+}

@@ -215,6 +215,17 @@ fn a_stream_keeps_arriving_because_every_chunk_is_acknowledged() {
         .recv_blocking()
         .expect("the owner session may open a terminal");
     let attached = client.stream("terminal.attach", terminal.clone());
+    // A write before attachment can be included in the initial history.
+    // Wait for that snapshot so the echo requires a subsequent delivery.
+    let deadline = Instant::now() + STREAM_DEADLINE;
+    loop {
+        match attached.try_next() {
+            Some(StreamEvent::Chunk(_)) => break,
+            Some(StreamEvent::End(end)) => panic!("attach ended before the snapshot: {end:?}"),
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            None => panic!("terminal attach did not send its initial snapshot"),
+        }
+    }
     client
         .request(
             "terminal.write",
@@ -224,10 +235,14 @@ fn a_stream_keeps_arriving_because_every_chunk_is_acknowledged() {
         .expect("the terminal accepts input");
 
     let deadline = Instant::now() + STREAM_DEADLINE;
-    let mut chunks = 0_usize;
+    let mut chunks = 1_usize;
     let mut echoed = false;
     while Instant::now() < deadline && !echoed {
-        match attached.next_blocking() {
+        let Some(event) = attached.try_next() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        match event {
             StreamEvent::Chunk(value) => {
                 chunks += 1;
                 echoed = value.to_string().contains("rust-42");

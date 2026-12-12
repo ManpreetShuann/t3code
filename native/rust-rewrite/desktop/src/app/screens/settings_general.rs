@@ -233,6 +233,46 @@ pub(crate) struct View {
     time_format_focus: FocusHandle,
 }
 
+/// Restore only preferences owned by native device settings. Server values,
+/// credentials and unrelated keys in the shared file must stay untouched.
+pub(crate) fn defaults_patch(saved: &serde_json::Value) -> serde_json::Value {
+    use crate::app::logic::{appearance_interface::Row, server_settings::PAGES};
+    let mut patch = json!({});
+    let defaults = DeviceSettings::default();
+    for toggle in Toggle::ALL {
+        let default = toggle.stored(defaults.value(toggle));
+        if saved.get(toggle.key()).is_some_and(|current| current != &default) {
+            patch[toggle.key()] = default;
+        }
+    }
+    for (key, default) in [("timestampFormat", "locale"), ("nativeTheme", "t3-code")] {
+        if saved.get(key).is_some_and(|value| value != default) {
+            patch[key] = json!(default);
+        }
+    }
+    for row in Row::ALL {
+        if !row.is_default(saved) {
+            crate::app::client_settings::merge(&mut patch, &row.reset());
+        }
+    }
+    for field in PAGES.iter().flat_map(|page| page.sections).flat_map(|section| section.fields) {
+        if field.local && !field.is_default(saved) {
+            crate::app::client_settings::merge(&mut patch, &field.reset_patch());
+        }
+    }
+    patch
+}
+
+#[test]
+fn restore_changes_only_owned_device_preferences() {
+    let mut saved = json!({"confirmThreadDelete":false, "nativeTheme":"grove",
+        "enableAgentDeviceAccess":true, "other":"keep", "diffLayout":"split"});
+    let patch = defaults_patch(&saved);
+    assert_eq!(patch, json!({"confirmThreadDelete":true, "nativeTheme":"t3-code", "diffLayout":"stacked"}));
+    crate::app::client_settings::merge(&mut saved, &patch);
+    assert_eq!(defaults_patch(&saved), json!({}));
+}
+
 impl DeviceSettings {
     /// The saved device settings over the defaults.
     fn from_client(values: &serde_json::Value) -> Self {

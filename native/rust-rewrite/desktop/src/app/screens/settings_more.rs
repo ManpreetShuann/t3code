@@ -9,7 +9,7 @@
 //! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
 //! patches and are gated on the scope the server checks for that patch.
 //!
-//! Gaps: select rows show every option as a button instead of opening a menu;
+//! Gaps:
 //! the Voice page has no microphone list, destination, language list, model
 //! browser or cloud key entry (audio capture is not available); the open source
 //! licenses page is not ported because its manifest is a web build artifact.
@@ -18,6 +18,7 @@ mod projects;
 mod secrets;
 mod system;
 mod task_form;
+mod thread_defaults;
 mod tools;
 mod traces;
 
@@ -90,6 +91,11 @@ pub(crate) struct View {
     live: Option<Entity<LiveStore>>,
     access: Option<Entity<crate::app::connections_panel::ConnectionsPanel>>,
     route: &'static str,
+    base_directory: Entity<crate::composer::Composer>,
+    providers: Option<Entity<crate::live::server_config::ServerConfig>>,
+    dropdown: Option<(&'static str, usize)>,
+    menu_focus: gpui::FocusHandle,
+    advanced: bool,
     settings: Value,
     local: Value,
     load: Load,
@@ -113,11 +119,21 @@ impl Screen for View {
     const TITLE: &'static str = "Settings";
 
     fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let base_directory = cx.new(|cx| crate::composer::Composer::search("~/", cx));
+        cx.subscribe(&base_directory, |view, input, _: &crate::composer::SendRequested, cx| {
+            let path = input.read(cx).draft().trim().to_owned();
+            view.save(json!({"addProjectBaseDirectory":path}), cx);
+        }).detach();
         let mut view = Self {
+            base_directory,
+            providers: None,
             client: app.client.clone(),
             live: app.live.clone(),
             access: None,
             route: "threads",
+            dropdown: None,
+            menu_focus: cx.focus_handle(),
+            advanced: false,
             settings: json!({}),
             local: json!({}),
             load: Load::Loading,
@@ -156,6 +172,8 @@ impl View {
             let _ = view.update(cx, |view, cx| {
                 match answer {
                     Ok(settings) => {
+                        let path = settings["addProjectBaseDirectory"].as_str().unwrap_or("");
+                        view.base_directory.update(cx, |input, cx| input.set_draft(path, cx));
                         view.settings = settings;
                         view.load = Load::Ready;
                     }
@@ -208,7 +226,14 @@ impl View {
     }
 
     pub(crate) fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
+        if route == "threads" && self.providers.is_none() && let Some(store) = self.live.clone() {
+            let config = cx.new(|cx| crate::live::server_config::ServerConfig::new(store, cx));
+            cx.observe(&config, |_, _, cx| cx.notify()).detach();
+            self.providers = Some(config);
+        }
         self.route = route;
+        self.dropdown = None;
+        self.advanced = false;
         self.problem = None;
         self.confirm = None;
         if route == "scheduled-tasks" && self.scheduled.is_none() {
@@ -358,39 +383,74 @@ impl View {
                 );
                 controls.push(step("more", "+", value + NUMBER_STEP, value < max, cx));
             }
-            Kind::Flag { yes, no, .. } => {
-                let on = field.on(settings);
-                for (value, label) in [(false, no), (true, yes)] {
-                    controls.push(
-                        div()
-                            .id(SharedString::from(format!("flag-{id}-{value}")))
-                            .when(writable, |element| {
-                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(value)), cx)))
-                            })
-                            .when(!writable, |element| element.opacity(0.5))
-                            .child(widgets::button(theme, label, on == value))
-                            .into_any_element(),
-                    );
-                }
-            }
-            Kind::Choice { options, .. } => {
-                let current = field.text(settings);
-                for (value, label, _) in options {
-                    let active = *value == current;
-                    controls.push(
-                        div()
-                            .id(SharedString::from(format!("choice-{id}-{value}")))
-                            .when(writable, |element| {
-                                element.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| view.save_field(field, field.patch(json!(value)), cx)))
-                            })
-                            .when(!writable, |element| element.opacity(0.5))
-                            .child(widgets::button(theme, label, active))
-                            .into_any_element(),
-                    );
-                }
+            Kind::Flag { .. } | Kind::Choice { .. } => {
+                controls.push(self.dropdown(field, settings, writable, theme, cx));
             }
         }
         div().flex().items_center().gap_2().children(controls).into_any_element()
+    }
+
+    fn dropdown(&self, field: Field, settings: &Value, writable: bool, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        let options = match field.kind {
+            Kind::Flag { yes, no, .. } => vec![(no.to_owned(), field.patch(json!(false))), (yes.to_owned(), field.patch(json!(true)))],
+            Kind::Choice { options, .. } => options.iter().map(|(v, label, _)| (label.to_string(), field.patch(json!(v)))).collect(),
+            _ => unreachable!(),
+        };
+        self.choice(field.id, options, field.label(settings), field.local, writable, theme, cx)
+    }
+
+    fn choice(&self, id: &'static str, options: Vec<(String, Value)>, label: String, local: bool,
+        writable: bool, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        let current = options.iter().position(|(name, _)| *name == label).unwrap_or(0);
+        let active = self.dropdown.filter(|entry| entry.0 == id).map(|entry| entry.1);
+        let mut trigger = div().id(SharedString::from(format!("select-{id}")))
+            .relative().child(widgets::select(theme, &label, 160.));
+        if !writable || options.is_empty() { return trigger.opacity(0.5).into_any_element(); }
+        trigger = trigger.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
+            window.focus(&view.menu_focus);
+            view.dropdown = Some((id, current));
+            cx.notify();
+        }));
+        if let Some(highlight) = active {
+            let highlight = highlight.min(options.len() - 1);
+            let rows = options.iter().enumerate().map(|(index, (name, value))| {
+                let patch = value.clone();
+                div().id((id, index)).flex().items_center().justify_between().px_2().py_1()
+                    .rounded_md().text_sm().cursor_pointer()
+                    .when(index == highlight, |row| row.bg(rgba(theme.accent)))
+                    .hover(|row| row.bg(rgba(theme.accent)))
+                    .child(name.clone())
+                    .when(index == current, |row| row.child(icon(Icon::Check, 14., theme.icon_muted)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.dropdown = None;
+                        if local { view.save_local(patch.clone(), cx); } else { view.save(patch.clone(), cx); }
+                        cx.stop_propagation();
+                    }))
+            }).collect::<Vec<_>>();
+            let menu = div().id("setting-options").absolute().right_0().top_full().mt_1()
+                .occlude().max_h(px(220.)).overflow_y_scroll().w(px(234.)).p_1().rounded_lg().shadow_lg().border_1()
+                .bg(rgba(theme.popover)).border_color(rgba(theme.border))
+                .track_focus(&self.menu_focus).children(rows)
+                .on_mouse_down_out(cx.listener(|view, _, _, cx| { view.dropdown = None; cx.notify(); }))
+                .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
+                    let n = options.len();
+                    match event.keystroke.key.as_str() {
+                        "escape" => view.dropdown = None,
+                        "down" => view.dropdown = Some((id, (highlight + 1) % n)),
+                        "up" => view.dropdown = Some((id, (highlight + n - 1) % n)),
+                        "enter" => {
+                            view.dropdown = None;
+                            let patch = options[highlight].1.clone();
+                            if local { view.save_local(patch, cx); } else { view.save(patch, cx); }
+                        }
+                        _ => return,
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                }));
+            trigger = trigger.child(gpui::deferred(menu).with_priority(4));
+        }
+        trigger.into_any_element()
     }
 
     fn server_page(&self, page: &'static Page, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -408,11 +468,23 @@ impl View {
             sections.push(note(theme, "Settings are read-only here. This session does not hold the settings:write scope."));
         }
         for section in page.sections {
-            let rows = section
-                .fields
-                .iter()
-                .map(|field| widgets::settings_row(theme, &field.title(), &field.description(if field.local { &self.local } else { &self.settings }), self.control(*field, writable || field.local, theme, cx)))
-                .collect();
+            let mut rows = Vec::new();
+            for field in section.fields {
+                if field.id == "skills-in-slash-menu" {
+                    rows.push(div().id("advanced-composer").flex().items_center().gap_1()
+                        .h(px(40.)).px_4().text_xs().text_color(rgba(theme.muted_foreground))
+                        .cursor_pointer().hover(|s| s.bg(rgba(theme.accent)))
+                        .child(icon(if self.advanced { Icon::ChevronDown } else { Icon::ChevronRight }, 14., theme.icon_muted))
+                        .child("Advanced").on_click(cx.listener(|view, _, _, cx| {
+                            view.advanced = !view.advanced;
+                            cx.notify();
+                        })).into_any_element());
+                    if !self.advanced { continue; }
+                }
+                let values = if field.local { &self.local } else { &self.settings };
+                rows.push(widgets::settings_row(theme, &field.title(), &field.description(values),
+                    self.control(*field, writable || field.local, theme, cx)));
+            }
             sections.push(widgets::settings_section(theme, section.title, rows).into_any_element());
         }
         sections
@@ -623,6 +695,11 @@ impl Render for View {
                 None => Vec::new(),
             },
         };
+        if self.route == "threads" && matches!(self.load, Load::Ready) {
+            let mut defaults = self.thread_defaults(theme, cx);
+            defaults.append(&mut sections);
+            sections = defaults;
+        }
         if matches!(self.route, "chat" | "diffs" | "threads" | "voice" | "labs" | "browser") {
             sections.insert(0, widgets::device_scope(theme));
         }
