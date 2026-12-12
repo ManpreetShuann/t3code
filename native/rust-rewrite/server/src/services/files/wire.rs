@@ -63,6 +63,7 @@ pub struct ReadFileInput {
     pub cwd: String,
     pub relative_path: String,
     pub allow_missing: bool,
+    pub image_preview: bool,
 }
 
 pub struct WriteFileInput {
@@ -154,6 +155,7 @@ impl Request {
             Method::ReadFile => Self::ReadFile(ReadFileInput {
                 cwd: fields.trimmed_non_empty("cwd", None)?,
                 relative_path: fields.file_path("relativePath")?,
+                image_preview: fields.optional_bool("imagePreview")?.unwrap_or(false),
                 allow_missing: fields.optional_bool("allowMissing")?.unwrap_or(false),
             }),
             Method::WriteFile => Self::WriteFile(WriteFileInput {

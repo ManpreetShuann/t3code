@@ -780,3 +780,23 @@ async fn pinned_fixture_matches_the_decoded_shapes() {
         })
     );
 }
+
+#[tokio::test]
+async fn raster_previews_are_opt_in_bounded_and_header_checked() {
+    let fixture = Fixture::new();
+    fixture.write("picture.png", b"\x89PNG\r\n\x1a\n");
+    fixture.write("fake.png", b"\x00unknown");
+    fixture.write("large.gif", [b"GIF89a".to_vec(), vec![0; 1024 * 1024]].concat());
+    let read = |path: &str, preview: bool| fixture.call("projects.readFile", json!({
+        "cwd":fixture.cwd(), "relativePath": path, "imagePreview": preview
+    }));
+    assert_eq!(read("picture.png", false).await.unwrap_err()["failure"], "binary_file");
+    assert_eq!(read("fake.png", true).await.unwrap_err()["failure"], "binary_file");
+    let png = read("picture.png", true).await.unwrap();
+    assert_eq!(png["imageBase64"], "iVBORw0KGgo=");
+    assert_eq!(png["mimeType"], "image/png");
+    assert_eq!(png["readOnly"], true);
+    let large = read("large.gif", true).await.unwrap();
+    assert_eq!(large["truncated"], true);
+    assert!(large["imageBase64"].is_null());
+}

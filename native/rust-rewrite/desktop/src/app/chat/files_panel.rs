@@ -5,13 +5,14 @@
 //! `projects.searchEntries` and `projects.readFile`; `files` holds the logic.
 
 mod editor;
+mod raster;
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, UniformListScrollHandle, Window,
-    div, px, rgba, uniform_list,
+    div, px, rgba, uniform_list, img, ObjectFit, StyledImage,
 };
 use serde_json::Value;
 
@@ -27,7 +28,7 @@ use crate::{
 
 use super::{
     files::{self, Crumb, Entry, Line, Preview, Tree},
-    markdown_view,
+    markdown, markdown_view,
     style::{self, CODE_SIZE, ChatFonts, with_alpha},
     syntax::SyntaxPalette,
     widgets,
@@ -38,6 +39,7 @@ const LINE_HEIGHT: f32 = 20.;
 
 enum Opened {
     Loading(String),
+    Raster { path: String, raster: raster::Raster },
     Ready { preview: Preview, lines: Rc<Vec<Line>> },
     Failed { path: String, message: String },
 }
@@ -57,6 +59,9 @@ pub(crate) struct FilesPanel {
     asked: String,
     results: Option<Results>,
     opened: Option<Opened>,
+    markdown_blocks: Option<Vec<markdown::Block>>,
+    show_source: bool,
+    read_task: Option<Task<()>>,
     edit: Option<editor::Edit>,
     error: Option<String>,
     preview_scroll: UniformListScrollHandle,
@@ -99,6 +104,9 @@ impl FilesPanel {
             asked: String::new(),
             results: None,
             opened: None,
+            markdown_blocks: None,
+            show_source: false,
+            read_task: None,
             edit: None,
             error: None,
             preview_scroll: UniformListScrollHandle::new(),
@@ -120,10 +128,14 @@ impl FilesPanel {
         self.tree = Tree::default();
         self.results = None;
         self.opened = None;
+        self.read_task = None;
+        self.markdown_blocks = None;
         self.error = None;
         self.tasks.clear();
         self.search_task = None;
+        self.asked.clear();
         self.load_directory(String::new(), cx);
+        self.query_changed(cx);
     }
 
     fn call(&mut self, request: (&'static str, Value), cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<Value, RpcError>, &mut Context<Self>) + 'static) {
@@ -220,23 +232,47 @@ impl FilesPanel {
 
     fn open_file(&mut self, path: String, dark: bool, cx: &mut Context<Self>) {
         let Some((cwd, _)) = self.workspace.clone() else { return };
+        self.markdown_blocks = None;
+        self.show_source = false;
+        self.preview_scroll = UniformListScrollHandle::new();
         self.opened = Some(Opened::Loading(path.clone()));
-        let request = files::read_request(&cwd, &path);
-        self.call(request, cx, move |view, reply, _| {
-            if !matches!(&view.opened, Some(Opened::Loading(wanted)) if *wanted == path) {
-                return;
-            }
-            view.opened = Some(match reply.map(|reply| files::parse_preview(&path, &reply)) {
-                Ok(Some(preview)) => {
-                    let palette = SyntaxPalette::for_dark(dark);
-                    let runs = markdown_view::code_runs(&files::language_of(&path), &preview.text, &palette, dark);
-                    let lines = Rc::new(files::split_lines(&preview.text, &runs, files::PREVIEW_LINE_LIMIT));
-                    Opened::Ready { preview, lines }
+        let Some(client) = self.store.read(cx).client() else {
+            self.opened = Some(Opened::Failed { path, message: "Reconnect to read files.".into() });
+            return;
+        };
+        let (tag, mut payload) = files::read_request(&cwd, &path);
+        payload["imagePreview"] = Value::Bool(true);
+        self.read_task = Some(cx.spawn(async move |this, cx| {
+            let reply = client.request(tag, payload).recv().await;
+            let opened = match reply {
+                Ok(reply) if reply.get("imageBase64").is_some() => {
+                    match cx.background_executor().spawn(async move { raster::decode(reply) }).await {
+                        Ok(raster) => Opened::Raster { path, raster },
+                        Err(error) => Opened::Failed { path, message: error.into() },
+                    }
                 }
-                Ok(None) => Opened::Failed { path, message: "The server sent a file this client cannot read.".into() },
+                Ok(reply) => match files::parse_preview(&path, &reply) {
+                    Some(preview) => {
+                        let palette = SyntaxPalette::for_dark(dark);
+                        let runs = markdown_view::code_runs(&files::language_of(&path), &preview.text, &palette, dark);
+                        let lines = Rc::new(files::split_lines(&preview.text, &runs, files::PREVIEW_LINE_LIMIT));
+                        Opened::Ready { preview, lines }
+                    }
+                    None => Opened::Failed { path, message: "The server sent a file this client cannot read.".into() },
+                },
                 Err(error) => Opened::Failed { path, message: failure_message(&error) },
+            };
+            let _ = this.update(cx, |view, cx| {
+                if let Opened::Ready { preview, .. } = &opened
+                    && files::is_markdown(&preview.path)
+                    && preview.text.len() <= 128 * 1024
+                {
+                    view.markdown_blocks = Some(markdown::parse(&preview.text, false));
+                }
+                view.opened = Some(opened);
+                cx.notify();
             });
-        });
+        }));
     }
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,6 +284,8 @@ impl FilesPanel {
 
     fn close_file(&mut self, cx: &mut Context<Self>) {
         self.opened = None;
+        self.read_task = None;
+        self.markdown_blocks = None;
         cx.notify();
     }
 
@@ -369,11 +407,25 @@ impl FilesPanel {
         row.into_any_element()
     }
 
-    fn preview_body(&mut self, theme: Theme, dark: bool, fonts: &ChatFonts, cx: &mut Context<Self>) -> AnyElement {
+    fn preview_body(&mut self, window: &mut Window, theme: Theme, dark: bool, fonts: &ChatFonts, cx: &mut Context<Self>) -> AnyElement {
         let back = widgets::ghost("files-back", "Files", theme).on_click(cx.listener(|view, _, _, cx| view.close_file(cx)));
         let (title, body, meta): (String, AnyElement, String) = match self.opened.as_ref() {
             Some(Opened::Loading(path)) => (path.clone(), div().p(px(12.)).text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child("Loading\u{2026}").into_any_element(), String::new()),
             Some(Opened::Failed { path, message }) => (path.clone(), div().p(px(12.)).text_size(px(METRICS.text_xs)).text_color(rgba(theme.error)).child(message.clone()).into_any_element(), String::new()),
+            Some(Opened::Raster { path, raster }) => (
+                path.clone(),
+                div().flex_1().min_h_0().min_w_0().p_3().overflow_hidden()
+                    .child(img(raster.image.clone()).size_full().object_fit(ObjectFit::Contain))
+                    .into_any_element(),
+                raster.meta.clone(),
+            ),
+            Some(Opened::Ready { preview, .. }) if !self.show_source && self.markdown_blocks.is_some() => {
+                let look = markdown_view::Look::new(theme, fonts.clone(), theme.foreground);
+                let body = markdown_view::render(&format!("file-markdown-{}", preview.path),
+                    self.markdown_blocks.as_deref().unwrap_or_default(), &look, window, cx);
+                (preview.path.clone(), div().id("markdown-preview").flex_1().min_h_0()
+                    .overflow_y_scroll().p_3().child(body).into_any_element(), style_bytes(preview.bytes))
+            }
             Some(Opened::Ready { preview, lines }) => {
                 let lines = lines.clone();
                 let count = lines.len();
@@ -439,6 +491,11 @@ impl FilesPanel {
                     .border_color(rgba(with_alpha(theme.border, 0.6)))
                     .child(back)
                     .child(div().flex_1().min_w_0().child(self.crumbs(&title, theme)))
+                    .children(self.markdown_blocks.is_some().then(|| widgets::ghost("file-markdown-mode", if self.show_source { "Preview" } else { "Source" }, theme)
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.show_source = !panel.show_source;
+                            cx.notify();
+                        }))))
                     .children(self.can_edit().then(|| widgets::ghost("edit-file", if self.has_draft(&title, cx) { "Resume draft" } else { "Edit" }, theme)
                         .on_click(cx.listener(|panel, _, window, cx| panel.start_edit(window, cx)))))
                     .children((!meta.is_empty()).then(|| div().flex_shrink_0().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(meta))),
@@ -453,7 +510,7 @@ fn style_bytes(bytes: u64) -> String {
 }
 
 impl Render for FilesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_workspace(cx);
         let theme = theme::current(cx);
         let dark = style::is_dark(&theme);
@@ -466,7 +523,7 @@ impl Render for FilesPanel {
             return root.child(editor).into_any_element();
         }
         if self.opened.is_some() {
-            return root.child(self.preview_body(theme, dark, &fonts, cx)).into_any_element();
+            return root.child(self.preview_body(window, theme, dark, &fonts, cx)).into_any_element();
         }
         let header = self.header(theme, cx);
         let body = self.tree_body(theme, dark, cx);

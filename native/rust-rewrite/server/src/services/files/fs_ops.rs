@@ -264,6 +264,22 @@ fn read(access: &Access, input: &ReadFileInput) -> Result<Value, FileFailure> {
     let binary = || FileFailure::Binary {
         resolved: display(real),
     };
+    // Native preview extension. Use the same authorized handle and byte cap
+    // as text reads. Never offer a truncated raster to an image decoder.
+    if input.image_preview
+        && let Some(mime) = file_header_mime_type(&bytes[..bytes.len().min(512)])
+        && mime.starts_with("image/")
+    {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        return Ok(json!({
+            "relativePath": target.relative_path,
+            "byteLength": size,
+            "truncated": truncated,
+            "readOnly": true,
+            "mimeType": mime,
+            "imageBase64": (!truncated).then(|| STANDARD.encode(&bytes)),
+        }));
+    }
     let contents = decode_text(&bytes, truncated).ok_or_else(binary)?;
     let mut result = json!({
         "relativePath": target.relative_path,

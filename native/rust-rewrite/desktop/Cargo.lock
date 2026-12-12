@@ -5512,8 +5512,10 @@ name = "t3-native-desktop"
 version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
+ "base64 0.22.1",
  "clap",
  "gpui",
+ "image",
  "libc",
  "pulldown-cmark",
  "rusqlite",
