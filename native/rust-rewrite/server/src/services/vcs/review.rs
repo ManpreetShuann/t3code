@@ -1,14 +1,12 @@
 //! `review.getBranchCommits`, `review.getDiffPreview` and `review.getDiffFileContents`, after the
-//! pinned `GitVcsDriverCore` review readers. Per-file statistics (`files`) need the numstat
-//! reader that RUST-GIT-02 owns, so previews omit them the way older servers do and always
-//! carry the bounded patch.
+//! pinned `GitVcsDriverCore` review readers.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::git::{GitCommandError, Output, git};
+use super::git::{GitCommandError, git};
 use super::repo::{current_branch, ref_exists};
 use super::status::base_for_branch;
 
@@ -255,6 +253,8 @@ pub struct PreviewFile {
 
 pub struct PreviewInput {
     pub cwd_text: String,
+    pub metadata_only: bool,
+    pub tracked_only: bool,
     pub base_ref: Option<String>,
     pub merge_base: Option<String>,
     pub commit_sha: Option<String>,
@@ -311,9 +311,69 @@ async fn resolve_commit(cwd: &Path, sha: &str) -> Result<(String, String), GitCo
     Ok((sha.to_lowercase(), parent))
 }
 
-fn diff_hash(diff: &str) -> String {
-    let encoded = serde_json::to_string(&json!([diff, []])).expect("serializable");
-    hex::encode(Sha256::digest(encoded.as_bytes()))
+// Field order is significant for JSON.stringify([diff, files]).
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileStat {
+    path: String,
+    previous_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_type: Option<&'static str>,
+    additions: u64,
+    deletions: u64,
+}
+
+fn diff_hash(diff: &str, files: &[FileStat]) -> String {
+    let encoded = serde_json::to_vec(&(diff, files)).expect("serializable");
+    hex::encode(Sha256::digest(encoded))
+}
+
+fn parse_stats(mut input: &[u8]) -> Result<Vec<FileStat>, crate::git_numstat::NumstatError> {
+    use crate::git_numstat::{MAX_NUMSTAT_ENTRIES, NumstatError, parse_numstat};
+    fn field<'a>(data: &mut &'a [u8]) -> Result<&'a [u8], NumstatError> {
+        let end = data
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or(NumstatError::Malformed)?;
+        let (value, rest) = data.split_at(end);
+        *data = &rest[1..];
+        Ok(value)
+    }
+    let mut types = std::collections::HashMap::new();
+    while input.starts_with(b":") {
+        if types.len() >= MAX_NUMSTAT_ENTRIES {
+            return Err(NumstatError::Limit);
+        }
+        let header = field(&mut input)?;
+        let status = header
+            .rsplit(|b| *b == b' ')
+            .next()
+            .ok_or(NumstatError::Malformed)?;
+        if matches!(status.first(), Some(b'R' | b'C')) {
+            field(&mut input)?;
+        }
+        let path = field(&mut input)?;
+        let kind = match status.first() {
+            Some(b'A') => "new",
+            Some(b'D') => "deleted",
+            Some(b'R') if status == b"R100" => "rename-pure",
+            Some(b'R') => "rename-changed",
+            _ => "change",
+        };
+        types.insert(path, kind);
+    }
+    Ok(parse_numstat(input)?
+        .into_iter()
+        .map(|row| FileStat {
+            path: String::from_utf8_lossy(row.path).into_owned(),
+            previous_path: row
+                .previous_path
+                .map(|p| String::from_utf8_lossy(p).into_owned()),
+            change_type: types.get(row.path).copied(),
+            additions: row.insertions,
+            deletions: row.deletions,
+        })
+        .collect())
 }
 
 fn literal(path: &str) -> String {
@@ -410,26 +470,78 @@ async fn untracked_index(
     })))
 }
 
-async fn read_patch(
-    root: &Path,
-    reference: &str,
-    diff_args: &[String],
-    path_args: &[String],
-    limit: usize,
-    index: Option<&Path>,
-) -> Result<Output, GitCommandError> {
-    let mut args = diff_args.to_vec();
-    args.push("--patch".into());
-    args.push(reference.to_owned());
-    args.push("--".into());
-    args.extend(path_args.iter().cloned());
-    let mut command = git("GitVcsDriver.getReviewDiffPreview.patch", root, &args)
-        .max_output(limit)
-        .truncate();
-    if let Some(index) = index {
-        command = command.env("GIT_INDEX_FILE", index.as_os_str());
+#[derive(Clone, Default)]
+struct PreviewDiff {
+    diff: String,
+    truncated: bool,
+    files: Vec<FileStat>,
+}
+
+impl PreviewDiff {
+    fn attach(&self, source: &mut Map<String, Value>, omitted: bool, deferred: bool) {
+        let files = if omitted {
+            &[][..]
+        } else {
+            self.files.as_slice()
+        };
+        if !omitted {
+            source.insert("files".into(), json!(files));
+        }
+        if deferred && !omitted {
+            source.insert("patchesDeferred".into(), json!(true));
+        }
+        source.insert("diffHash".into(), json!(diff_hash(&self.diff, files)));
+        source.insert("diff".into(), json!(self.diff));
+        source.insert("truncated".into(), json!(self.truncated || omitted));
     }
-    command.ok().await
+}
+
+struct ReviewReader<'a> {
+    root: &'a Path,
+    diff_args: &'a [String],
+    path_args: &'a [String],
+    limit: usize,
+    index: Option<&'a Path>,
+    deferred: bool,
+}
+
+impl ReviewReader<'_> {
+    async fn read(&self, refs: &[&str]) -> Result<PreviewDiff, GitCommandError> {
+        let command = |operation: &'static str, flags: &[&str]| {
+            let mut args = self.diff_args.to_vec();
+            args.extend(flags.iter().chain(refs).map(|arg| arg.to_string()));
+            args.push("--".into());
+            args.extend(self.path_args.iter().cloned());
+            let mut command = git(operation, self.root, &args);
+            if let Some(index) = self.index {
+                command = command.env("GIT_INDEX_FILE", index.as_os_str());
+            }
+            command
+        };
+        let op = "GitVcsDriver.getReviewDiffPreview.stat";
+        let stat = command(op, &["--raw", "--numstat", "-z"])
+            .max_output(METADATA_MAX_OUTPUT)
+            .ok()
+            .await?;
+        let files = parse_stats(&stat.stdout)
+            .map_err(|error| GitCommandError::new(op, "git diff", self.root, error.to_string()))?;
+        if self.deferred || files.is_empty() {
+            return Ok(PreviewDiff {
+                files,
+                ..Default::default()
+            });
+        }
+        let patch = command("GitVcsDriver.getReviewDiffPreview.patch", &["--patch"])
+            .max_output(self.limit)
+            .truncate()
+            .ok()
+            .await?;
+        Ok(PreviewDiff {
+            diff: patch.text(),
+            truncated: patch.truncated,
+            files,
+        })
+    }
 }
 
 pub async fn diff_preview(
@@ -492,24 +604,17 @@ pub async fn diff_preview(
         .await?
         .text();
         let subject = truncate_subject(message.split('\n').next().unwrap_or(""));
-        let mut args = diff_args.clone();
-        args.extend([
-            "--patch".to_owned(),
-            parent.clone(),
-            sha.clone(),
-            "--".to_owned(),
-        ]);
-        args.extend(path_args.iter().cloned());
-        let patch = git(
-            "GitVcsDriver.getReviewDiffPreview.commitPatch",
-            &root,
-            &args,
-        )
-        .max_output(limit)
-        .truncate()
-        .ok()
+        let deferred = input.metadata_only && input.file.is_none();
+        let preview = ReviewReader {
+            root: &root,
+            diff_args: &diff_args,
+            path_args: &path_args,
+            limit,
+            index: None,
+            deferred,
+        }
+        .read(&[&parent, &sha])
         .await?;
-        let diff = patch.text();
         let mut source = Map::new();
         source.insert("id".into(), json!(sha));
         source.insert("kind".into(), json!("commit"));
@@ -519,9 +624,7 @@ pub async fn diff_preview(
         }
         source.insert("baseRef".into(), json!(parent));
         source.insert("headRef".into(), json!(sha));
-        source.insert("diffHash".into(), json!(diff_hash(&diff)));
-        source.insert("diff".into(), json!(diff));
-        source.insert("truncated".into(), json!(patch.truncated));
+        preview.attach(&mut source, false, deferred);
         return Ok(json!({"cwd": input.cwd_text, "generatedAt": now_iso(), "sources": [source]}));
     }
 
@@ -546,7 +649,11 @@ pub async fn diff_preview(
     };
     let dirty_ref = (source_kind != Some("branch-range")).then(|| "HEAD".to_owned());
     let only_path = input.file.as_ref().map(|file| file.path.as_str());
-    let index = untracked_index(&root, temp_parent, &path_args, only_path).await?;
+    let index = if input.tracked_only {
+        None
+    } else {
+        untracked_index(&root, temp_parent, &path_args, only_path).await?
+    };
     let (index, omitted) = match index {
         None => (None, false),
         Some(Ok(index)) => (Some(index), false),
@@ -567,22 +674,27 @@ pub async fn diff_preview(
     } else {
         Some(empty_tree(&root).await?)
     };
+    let deferred = input.metadata_only && input.file.is_none() && !omitted;
+    let reader = ReviewReader {
+        root: &root,
+        diff_args: &diff_args,
+        path_args: &path_args,
+        limit,
+        index: index_path,
+        deferred,
+    };
     let read = |reference: Option<String>| {
-        let root = root.clone();
-        let diff_args = diff_args.clone();
-        let path_args = path_args.clone();
-        let empty_tree_ref = empty_tree_ref.clone();
+        let reader = &reader;
+        let empty = &empty_tree_ref;
         async move {
             let Some(reference) = reference else {
-                return Ok::<_, GitCommandError>((String::new(), false));
+                return Ok::<_, GitCommandError>(PreviewDiff::default());
             };
-            let reference = match (&empty_tree_ref, reference.as_str()) {
-                (Some(empty), "HEAD") => empty.clone(),
-                _ => reference,
+            let reference = match (empty, reference.as_str()) {
+                (Some(empty), "HEAD") => empty.as_str(),
+                _ => reference.as_str(),
             };
-            let out =
-                read_patch(&root, &reference, &diff_args, &path_args, limit, index_path).await?;
-            Ok((out.text(), out.truncated))
+            reader.read(&[reference]).await
         }
     };
     let (dirty, base) = if merge_base == dirty_ref {
@@ -594,17 +706,19 @@ pub async fn diff_preview(
     drop(index);
     let mut sources = Vec::new();
     if input.source_kind.as_deref() != Some("branch-range") {
-        sources.push(json!({
+        let mut source = json!({
             "id": "working-tree",
             "kind": "working-tree",
             "title": "Uncommitted",
             "baseRef": "HEAD",
             "headRef": null,
-            "diff": dirty.0,
-            "diffHash": diff_hash(&dirty.0),
-            // Untracked files left out make the diff partial.
-            "truncated": dirty.1 || (omitted && dirty_ref.is_some()),
-        }));
+        });
+        dirty.attach(
+            source.as_object_mut().expect("object"),
+            omitted && dirty_ref.is_some(),
+            deferred,
+        );
+        sources.push(source);
     }
     if input.source_kind.as_deref() != Some("working-tree") {
         let mut source = Map::new();
@@ -626,15 +740,14 @@ pub async fn diff_preview(
         if let Some(merge_base) = &merge_base {
             source.insert("mergeBase".into(), json!(merge_base));
         }
-        source.insert("diffHash".into(), json!(diff_hash(&base.0)));
-        source.insert("diff".into(), json!(base.0));
-        source.insert(
-            "truncated".into(),
-            json!(base.1 || (omitted && merge_base.is_some())),
-        );
+        base.attach(&mut source, omitted && merge_base.is_some(), deferred);
         sources.push(Value::Object(source));
     }
-    Ok(json!({"cwd": input.cwd_text, "generatedAt": now_iso(), "sources": sources}))
+    let mut result = json!({"cwd": input.cwd_text, "generatedAt": now_iso(), "sources": sources});
+    if input.tracked_only {
+        result["incomplete"] = json!(true);
+    }
+    Ok(result)
 }
 
 pub struct FileContentsInput {
@@ -812,7 +925,10 @@ mod tests {
     #[test]
     fn hash_matches_json_stringify_of_diff_and_empty_files() {
         // sha256 of JSON.stringify(["", []]) === '["",[]]'
-        assert_eq!(diff_hash(""), hex::encode(Sha256::digest(br#"["",[]]"#)));
+        assert_eq!(
+            diff_hash("", &[]),
+            hex::encode(Sha256::digest(br#"["",[]]"#))
+        );
     }
 
     #[test]

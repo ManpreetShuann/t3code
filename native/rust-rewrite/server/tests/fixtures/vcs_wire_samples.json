@@ -61,7 +61,30 @@
       {
         "baseRef": "HEAD",
         "diff": "diff --git a/one.txt b/one.txt\nindex 5626abf..9a72323 100644\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1,2 @@\n one\n+more\ndiff --git a/three.txt b/three.txt\nnew file mode 100644\nindex 0000000..2bdf67a\n--- /dev/null\n+++ b/three.txt\n@@ -0,0 +1 @@\n+three\ndiff --git a/untracked.txt b/untracked.txt\nnew file mode 100644\nindex 0000000..92d5444\n--- /dev/null\n+++ b/untracked.txt\n@@ -0,0 +1 @@\n+fresh\n",
-        "diffHash": "072892d7768204d1d9519faa213b8ae29385c6e8c94a34c85175e18755e04529",
+        "diffHash": "53fa3e3b102a06dc9d44d199a9f941aa75bdd1cabb097139d5cb14442c26d60d",
+        "files": [
+          {
+            "additions": 1,
+            "changeType": "change",
+            "deletions": 0,
+            "path": "one.txt",
+            "previousPath": null
+          },
+          {
+            "additions": 1,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "three.txt",
+            "previousPath": null
+          },
+          {
+            "additions": 1,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "untracked.txt",
+            "previousPath": null
+          }
+        ],
         "headRef": null,
         "id": "working-tree",
         "kind": "working-tree",
@@ -71,7 +94,37 @@
       {
         "baseRef": "main",
         "diff": "diff --git a/one.txt b/one.txt\nnew file mode 100644\nindex 0000000..9a72323\n--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1,2 @@\n+one\n+more\ndiff --git a/three.txt b/three.txt\nnew file mode 100644\nindex 0000000..2bdf67a\n--- /dev/null\n+++ b/three.txt\n@@ -0,0 +1 @@\n+three\ndiff --git a/two.txt b/two.txt\nnew file mode 100644\nindex 0000000..f719efd\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+two\ndiff --git a/untracked.txt b/untracked.txt\nnew file mode 100644\nindex 0000000..92d5444\n--- /dev/null\n+++ b/untracked.txt\n@@ -0,0 +1 @@\n+fresh\n",
-        "diffHash": "6da71fb3063b411ce07ba79838960e914996b0ef5face052f01cfd7da72c1722",
+        "diffHash": "64f2d912909c28bca4ddb0c91477a01182c1cac958201669ef30f433fb8ac932",
+        "files": [
+          {
+            "additions": 2,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "one.txt",
+            "previousPath": null
+          },
+          {
+            "additions": 1,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "three.txt",
+            "previousPath": null
+          },
+          {
+            "additions": 1,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "two.txt",
+            "previousPath": null
+          },
+          {
+            "additions": 1,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "untracked.txt",
+            "previousPath": null
+          }
+        ],
         "headRef": "feature",
         "id": "branch-range",
         "kind": "branch-range",
@@ -89,7 +142,16 @@
         "baseRef": "3387c6406e6302834f88aca98b6ffbaeacccdf51",
         "commitSubject": "Second feature commit",
         "diff": "diff --git a/two.txt b/two.txt\nnew file mode 100644\nindex 0000000..f719efd\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+two\n",
-        "diffHash": "4db79de924fc50bb54c6e2e7964270e54d3af3d4db2a43c424d1146638b5a7cb",
+        "diffHash": "87e98bb9e852c2aa3a82fb1a597111cd468a26c188589bcb2594f6c1c9241843",
+        "files": [
+          {
+            "additions": 1,
+            "changeType": "new",
+            "deletions": 0,
+            "path": "two.txt",
+            "previousPath": null
+          }
+        ],
         "headRef": "b9efd34c775667e7c264f81824bedef07d27c422",
         "id": "b9efd34c775667e7c264f81824bedef07d27c422",
         "kind": "commit",

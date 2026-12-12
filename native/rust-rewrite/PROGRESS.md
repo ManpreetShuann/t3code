@@ -3,6 +3,22 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+## Queue steering and review previews
+
+For a running turn with active steering support, the GPUI queue offers a
+Steer action and the configured queue shortcut. The Rust server checks the
+live binding before moving an ordinary same-model text prompt. It commits the
+run, attempt, node, message, turn item and delivery request together. The
+worker checks the captured turn again before delivery. If delivery fails after
+commit, the effect is marked failed. Automatic requeue remains open. The native
+ACP adapter does not advertise active steering.
+
+Review previews now include per-file changes and counts for working trees,
+branch ranges and commits. Metadata-only reads can defer patch generation.
+Tracked-only reads skip untracked files. The desktop uses the returned counts
+and flags partial previews. The server recomputes statistics on a subsequent
+full request and does not yet cache by completion token.
+
 ## Desktop editing and queue management
 
 The live client can edit workspace text files up to 128 KiB. It checks for
@@ -12,7 +28,7 @@ operations, so simultaneous edits can still race.
 The transcript lists queued user prompts in server order. It excludes automatic
 deliveries. Alt+Up in the composer opens the last queued message for editing
 with the default bindings. Text edits preserve existing attachments. Slash
-commands in queued edits and steering into an active turn remain unsupported.
+commands in queued edits remain unsupported.
 
 The desktop suite passed 934 tests, including local client/server fixtures.
 The focused queue and numstat suites passed 31 tests. Two Git status tests verified tracked changes and

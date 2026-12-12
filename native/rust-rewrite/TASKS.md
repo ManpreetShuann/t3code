@@ -16,8 +16,10 @@ and [provider](PROVIDER-PARITY.md) ledgers for what counts as parity.
 | Shell       | Split terminals, composer commands and thread navigation history     | `0489f67ec2` |
 | Queue       | Edit, reorder, cancel and send now for idle threads                  | `5db9e30d23` |
 
-These entries track implementation. Visual comparison, real provider validation
-and promoting a queued prompt into an active turn remain open.
+The desktop can also promote a queued text prompt into a running turn on a
+capable session (`ed54b76ef9`). The server accepts same-model text only.
+Visual comparison, real provider validation, steering with attachments and
+automatic recovery after failed steering delivery remain open.
 
 ## Claim board
 

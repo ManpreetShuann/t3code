@@ -951,9 +951,18 @@ async fn review_preview_returns_working_tree_and_branch_sources() {
         "untracked files are new files: {diff}"
     );
     assert_eq!(working["truncated"], false);
+    assert_eq!(
+        working["files"],
+        json!([
+            {"path":"one.txt","previousPath":null,"changeType":"change","additions":1,"deletions":0},
+            {"path":"untracked.txt","previousPath":null,"changeType":"new","additions":1,"deletions":0}
+        ])
+    );
     assert_eq!(working["diffHash"].as_str().expect("hash").len(), 64);
     let branch = &sources[1];
     assert_eq!(branch["kind"], "branch-range");
+    assert_eq!(branch["files"][0]["changeType"], "new");
+    assert_eq!(branch["files"][0]["additions"], 2);
     assert_eq!(branch["title"], "Changes vs main");
     assert_eq!(branch["baseRef"], "main");
     assert_eq!(branch["headRef"], "feature");
@@ -983,6 +992,8 @@ async fn review_preview_returns_working_tree_and_branch_sources() {
     assert_eq!(source["kind"], "commit");
     assert_eq!(source["id"], head);
     assert_eq!(source["commitSubject"], "Second feature commit");
+    assert_eq!(source["files"][0]["path"], "two.txt");
+    assert_eq!(source["files"][0]["changeType"], "new");
     assert_eq!(source["baseRef"], git(&repo, &["rev-parse", "HEAD~1"]));
     assert!(source["diff"].as_str().expect("diff").contains("b/two.txt"));
 
@@ -996,6 +1007,41 @@ async fn review_preview_returns_working_tree_and_branch_sources() {
         missing["detail"],
         "Selected commit is invalid or no longer available."
     );
+}
+
+#[tokio::test]
+async fn review_metadata_can_defer_patches_and_exclude_untracked_paths() {
+    let fixture = Fixture::new();
+    let repo = review_repo(&fixture);
+    git(&repo, &["mv", "two.txt", "moved file"]);
+    let preview = fixture
+        .ok(
+            "review.getDiffPreview",
+            json!({
+                "cwd":text(&repo),"sourceKind":"working-tree","trackedOnly":true,"metadataOnly":true
+            }),
+        )
+        .await;
+    assert_eq!(preview["incomplete"], true);
+    let source = &preview["sources"][0];
+    assert_eq!(source["patchesDeferred"], true);
+    assert_eq!(source["diff"], "");
+    assert_eq!(source["files"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        source["files"][0],
+        json!({"path":"moved file","previousPath":"two.txt","changeType":"rename-pure","additions":0,"deletions":0})
+    );
+    let full = fixture
+        .ok(
+            "review.getDiffPreview",
+            json!({
+                "cwd":text(&repo),"sourceKind":"working-tree","metadataOnly":true
+            }),
+        )
+        .await;
+    let complete = &full["sources"][0];
+    assert_eq!(complete["files"].as_array().unwrap().len(), 3);
+    assert_ne!(complete["diffHash"], source["diffHash"]);
 }
 
 #[tokio::test]

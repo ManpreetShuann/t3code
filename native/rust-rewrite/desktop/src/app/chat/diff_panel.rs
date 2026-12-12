@@ -68,8 +68,39 @@ pub(crate) fn parse_commits(reply: &Value) -> Vec<Commit> {
 enum Load {
     Idle,
     Loading,
-    Ready(Vec<FileDiff>),
+    Ready(Vec<FileDiff>, DiffSummary),
     Failed(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DiffSummary {
+    count: usize,
+    additions: u64,
+    deletions: u64,
+    truncated: bool,
+}
+
+impl DiffSummary {
+    fn from_reply(reply: &Value, parsed: &[FileDiff]) -> Self {
+        let sources = reply["sources"].as_array();
+        let truncated = reply["truncated"] == true
+            || sources.is_some_and(|rows| rows.iter().any(|row| row["truncated"] == true));
+        // A bounded patch may end halfway through a hunk. Use complete Git
+        // statistics when available, falling back to parsed lines on older servers.
+        let totals = sources.filter(|rows| !rows.is_empty()).and_then(|rows| {
+            rows.iter().try_fold((0usize, 0u64, 0u64), |acc, source| {
+                source["files"].as_array()?.iter().try_fold(acc, |(count, added, removed), file| {
+                    Some((count + 1, added.checked_add(file["additions"].as_u64()?)?,
+                        removed.checked_add(file["deletions"].as_u64()?)?))
+                })
+            })
+        });
+        let (count, additions, deletions) = totals.unwrap_or_else(|| {
+            let (added, removed) = diff::totals(parsed);
+            (parsed.len(), u64::from(added), u64::from(removed))
+        });
+        Self { count, additions, deletions, truncated }
+    }
 }
 
 /// The request for a scope, as DiffPanel.tsx sends it.
@@ -230,7 +261,8 @@ impl DiffPanel {
                         if std::mem::take(&mut panel.collapse_on_load) {
                             panel.collapsed = files.iter().enumerate().map(|(index, file)| format!("{index}:{}", file.path())).collect();
                         }
-                        Load::Ready(files)
+                        let summary = DiffSummary::from_reply(&reply, &files);
+                        Load::Ready(files, summary)
                     }
                     Err(error) => Load::Failed(error.message()),
                 };
@@ -539,9 +571,9 @@ impl Render for DiffPanel {
                 .text_color(rgba(theme.error))
                 .child(message.clone())
                 .into_any_element(),
-            Load::Ready(files) if files.is_empty() => note(theme, "No net changes in this selection."),
-            Load::Ready(files) => {
-                let (additions, deletions) = diff::totals(files);
+            Load::Ready(files, stats) if files.is_empty() && stats.count == 0 && !stats.truncated => note(theme, "No net changes in this selection."),
+            Load::Ready(files, stats) => {
+                let DiffSummary { count, additions, deletions, .. } = *stats;
                 let summary = div()
                     .flex()
                     .gap_2()
@@ -549,10 +581,15 @@ impl Render for DiffPanel {
                     .py(px(6.))
                     .text_size(px(METRICS.text_xs))
                     .text_color(rgba(theme.muted_foreground))
-                    .child(format!("{} {}", files.len(), if files.len() == 1 { "file changed" } else { "files changed" }))
+                    .child(format!("{} {}", count, if count == 1 { "file changed" } else { "files changed" }))
                     .child(div().text_color(rgba(theme.success)).child(format!("+{additions}")))
                     .child(div().text_color(rgba(theme.error)).child(format!("\u{2212}{deletions}")));
                 let mut column = div().flex().flex_col().child(summary);
+                if stats.truncated {
+                    column = column.child(note(theme, "Partial preview. Some changes are omitted."));
+                } else if files.is_empty() {
+                    column = column.child(note(theme, "No patch available for these files."));
+                }
                 for (index, file) in files.iter().enumerate() {
                     column = column.child(self.file(index, file, theme, dark, &fonts, window, cx));
                 }
@@ -634,4 +671,14 @@ mod tests {
         assert_eq!(runs.iter().map(|(len, _)| len).sum::<usize>(), 10);
         assert!(runs.len() > 1);
     }
+}
+
+#[test]
+fn truncated_patch_uses_complete_file_counts() {
+    let reply = json!({"sources":[{"truncated":true,"files":[
+        {"path":"first","additions":25,"deletions":4},
+        {"path":"second","additions":10,"deletions":0}
+    ]}]});
+    assert_eq!(DiffSummary::from_reply(&reply, &[]),
+        DiffSummary { count: 2, additions: 35, deletions: 4, truncated: true });
 }

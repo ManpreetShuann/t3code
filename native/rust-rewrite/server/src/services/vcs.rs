@@ -520,9 +520,6 @@ fn preview_input(fields: &Payload<'_>, cwd_text: &str) -> Result<review::Preview
         Some(_) => return Err(fields.invalid("commitSha", "a non-blank string").into()),
         None => None,
     };
-    // Accepted for the schema; this port always returns a complete preview with patches.
-    fields.flag("trackedOnly")?;
-    fields.flag("metadataOnly")?;
     fields.string("completionToken", "a string")?;
     let file = match fields.get("file") {
         None => None,
@@ -548,6 +545,8 @@ fn preview_input(fields: &Payload<'_>, cwd_text: &str) -> Result<review::Preview
         Some(_) => return Err(fields.invalid("file", "an object").into()),
     };
     Ok(review::PreviewInput {
+        tracked_only: fields.flag("trackedOnly")?.unwrap_or(false),
+        metadata_only: fields.flag("metadataOnly")?.unwrap_or(false),
         cwd_text: cwd_text.to_owned(),
         base_ref: fields.optional_ref_name("baseRef")?,
         merge_base,
