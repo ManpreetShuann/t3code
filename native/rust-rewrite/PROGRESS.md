@@ -3,6 +3,14 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+## GPUI visual updates
+
+The welcome page, draft composer, sidebar, palette, panel tabs and transcript
+activity controls now follow more of the web client’s sizing and interaction
+patterns. The desktop uses additional Lucide assets from the web dependency.
+See [UI acceptance](UI-PARITY.md) for manual checks and remaining visual work.
+Settings still groups several Electron routes under broader native pages.
+
 ## Linux desktop and data import
 
 The [Linux package](packaging/linux/README.md) starts the Rust server on

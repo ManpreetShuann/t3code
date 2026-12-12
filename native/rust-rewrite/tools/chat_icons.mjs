@@ -9,6 +9,12 @@ const lucide = NodeFS.readdirSync(pnpm).find((name) => name.startsWith("lucide-r
 const icons = NodePath.join(pnpm, lucide, "node_modules/lucide-react/dist/esm/icons");
 
 const names = [
+  "calendar-clock",
+  "server",
+  "folder-tree",
+  "keyboard",
+  "palette",
+  "settings-2",
   "panel-bottom",
   "folder-plus",
   "arrow-left",

@@ -191,7 +191,7 @@ impl Render for ProjectPicker {
             .gap_1()
             .h(px(if inline { 40. } else { 30. }))
             .max_w(px((width * 0.40).min(355.)))
-            .px_2()
+            .when(several, |button| button.px_2())
             .rounded(px(METRICS.radius_md))
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(if inline { 30. } else { 16. }))

@@ -1334,7 +1334,7 @@ impl Render for Transcript {
                     .on_click(cx.listener(|view, _, _, cx| view.load_older(cx))),
             ).child(rule()));
         }
-        if rows.is_empty() && hero.is_none() && !working && !has_more {
+        if rows.is_empty() && self.store.read(cx).selected.is_some() && !working && !has_more {
             lane = lane.justify_center().items_center().child(
                 div()
                     .text_size(px(METRICS.text_sm))

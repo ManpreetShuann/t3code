@@ -455,6 +455,19 @@ impl Shell {
             .hover(|style| style.bg(rgba(theme.accent)))
             .cursor_pointer()
             .when(self.navigation.settings == Some(page), |el| el.bg(rgba(theme.sidebar_row_selected)))
+            .gap_2()
+            .child(icon(match page {
+                SettingsPage::General => Icon::Settings2,
+                SettingsPage::Appearance => Icon::Palette,
+                SettingsPage::Keybindings => Icon::Keyboard,
+                SettingsPage::SourceControl => Icon::GitBranch,
+                SettingsPage::Worktrees => Icon::FolderTree,
+                SettingsPage::Maintenance => Icon::Wrench,
+                SettingsPage::Providers => Icon::Bot,
+                SettingsPage::Connections => Icon::Server,
+                SettingsPage::More => Icon::Ellipsis,
+                SettingsPage::Work => Icon::CalendarClock,
+            }, 16., theme.sidebar_icon))
             .child(label)
             .on_click(cx.listener(move |shell, _, window, cx| {
                 if shell.live_main.is_some() && shell.navigation.settings == Some(page) { return; }
