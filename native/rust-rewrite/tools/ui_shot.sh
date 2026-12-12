@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Screenshot one screen of the `--app` port against a disposable server.
+# Use live-home to exercise the desktop-managed server and real empty workspace.
 # Usage: bash tools/ui_shot.sh SCREEN_ID OUT.png [--theme dark|light] [--size WxH]
 #
 # Starts t3-native-server on a temporary state directory and a generated
@@ -48,6 +49,15 @@ cleanup() {
     true
 }
 trap cleanup EXIT
+export T3_NATIVE_DESKTOP_CONFIG_DIR="$work/config"
+if [[ $screen == live-home ]]; then
+    # Let the desktop launch and authenticate its own disposable server.
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    env -u T3_NATIVE_DESKTOP_BOOTSTRAP bash "$here/tools/ui_capture.sh" "$out" --wait 25 --size "$size" -- \
+        "$desktop_bin" --server "127.0.0.1:$port" --appearance "$theme" --app \
+        --spawn-server "$server_bin" --workspace-dir "$work/workspace" --state-dir "$work/state"
+    exit
+fi
 
 T3_NATIVE_DESKTOP_BOOTSTRAP=$credential SHELL=/bin/sh \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \

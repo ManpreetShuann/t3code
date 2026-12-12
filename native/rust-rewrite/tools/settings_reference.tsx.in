@@ -5,7 +5,7 @@ import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
-import { SidebarProvider } from "../ui/sidebar";
+import { Sidebar as SidebarFrame, SidebarProvider } from "../ui/sidebar";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
 
 vi.mock("./useAvailableSettingsSearchItems", () => ({
@@ -80,4 +80,30 @@ for (const [id, Panel] of Object.entries(panels)) {
       await page.screenshot({ path: "t3ref-" + id + "-" + theme + ".png" });
     });
   }
+}
+
+import Sidebar from "../Sidebar";
+import { NoProjectsHero } from "../NoProjectsHero";
+
+vi.mock(import("../../env"), async (original) => ({ ...(await original()), isElectron: true }));
+vi.mock("../../hooks/useScratchProject", () => ({
+  useScratchProject: () => ({ scratchEnvironmentId: () => null }),
+}));
+for (const theme of ["dark", "light"]) {
+  it("welcome " + theme, async () => {
+    await page.viewport(1100, 775);
+    if (!setAppearanceMode(theme)) throw new Error("Could not set reference appearance");
+    await using screen = await render(
+      <SidebarProvider defaultOpen>
+        <SidebarFrame side="left" collapsible="offcanvas" data-app-sidebar="">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarFrame>
+        <NoProjectsHero />
+      </SidebarProvider>,
+      { router: "/" },
+    );
+    await expect.element(page.getByText("What should we work on?")).toBeVisible();
+    await document.fonts.ready;
+    await page.screenshot({ path: "t3ref-live-home-" + theme + ".png" });
+  });
 }

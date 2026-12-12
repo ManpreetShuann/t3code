@@ -204,6 +204,7 @@ pub(crate) const SANS_STACK: &[&str] = &[
     "Segoe UI",
     "SF Pro Text",
     "Helvetica Neue",
+    "Noto Sans",
     "DejaVu Sans",
 ];
 
@@ -223,11 +224,21 @@ pub(crate) const MONO_STACK: &[&str] = &[
 /// own default in place. Call it when the window opens, not inside a render:
 /// it reads the whole font list.
 pub(crate) fn family(cx: &App, stack: &[&str]) -> Option<SharedString> {
-    let installed = cx.text_system().all_font_names();
+    // GPUI also advertises fallback names (including Segoe UI on Linux).
+    // A missing family silently resolves to the regular fallback even for bold.
+    let fonts = cx.text_system();
+    let installed = fonts.all_font_names();
     stack
         .iter()
-        .find(|wanted| installed.iter().any(|have| have == *wanted))
-        .map(|found| SharedString::from((*found).to_owned()))
+        .copied()
+        .find(|wanted| {
+            if !installed.iter().any(|have| have == wanted) {
+                return false;
+            }
+            let id = fonts.resolve_font(&gpui::font((*wanted).to_owned()));
+            fonts.get_font_for_id(id).is_some_and(|font| font.family.as_ref() == *wanted)
+        })
+        .map(|found| SharedString::from(found.to_owned()))
 }
 
 impl Theme {

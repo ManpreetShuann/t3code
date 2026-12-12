@@ -825,7 +825,7 @@ impl Render for SidebarList {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when(!archived && (empty || picker || self.adding), |col| col.child(self.project_form(theme, cx)))
+            .when(!archived && (picker || self.adding), |col| col.child(self.project_form(theme, cx)))
             .when(picker && self.scope.is_some(), |col| col.child(
                 div().id("all-projects").px_2().py_1().text_size(px(METRICS.text_sm))
                     .rounded(px(METRICS.radius_md)).cursor_pointer().hover(|s|s.bg(rgba(theme.sidebar_row_hover)))
@@ -834,7 +834,7 @@ impl Render for SidebarList {
                         list.toggle_projects(cx);
                     }))
             ))
-            .child(
+            .when(archived || !empty || picker, |col| col.child(
                 div()
                     .id("sidebar-archived-toggle")
                     .flex()
@@ -858,7 +858,7 @@ impl Render for SidebarList {
                         list.menu = None;
                         cx.notify();
                     })),
-            )
+            ))
             .child(
                 div()
                     .id("live-sidebar")
@@ -975,10 +975,18 @@ impl Render for SidebarList {
                         el.child(
                             div()
                                 .px(px(LAYOUT.sidebar_row_inset))
-                                .py_6().text_center()
+                                .py_6().text_center().flex().flex_col().items_center().gap_2()
                                 .text_size(px(METRICS.text_xs))
                                 .text_color(rgba(theme.sidebar_muted_foreground))
-                                .child(if archived { "No archived projects or threads" } else { "No projects yet" }),
+                                .child(div().opacity(0.6).child(if archived { "No archived projects or threads" } else { "No projects yet" }))
+                                .when(!archived && !picker && !self.adding, |col| col.child(
+                                    div().id("empty-add-project").cursor_pointer().tab_stop(true)
+                                        .flex().items_center().gap(px(6.)).px(px(10.)).py_1()
+                                        .rounded_md().border_1().border_color(rgba(theme.sidebar_border))
+                                        .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                                        .child(icon(Icon::Plus, 12., theme.sidebar_icon)).child("Add project")
+                                        .on_click(cx.listener(|list, _, window, cx| list.toggle_folder(window, cx)))
+                                )),
                         )
                     }),
             )

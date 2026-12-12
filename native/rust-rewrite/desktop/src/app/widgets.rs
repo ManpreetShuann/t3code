@@ -18,11 +18,12 @@ pub(crate) fn alpha(color: u32, opacity: f32) -> u32 {
 
 pub(crate) fn device_scope(theme: Theme) -> AnyElement {
         // The native client currently stores these preferences at device scope.
-        let scope = |label: &'static str| div()
-            .flex().items_center().h(px(28.)).px_3()
+        let scope = |label: &'static str| div().id(label)
+            .tooltip(|_, cx| cx.new(|_| Hint("These preferences apply across this device.")).into())
+            .flex().items_center().h(px(28.)).pl(px(9.)).pr(px(18.))
             .rounded(px(METRICS.radius_lg)).border_1().border_color(rgba(theme.input))
-            .bg(rgba(theme.muted)).text_color(rgba(theme.foreground)).child(label);
-        div().flex().flex_wrap().items_center().gap(px(6.)).px_4()
+            .bg(rgba(theme.popover)).text_color(rgba(theme.foreground)).child(label);
+        div().relative().top(px(-1.)).flex().flex_wrap().items_center().gap(px(5.)).px_4().line_height(px(20.))
             .text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground))
             .child("Applying settings for").child(scope("All projects"))
             .child("across").child(scope("All environments")).into_any_element()

@@ -546,6 +546,8 @@ impl Shell {
         };
         div()
             .id(page.button_id())
+            .when(f32::from(window.viewport_size().width) < 768. && !self.search_expanded, |el|
+                el.tooltip(move |_, cx| cx.new(|_| super::widgets::Hint(page.label())).into()))
             .track_focus(focus)
             .tab_stop(true)
             .flex()
@@ -681,16 +683,47 @@ impl Shell {
 
     fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.live_main.is_some();
+        let dark = theme.background >> 24 < 128;
+        // Approximate the 3.5% grain layer in index.css with its mean tint.
+        let surface = rgba(theme.sidebar).blend(rgba(0x80808008));
+        let artwork = cfg!(debug_assertions) && live;
+        let ink = if artwork { 0xffffffff } else { theme.sidebar_foreground };
         div()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .w(px(LAYOUT.sidebar_default))
             .h_full()
-            .bg(rgba(theme.sidebar))
+            .bg(surface)
             .border_r_1()
             .border_color(rgba(theme.sidebar_border))
             .text_color(rgba(theme.sidebar_foreground))
+            .when_some(self.app.live.clone(), |col, store| {
+                col.child(div().relative().flex().flex_shrink_0().items_center()
+                    .h(px(LAYOUT.topbar_height)).pl(px(52.)).gap_1()
+                    .when(artwork, |row| row
+                        .bg(gpui::linear_gradient(90.,
+                            gpui::linear_color_stop(rgba(if dark { 0x122373ff } else { 0x143bd1ff }), 0.12),
+                            gpui::linear_color_stop(rgba(if dark { 0x528ed7ff } else { 0x72c4feff }), 0.88)))
+                        .child(div().absolute().inset_0().bg(gpui::linear_gradient(180.,
+                            gpui::linear_color_stop(rgba(theme.sidebar & 0xffffff00), 0.38),
+                            gpui::linear_color_stop(surface, 1.)))))
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(rgba(ink)).child("T3"))
+                    .child(div().text_sm().text_color(rgba(ink)).opacity(0.75).child("Code"))
+                    .children([false, true].into_iter().map(|forward| {
+                        let enabled = store.read(cx).can_navigate(forward);
+                        let store = store.clone();
+                        div().id(if forward { "sidebar-forward" } else { "sidebar-back" })
+                            .flex().items_center().justify_center().size(px(28.)).rounded_md()
+                            .when(!enabled, |button| button.opacity(0.45))
+                            .when(enabled, |button| button.cursor_pointer().tab_stop(true)
+                                .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    store.update(cx, |store, cx| store.navigate(forward, cx));
+                                })))
+                            .child(icon(if forward { Icon::ArrowRight } else { Icon::ArrowLeft }, 14., ink))
+                    })))
+            })
             .child(
                 // sidebar/SidebarThreadHeader.tsx: the search field, the project
                 // scope button and the new-thread button on one row.
@@ -714,7 +747,7 @@ impl Shell {
                             .text_color(rgba(theme.sidebar_muted_foreground))
                             .cursor_pointer()
                             .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
-                            .bg(rgba(theme.sidebar_control_surface)).child(icon(Icon::Search, 15., theme.sidebar_icon))
+                            .child(icon(Icon::Search, 15., theme.sidebar_icon))
                             .child("Search")
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 if let Some(main) = shell.live_main.clone() {
@@ -888,7 +921,7 @@ impl Shell {
             .bg(rgba(theme.background)).text_color(rgba(theme.foreground))
             .when(inset > 0., |panel| panel.rounded(px(16.)).border_1().border_color(rgba(theme.border)).shadow(vec![gpui::BoxShadow {
                 color: gpui::hsla(0., 0., 0., 0.4), offset: gpui::point(px(0.), px(25.)),
-                blur_radius: px(50.), spread_radius: px(-12.),
+                blur_radius: px(25.), spread_radius: px(-12.),
             }]))
             .child(self.settings_sidebar(theme, window, cx))
             .child(div().flex().flex_col().flex_1().min_w_0().min_h_0()
@@ -903,7 +936,7 @@ impl Shell {
                 });
         gpui::deferred(div().absolute().inset_0().flex().items_center().justify_center()
             .child(div().id("settings-scrim").absolute().inset_0().occlude()
-                .bg(rgba((theme.background & 0xffffff00) | 0xcc))
+                .bg(rgba((theme.background & 0xffffff00) | 0xe0))
                 .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))))
             .child(panel)).with_priority(2).into_any_element()
     }

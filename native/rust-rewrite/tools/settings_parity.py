@@ -1,8 +1,8 @@
-"""Compare six web-renderer settings fixtures with GPUI in dark and light modes.
+"""Compare the welcome screen and six web-renderer Settings pages with GPUI in dark and light modes.
 
 Run after building both debug binaries. Requires the web workspace dependencies,
 Playwright Chromium, tools/visual-requirements.txt and tools/ui_capture.sh dependencies.
-The reference renders actual settings components in a synthetic route shell. It
+The reference renders original components in a synthetic route shell. It
 does not exercise Electron's window, provider sessions or the underlying chat.
 """
 
@@ -18,7 +18,7 @@ from visual_parity import compare, load_png
 TOOLS = Path(__file__).resolve().parent
 WEB = TOOLS.parents[2] / "apps/web"
 COMPONENTS = WEB / "src/components/settings"
-PAGES = ("general", "appearance", "keybindings", "chat", "diffs", "threads")
+PAGES = ("general", "appearance", "keybindings", "chat", "diffs", "threads", "live-home")
 CASES = [(page, theme) for page in PAGES for theme in ("dark", "light")]
 
 
@@ -57,7 +57,7 @@ def main():
     for page, theme in CASES:
         name = f"{page}-{theme}"
         target = output / f"gpui-{name}.png"
-        subprocess.run(["bash", str(TOOLS / "ui_shot.sh"), f"settings-{page}",
+        subprocess.run(["bash", str(TOOLS / "ui_shot.sh"), page if page == "live-home" else f"settings-{page}",
                         str(target), "--theme", theme], check=True)
         results[name] = compare(load_png(output / f"web-{name}.png"), load_png(target))
         print(name, results[name]["ssim"], flush=True)

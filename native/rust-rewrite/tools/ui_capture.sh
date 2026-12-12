@@ -17,7 +17,7 @@ while [[ $# -gt 0 && $1 != -- ]]; do
 done
 [[ ${1:-} == -- ]] && shift
 [[ $# -gt 0 ]] || { echo 'missing command after --' >&2; exit 2; }
-for tool in Xvfb openbox xdotool import convert xdpyinfo xprop; do
+for tool in Xvfb openbox xdotool import convert xdpyinfo xprop setsid; do
     command -v "$tool" >/dev/null || { echo "ui_capture needs $tool on PATH" >&2; exit 2; }
 done
 
@@ -30,7 +30,11 @@ raw=
 cleanup() {
     for pid in "$app" "$wm" "$xvfb"; do
         [[ -n $pid ]] || continue
-        kill "$pid" 2>/dev/null || true
+        if [[ $pid == "$app" ]]; then
+            kill -- "-$pid" 2>/dev/null || true
+        else
+            kill "$pid" 2>/dev/null || true
+        fi
         wait "$pid" 2>/dev/null || true
     done
     [[ -z $raw ]] || rm -f "$raw"
@@ -58,7 +62,7 @@ xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' || {
 # Mesa's software Vulkan driver. GPUI will not open a window without one.
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}"
 export LIBGL_ALWAYS_SOFTWARE=1
-"$@" &
+setsid "$@" &
 app=$!
 
 window=
