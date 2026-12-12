@@ -90,6 +90,18 @@ impl SettingsPage {
         ]
         .into_iter()
         .find(|page| page.screen_id() == id)
+        .or_else(|| screens::settings_more::ROUTES.iter()
+            .find(|entry| entry.0 == id).map(|entry| Self::More(entry.1)))
+    }
+
+    fn activate(self, entry: &mut Option<OpenScreen>, cx: &mut Context<Shell>) {
+        if let Self::More(route) = self
+            && let Some(screen) = entry.as_mut()
+            && let Ok(view) = screen.view.clone().downcast::<screens::settings_more::View>()
+        {
+            screen.title = self.label();
+            view.update(cx, |view, cx| view.go(route, cx));
+        }
     }
 
     fn screen_id(self) -> &'static str {
@@ -254,7 +266,8 @@ impl Shell {
         let mut more_screen = None;
         let mut work_screen = None;
         if let Some(page) = navigation.settings {
-            let entry = screens::open(page.screen_id(), app, window, cx);
+            let mut entry = screens::open(page.screen_id(), app, window, cx);
+            page.activate(&mut entry, cx);
             match page {
                 SettingsPage::Appearance => appearance_screen = entry,
                 SettingsPage::General => general_screen = entry,
@@ -488,13 +501,7 @@ impl Shell {
         if entry.is_none() || reconnect {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
         }
-        if let SettingsPage::More(route) = page
-            && let Some(screen) = entry.as_mut()
-            && let Ok(view) = screen.view.clone().downcast::<screens::settings_more::View>()
-        {
-            screen.title = page.label();
-            view.update(cx, |view, cx| view.go(route, cx));
-        }
+        page.activate(entry, cx);
         if entry.is_some() {
             self.navigation.toggle_settings(page);
         }
@@ -617,7 +624,7 @@ impl Shell {
             let searching = !query.is_empty();
             div().id("settings-navigation").flex().flex_col().flex_shrink_0()
                 .w(px(if compact { 56. } else { 240. })).h_full().overflow_hidden()
-                .bg(rgba(theme.surface_raised)).border_r_1().border_color(rgba(theme.border))
+                .bg(rgba(if theme.background >> 24 < 128 { theme.surface_raised } else { theme.sidebar })).border_r_1().border_color(rgba(theme.border))
                 .text_color(rgba((theme.sidebar_muted_foreground & 0xffffff00) | 0xcc)).p_2().gap_1()
                 .child(div().id("settings-search-row").flex().items_center().gap_2().px_2().mb_1().flex_shrink_0()
                     .rounded(px(METRICS.radius_md)).hover(|s| s.bg(rgba(theme.sidebar_row_hover)))

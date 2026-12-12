@@ -1,7 +1,7 @@
 //! Device-only Color scheme setting from `/_chat/settings/appearance`.
 //!
 //! This first slice applies the native light/dark palette to this window.
-//! Theme-library and device-preference persistence are not implemented here.
+//! Native built-in palette selection is stored with the device settings.
 
 use gpui::{
     AnyElement, Context, FocusHandle, SharedString, FontWeight, IntoElement, KeyDownEvent, Render, Window,
@@ -100,6 +100,46 @@ impl View {
         widgets::settings_row(theme, row.title(), row.description(), control)
     }
 
+    fn choose_palette(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(serde_json::json!({"nativeTheme":id}), cx);
+        let mode = appearance::selected(cx);
+        theme::install(cx, Theme::of(mode, window.appearance()));
+        window.refresh();
+    }
+
+    fn library(&self, theme: Theme, selected: &str, cx: &mut Context<Self>) -> AnyElement {
+        let cards = theme::BUILTINS.chunks(2).map(|pair| {
+            div().flex().gap_2().children(pair.iter().map(|&(id, name, light, dark)| {
+                let swatch = |palette: Theme| {
+                    let gradient = gpui::linear_gradient(40.,
+                        gpui::linear_color_stop(rgba(palette.background), 0.12),
+                        gpui::linear_color_stop(rgba(palette.primary), 1.));
+                    div().size(px(68.)).flex().items_center().justify_center()
+                        .rounded_full().when(selected == id, |s| s.border_2().border_color(rgba(theme.ring)))
+                        .child(div().size(px(56.)).rounded_full().bg(gradient)
+                            .border_2().border_color(rgba(theme.background)))
+                };
+                div().id(id).flex().flex_col().flex_1().min_w_0().gap_3().p_3()
+                    .h(px(126.)).bg(rgba(theme.muted)).rounded(px(12.)).border_1()
+                    .border_color(rgba(theme.border)).cursor_pointer()
+                    .tab_stop(true).hover(|s| s.bg(rgba(theme.accent)))
+                    .focus(|s| s.border_color(rgba(theme.ring)))
+                    .child(div().flex().gap_2().justify_center().child(swatch(light)).child(swatch(dark)))
+                    .child(div().text_sm().child(name))
+                    .on_click(cx.listener(move |view, _, window, cx| view.choose_palette(id, window, cx)))
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                        if activation_key(&event.keystroke.key, event.is_held, event.keystroke.modifiers.number_of_modifiers() != 0) {
+                            view.choose_palette(id, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            }).collect::<Vec<_>>())
+        }).collect::<Vec<_>>();
+        div().flex().flex_col().gap_2()
+            .child(div().flex().h(px(28.)).items_center().px_4().font_weight(FontWeight::SEMIBOLD).child("Themes"))
+            .children(cards).into_any_element()
+    }
+
     fn tile(&self, i: usize, active: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (mode, id, caption) = MODES[i];
         let focus = &self.focus[i];
@@ -122,14 +162,14 @@ impl View {
             .border(if selected { px(2.) } else { px(1.) })
             .border_color(rgba(border))
             .p(px(8.))
-            .bg(rgba(if selected { active.accent } else { active.card }))
+            .bg(rgba(if selected { active.background } else { active.muted }))
             .hover(|style| style.bg(rgba(active.accent)))
             .cursor_pointer()
             .child(
                 div()
                     .flex()
                     .w_full()
-                    .h(px(140.))
+                    .h(px(138.))
                     .rounded(px(METRICS.radius_md))
                     .border_1()
                     .border_color(rgba(active.border))
@@ -278,7 +318,7 @@ fn wireframe(theme: Theme) -> impl IntoElement {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = theme::current(cx);
-        let status = color_scheme_status(appearance::selected(cx), window.appearance());
+
         let saved = crate::app::client_settings::current(cx).values().clone();
         let interface = widgets::settings_section(
             active,
@@ -286,40 +326,14 @@ impl Render for View {
             Row::ALL.iter().map(|row| self.interface_row(*row, &saved, active, cx)).collect(),
         )
         .into_any_element();
-        let group = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .px_4()
-                    .text_size(px(METRICS.text_base))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Color scheme"),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .text_size(px(METRICS.text_sm))
-                    .text_color(rgba(active.foreground))
-                    .child(status),
-            )
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .gap(px(12.))
-                    .children((0..MODES.len()).map(|i| self.tile(i, active, window, cx))),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .text_size(px(METRICS.text_xs))
-                    .text_color(rgba(active.muted_foreground))
-                    .child("Applies to this window. The theme library is not available in this build."),
-            )
+        let group = div().flex().flex_col().gap(px(10.))
+            .child(div().flex().items_center().px_4().h(px(28.))
+                .text_size(px(METRICS.text_base)).font_weight(FontWeight::SEMIBOLD).child("Color scheme"))
+            .child(div().flex().w_full().gap_3()
+                .children((0..MODES.len()).map(|i| self.tile(i, active, window, cx))))
             .into_any_element();
-        let mut sections = vec![group, interface];
+        let palette = saved["nativeTheme"].as_str().unwrap_or("t3-code");
+        let mut sections = vec![widgets::device_scope(active), group, self.library(active, palette, cx), interface];
         if let Some(problem) = &self.problem {
             sections.push(
                 div()

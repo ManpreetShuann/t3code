@@ -6,6 +6,7 @@ mod scratch;
 use crate::{
     app::{
         AppState, Screen,
+        icons::{Icon, icon},
         theme::{self, METRICS, Theme},
         widgets,
     },
@@ -21,7 +22,7 @@ use scratch::{Catalog, Intent, Rule};
 use serde_json::{Value, json};
 use std::rc::Rc;
 
-const GROUPS: [(&str, &[&str]); 8] = [
+pub(crate) const GROUPS: [(&str, &[&str]); 8] = [
     (
         "Navigation",
         &[
@@ -61,14 +62,14 @@ struct Row {
     chord: String,
 }
 
-fn group(command: &str) -> usize {
+pub(crate) fn group(command: &str) -> usize {
     let prefix = command.split('.').next().unwrap_or_default();
     GROUPS
         .iter()
         .position(|(_, prefixes)| prefixes.contains(&prefix))
         .unwrap_or(GROUPS.len() - 1)
 }
-fn title(command: &str) -> String {
+pub(crate) fn title(command: &str) -> String {
     if let Some((_, name)) = COMMAND_LABELS.iter().find(|(id, _)| *id == command) {
         return (*name).to_owned();
     }
@@ -82,7 +83,7 @@ fn title(command: &str) -> String {
     }
     command.to_owned()
 }
-fn chord(key: &str, mac: bool) -> String {
+pub(crate) fn chord(key: &str, mac: bool) -> String {
     let (mut rest, mut flags) = (key, [false; 4]);
     while let Some((modifier, tail)) = rest.split_once('+') {
         let i = match modifier {
@@ -169,40 +170,40 @@ impl Row {
             .any(|line| line.to_lowercase().contains(query))
     }
     fn render(&self, theme: Theme) -> AnyElement {
-        widgets::settings_row(
-            theme,
-            &self.title,
-            self.command,
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .items_end()
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(METRICS.radius_md))
-                        .border_1()
-                        .border_color(rgba(theme.border))
-                        .bg(rgba(theme.muted))
-                        .text_size(px(METRICS.text_sm))
-                        .child(self.chord.clone()),
-                )
-                .child(
-                    div()
-                        .max_w(px(244.))
-                        .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.muted_foreground))
-                        .child(if self.when.is_empty() {
-                            "Always".into()
-                        } else {
-                            format!("When {}", self.when)
-                        }),
-                ),
-        )
+        binding_row(theme, &self.title, self.when, keycaps(theme, &self.chord)).into_any_element()
     }
 }
+
+pub(crate) fn keycaps(theme: Theme, chord: &str) -> impl IntoElement {
+    let mut keys: Vec<_> = chord.split('+').filter(|part| !part.is_empty()).collect();
+    if chord.ends_with('+') { keys.push("+"); }
+    div().flex().items_center().gap_1().children(keys.into_iter().map(|key| {
+        div().h(px(20.)).min_w(px(20.)).px_1().rounded_sm().text_center()
+            .text_xs().line_height(px(20.)).text_color(rgba(theme.muted_foreground))
+            .bg(rgba(theme.accent)).child(key.to_owned())
+    }))
+}
+
+pub(crate) fn binding_row(theme: Theme, title: &str, when: &str, controls: impl IntoElement) -> impl IntoElement {
+    div().flex().items_center().px_4().py_3().gap_3().min_h(px(72.))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+            .child(div().text_sm().line_height(px(20.)).child(title.to_owned()))
+            .child(div().flex().items_center().gap_3().text_xs().h(px(24.))
+                .text_color(rgba(theme.muted_foreground))
+                .child(if when.is_empty() { "Always" } else { "When" })
+                .when(!when.is_empty(), |row| row.child(div().min_w_0().truncate()
+                    .text_size(px(11.)).font_family("monospace").text_color(rgba(theme.foreground))
+                    .child(when.to_owned())))))
+        .child(controls)
+}
+
+pub(crate) fn search_box(theme: Theme, input: Entity<Composer>) -> impl IntoElement {
+    div().flex().flex_1().min_w_0().items_center().px_2().gap_1().h(px(34.))
+        .rounded(px(METRICS.radius_lg)).border_1().border_color(rgba(theme.input))
+        .bg(rgba(theme.muted)).child(icon(Icon::Search, 14., theme.icon_muted))
+        .child(div().flex_1().min_w_0().child(input))
+}
+
 pub(crate) struct View {
     input: Entity<Composer>,
     rows: Result<Vec<Row>, &'static str>,
@@ -224,7 +225,7 @@ impl Screen for View {
     const ID: &'static str = "settings-keybindings";
     const TITLE: &'static str = "Keybindings";
     fn open(app: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| Composer::with_placeholder("Search keybindings", true, cx));
+        let input = cx.new(|cx| Composer::search("Search keybindings", cx));
         cx.observe(&input, |view, field, cx| {
             let input = field.read(cx);
             if !input.is_composing() {
@@ -565,12 +566,22 @@ impl Render for View {
             return editor.clone().into_any_element();
         }
         let theme = theme::current(cx);
-        let toolbar = div().flex().flex_col().gap_2().px_4().py_3()
-            .child(self.input.clone())
-            .child(div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child("Bundled original defaults for reference. These shortcuts may not be active in this preview."))
+        let toolbar = div().flex().items_center().gap_2().px_4().py_3()
+            .child(search_box(theme, self.input.clone()))
+            .child(div().flex().items_center().gap_2().px(px(10.)).h(px(32.)).opacity(0.6)
+                .rounded_md().border_1().border_color(rgba(theme.border)).text_sm()
+                .child(icon(Icon::Plus, 14., theme.icon_muted)).child("Add keybinding"))
+            .child(div().flex().items_center().justify_center().size(px(32.)).opacity(0.6)
+                .rounded_md().border_1().border_color(rgba(theme.border))
+                .child(icon(Icon::FileText, 14., theme.icon_muted)))
             .into_any_element();
-        let mut sections =
-            vec![widgets::settings_section(theme, "Keybindings", vec![toolbar]).into_any_element()];
+        let mut sections = vec![
+            widgets::device_scope(theme),
+            widgets::settings_section(theme, "Keybindings", vec![toolbar]).into_any_element(),
+            div().text_xs().line_height(px(16.)).text_color(rgba(theme.muted_foreground))
+                .child("Connect an environment to change keybindings.").into_any_element(),
+        ];
+        let initial_count = sections.len();
         if let Ok(rows) = &self.rows {
             for (group, (title, _)) in GROUPS.iter().enumerate() {
                 let visible: Vec<_> = rows
@@ -584,7 +595,7 @@ impl Render for View {
                 }
             }
         }
-        if sections.len() == 1 {
+        if sections.len() == initial_count {
             let message = if self.rows.is_ok() {
                 "No keybindings match your search."
             } else {

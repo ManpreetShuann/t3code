@@ -56,7 +56,7 @@ pub(crate) const KEYBINDINGS_SCREEN: &str = "settings-keybindings";
 
 /// Every screen id the registry holds, for `--app-screen` and its error.
 pub(crate) fn screen_ids() -> Vec<&'static str> {
-    screens::ids()
+    screens::ids().into_iter().chain(screens::settings_more::ROUTES.iter().map(|entry| entry.0)).collect()
 }
 
 /// Use the same desktop bootstrap and RPC transport as the shell without

@@ -155,7 +155,26 @@ pub(crate) fn selected(cx: &App) -> Appearance {
 }
 
 pub(crate) fn current(cx: &App) -> Palette {
-    active(cx).palette
+    let base = active(cx).palette;
+    let Some(t) = crate::app::theme::custom(cx) else { return base };
+    Palette {
+        canvas: t.background >> 8,
+        foreground: t.foreground >> 8,
+        muted: t.muted_foreground >> 8,
+        border_rgba: t.border,
+        sidebar: t.sidebar >> 8,
+        sidebar_foreground: t.sidebar_foreground >> 8,
+        sidebar_muted: t.sidebar_muted_foreground >> 8,
+        sidebar_active: t.sidebar_row_selected >> 8,
+        user_message: t.message_surface >> 8,
+        composer_surface: t.surface_raised >> 8,
+        composer_outline_rgba: t.border,
+        action: t.primary >> 8,
+        action_foreground: t.primary_foreground >> 8,
+        error: t.error >> 8,
+        warning: t.warning >> 8,
+        ..base
+    }
 }
 
 pub(crate) fn select(cx: &mut App, window: &mut Window, selected: Appearance) {

@@ -44,6 +44,18 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
+pub(crate) const ROUTES: &[(&str, &str)] = &[
+    ("settings-chat", "chat"), ("settings-diffs", "diffs"),
+    ("settings-threads", "threads"), ("settings-archived", "archived"),
+    ("settings-scheduled-tasks", "scheduled-tasks"), ("settings-browser", "browser"),
+    ("settings-tools", "tools"), ("settings-voice", "voice"),
+    ("settings-access", "access"), ("settings-snap-shot", "snap-shot"),
+    ("settings-devices", "devices"), ("settings-secrets", "secrets"),
+    ("settings-storage", "maintenance"), ("settings-projects", "projects"),
+    ("settings-diagnostics", "diagnostics"), ("settings-labs", "labs"),
+    ("settings-about", "about"),
+];
+
 pub(crate) const NAV: [(&str, &str); 17] = [
     ("snap-shot", "SnapShots"),
     ("devices", "Devices"),
@@ -611,6 +623,9 @@ impl Render for View {
                 None => Vec::new(),
             },
         };
+        if matches!(self.route, "chat" | "diffs" | "threads" | "voice" | "labs" | "browser") {
+            sections.insert(0, widgets::device_scope(theme));
+        }
         if let Some(problem) = &self.problem {
             sections.insert(0, note(theme, problem));
         }
@@ -625,6 +640,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
+            assert_eq!(ROUTES.iter().filter(|entry| entry.1 == route).count(), 1);
             let known = matches!(route, "access" | "snap-shot" | "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }

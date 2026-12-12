@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::{
+    screens::settings_keybindings as bindings,
     key_event::{from_gpui, platform},
     logic::keybinding_edit::{self, Row, Source},
     theme::{METRICS, Theme, current},
@@ -33,7 +34,7 @@ pub(crate) struct KeybindingEditor {
 impl KeybindingEditor {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
         let config = cx.new(|cx| ServerConfig::new(store, cx));
-        let search = cx.new(|cx| Composer::with_placeholder("Search keybindings", true, cx));
+        let search = cx.new(|cx| Composer::search("Search keybindings", cx));
         let subscriptions = vec![
             cx.observe(&config, |_, _, cx| cx.notify()),
             cx.observe(&search, |_, _, cx| cx.notify()),
@@ -71,28 +72,9 @@ impl KeybindingEditor {
         let id = format!("{}-{}-{}", row.command, row.key, row.when);
         let edit = row.clone();
         let remove = keybinding_edit::target(&row);
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(METRICS.text_sm)).child(row.command.clone()))
-                    .when(!row.when.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(METRICS.text_xs))
-                                .text_color(rgba(theme.muted_foreground))
-                                .child(format!("when {}", row.when)),
-                        )
-                    }),
-            )
+        let title = bindings::title(&row.command);
+        let chord = bindings::chord(&row.key, cfg!(target_os = "macos"));
+        let controls = div().flex().items_center().gap_2()
             .child(
                 div()
                     .id(SharedString::from(format!("edit-{id}")))
@@ -104,9 +86,9 @@ impl KeybindingEditor {
                     .border_color(rgba(if recording { theme.ring } else { theme.border }))
                     .text_size(px(METRICS.text_xs))
                     .child(if recording {
-                        "Press shortcut…".to_owned()
+                        div().child("Press shortcut…").into_any_element()
                     } else {
-                        row.key.clone()
+                        bindings::keycaps(theme, &chord).into_any_element()
                     })
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         editor.recording = Some(edit.clone());
@@ -141,7 +123,8 @@ impl KeybindingEditor {
                             .update(cx, |config, cx| config.edit_keybinding(REMOVE, payload, cx));
                     })),
             )
-            .into_any_element()
+            .into_any_element();
+        bindings::binding_row(theme, &title, &row.when, controls).into_any_element()
     }
 }
 
@@ -160,11 +143,12 @@ impl Render for KeybindingEditor {
             .collect();
         let empty = visible.is_empty();
         let mut sections = vec![
+            widgets::device_scope(theme),
             widgets::settings_section(
                 theme,
                 "Keybindings",
                 vec![
-                    div().px_4().py_3().child(self.search.clone()).into_any_element(),
+                    div().flex().px_4().py_3().child(bindings::search_box(theme, self.search.clone())).into_any_element(),
                     div()
                         .when_some(error, |el, error| {
                             el.px_4().py_2().text_size(px(METRICS.text_xs)).text_color(rgba(theme.error_foreground)).child(error)
@@ -174,18 +158,18 @@ impl Render for KeybindingEditor {
             )
             .into_any_element(),
         ];
-        let rows: Vec<AnyElement> = visible
-            .into_iter()
-            .map(|row| self.row(row, theme, cx))
-            .collect();
-        sections.push(
-            widgets::settings_section(
-                theme,
-                if empty { "No keybindings match your search." } else { "Shortcuts" },
-                rows,
-            )
-            .into_any_element(),
-        );
+        if empty {
+            sections.push(div().text_sm().child("No keybindings match your search.").into_any_element());
+        }
+        let mut grouped: Vec<Vec<AnyElement>> = bindings::GROUPS.iter().map(|_| Vec::new()).collect();
+        for row in visible {
+            grouped[bindings::group(&row.command)].push(self.row(row, theme, cx));
+        }
+        for ((label, _), rows) in bindings::GROUPS.iter().zip(grouped) {
+            if !rows.is_empty() {
+                sections.push(widgets::settings_section(theme, label, rows).into_any_element());
+            }
+        }
         div()
             .id("keybinding-editor")
             .flex()

@@ -246,11 +246,36 @@ impl Theme {
 #[derive(Clone, Copy)]
 struct ActiveTheme(Theme);
 
+include!("theme_data.rs");
+
+fn resolve(base: Theme, id: &str) -> Theme {
+    BUILTINS.iter().find(|entry| entry.0 == id)
+        .map_or(base, |entry| if base == LIGHT { entry.2 } else { entry.3 })
+}
+
+pub(crate) fn custom(cx: &App) -> Option<Theme> {
+    let theme = cx.try_global::<ActiveTheme>()?.0;
+    (theme != LIGHT && theme != DARK).then_some(theme)
+}
+
+#[test]
+fn builtins_resolve_both_modes_and_ignore_unknown_ids() {
+    assert_eq!(BUILTINS.len(), 6);
+    for &(id, _, light, dark) in BUILTINS {
+        assert_eq!(resolve(LIGHT, id), light);
+        assert_eq!(resolve(DARK, id), dark);
+        assert_ne!(light, dark);
+    }
+    assert_eq!(resolve(DARK, "missing"), DARK);
+}
+
 impl Global for ActiveTheme {}
 
 /// Install the theme every screen in this window reads.
 pub(crate) fn install(cx: &mut App, theme: Theme) {
-    cx.set_global(ActiveTheme(theme));
+    let saved = super::client_settings::current(cx);
+    let id = saved.values()["nativeTheme"].as_str().unwrap_or("t3-code");
+    cx.set_global(ActiveTheme(resolve(theme, id)));
 }
 
 /// The tokens for this window. Call it once per render and keep the value.
