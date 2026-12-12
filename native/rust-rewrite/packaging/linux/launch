@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root=$(dirname "$(realpath -- "$0")")
+usage() {
+  echo 'Usage: native-workbench [--profile NAME] [WORKSPACE] [--port PORT]'
+  echo '       native-workbench [--profile NAME] --import-history SOURCE [--assets] [--settings] [--apply]'
+  echo '       native-workbench --check'
+}
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  --check)
+    cd "$root"
+    sha256sum --strict -c SHA256SUMS
+    "$root/bin/t3-native-desktop" --help | grep -- '--spawn-server'
+    "$root/bin/t3-native-server" --help | grep -- '--workspace-services'
+    exit 0 ;;
+esac
+
+base=${XDG_DATA_HOME:-"$HOME/.local/share"}/native-workbench
+config=${XDG_CONFIG_HOME:-"$HOME/.config"}/native-workbench
+[[ $base == /* && $config == /* ]] || { echo 'Use absolute XDG directories.' >&2; exit 2; }
+if [[ ${1:-} == --profile ]]; then
+    [[ ${2:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || { usage >&2; exit 2; }
+    base="$base/profiles/$2"
+    config="$config/profiles/$2"
+    shift 2
+fi
+if [[ ${1:-} == --import-history ]]; then
+    [[ $# -ge 2 && -d $2 ]] || { usage >&2; exit 2; }
+    src=$(realpath -e -- "$2")
+    shift 2
+    for option in "$@"; do
+        case $option in --dry-run|--apply|--assets|--settings) ;; *) usage >&2; exit 2 ;; esac
+    done
+    [[ $src != / && $(realpath -m -- "$base")/ != "$src/"* ]] || { echo 'Import outside the source directory.' >&2; exit 2; }
+    mkdir -p -- "$base"
+    exec python3 -I "$root/tools/import_state.py" "$src" "$base/server-state" "$@"
+fi
+workspace="$base/workspace"
+if [[ $# -gt 0 && $1 != --port ]]; then
+    [[ $1 != -* && -d $1 ]] || { echo 'Supply an existing workspace directory.' >&2; exit 2; }
+    workspace=$(realpath -e -- "$1")
+    shift
+fi
+port=43831
+if [[ $# == 2 && $1 == --port && $2 =~ ^[1-9][0-9]{0,4}$ ]] && (( $2 <= 65535 )); then
+    port=$2
+elif (( $# )); then
+    usage >&2
+    exit 2
+fi
+workspace=$(realpath -m -- "$workspace")
+for private in "$config" "$base/server-state"; do
+    private=$(realpath -m -- "$private")
+    if [[ $workspace == / || $private/ == "$workspace/"* || $workspace/ == "$private/"* ]]; then
+        echo 'Select a project outside the server state and pairing directories.' >&2
+        exit 2
+    fi
+done
+mkdir -p -- "$base/server-state" "$workspace" "$config"
+export T3_NATIVE_DESKTOP_CONFIG_DIR="$config"
+unset T3_NATIVE_DESKTOP_BOOTSTRAP T3_NATIVE_DESKTOP_READINESS_SECRET T3_NATIVE_WORKSPACE_TOKEN
+cd "$workspace"
+exec "$root/bin/t3-native-desktop" --app --server "127.0.0.1:$port" \
+    --spawn-server "$root/bin/t3-native-server" --state-dir "$base/server-state" \
+    --workspace-dir "$workspace"

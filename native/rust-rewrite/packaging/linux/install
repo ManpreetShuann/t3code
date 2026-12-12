@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$(realpath -- "$0")")"
+./launch --check
+prefix="${HOME:?}/.local"
+releases="$prefix/lib/native-workbench"
+launcher="$prefix/bin/native-workbench"
+mkdir -p -- "$releases" "$prefix/bin"
+if [[ -L $launcher ]]; then
+    [[ $(readlink -- "$launcher") == "$releases/"*/launch ]] || {
+        echo "Refusing to replace an unrelated link at $launcher." >&2; exit 1;
+    }
+elif [[ -e $launcher ]]; then
+    echo "Refusing to replace $launcher." >&2
+    exit 1
+fi
+id=$(sha256sum SHA256SUMS | cut -c1-20)
+stage=$(mktemp -d "$releases/.install.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+if [[ ! -d $releases/$id ]]; then
+    mkdir "$stage/tree"
+    cp -R bin tools server README.md LICENSE TRADEMARK.md SHA256SUMS install launch "$stage/tree/"
+    "$stage/tree/launch" --check >/dev/null
+    mv -T "$stage/tree" "$releases/$id"
+fi
+cmp SHA256SUMS "$releases/$id/SHA256SUMS"
+(cd "$releases/$id" && sha256sum --strict --quiet -c SHA256SUMS)
+ln -s "$releases/$id/launch" "$stage/next"
+mv -Tf "$stage/next" "$launcher"
+echo "Installed $launcher ($id)"
+
+# Keep unrelated desktop entries intact. A stable command path works on upgrades.
+apps="${XDG_DATA_HOME:-$prefix/share}/applications"
+entry="$apps/native-workbench.desktop"
+if [[ $apps == /* && $launcher =~ ^/[a-zA-Z0-9_./\ -]+$ && ! -e $entry && ! -L $entry ]]; then
+    mkdir -p -- "$apps"
+    cat > "$stage/native-workbench.desktop" <<MENU
+[Desktop Entry]
+Type=Application
+Name=Native Workbench
+Comment=Open the native desktop with a local Rust server
+Exec="$launcher"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+MENU
+    install -m644 -T "$stage/native-workbench.desktop" "$entry"
+fi

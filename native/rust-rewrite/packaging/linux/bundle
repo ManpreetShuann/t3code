@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(dirname "$(realpath -- "$0")")
+cd "$here/../.."
+[[ $(uname -s) == Linux ]] || { echo "Build this package on Linux." >&2; exit 1; }
+
+profile=release
+case $* in
+  '') cargo build --locked --release --target-dir target --bin t3-native-server
+      cargo build --locked --release --manifest-path desktop/Cargo.toml \
+          --target-dir desktop/target --bin t3-native-desktop ;;
+  --existing-release) ;;
+  --existing-debug) profile=debug ;;
+  *) echo "Usage: $0 [--existing-debug | --existing-release]" >&2; exit 2 ;;
+esac
+
+out="$PWD/target/bundles"
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.stage.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+name="native-workbench-linux-$(uname -m)-$profile"
+dest="$stage/$name"
+mkdir -p "$dest/bin" "$dest/tools" "$dest/server/src/services/orchestration"
+install -m644 tools/{import_state.py,IMPORT_STATE.md} "$dest/tools/"
+install -m644 server/src/services/orchestration/{schema.sql,migrations.tsv} "$dest/server/src/services/orchestration/"
+install -m755 "target/$profile/t3-native-server" "$dest/bin/"
+install -m755 "desktop/target/$profile/t3-native-desktop" "$dest/bin/"
+install -m755 "$here/launch" "$here/install" "$dest/"
+install -m644 "$here/README.md" ../../LICENSE ../../TRADEMARK.md "$dest/"
+(
+  cd "$dest"
+  sha256sum launch install README.md LICENSE TRADEMARK.md bin/* tools/* server/src/services/orchestration/* > SHA256SUMS
+)
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+    -C "$stage" -cf - "$name" | gzip -n -1 > "$stage/$name.tar.gz"
+mv -T "$stage/$name.tar.gz" "$out/$name.tar.gz"
+echo "$out/$name.tar.gz"
