@@ -139,7 +139,7 @@ impl View {
                     .focus(|s| s.border_color(rgba(theme.ring)))
                     .child(div().flex().gap_2().justify_center().child(swatch(light, false)).child(swatch(dark, true)))
                      .child(div().flex().items_center().justify_between().text_sm().child(name)
-                        .child(div().id(("duplicate-theme", id)).cursor_pointer()
+                        .child(div().id(SharedString::from(format!("duplicate-{id}"))).cursor_pointer()
                             .tooltip(|_,cx|cx.new(|_|widgets::Hint("Duplicate theme")).into())
                             .child(crate::app::icons::icon(crate::app::icons::Icon::Copy,16.,theme.icon_muted))
                             .on_click(cx.listener(move |view,_,window,cx|{

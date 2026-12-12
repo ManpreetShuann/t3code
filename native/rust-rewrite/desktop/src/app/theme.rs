@@ -15,6 +15,7 @@
 //!
 //! Every field is 0xRRGGBBAA, so a screen writes `rgba(theme.foreground)`.
 
+pub(crate) mod user;
 use gpui::{App, Global, SharedString, WindowAppearance};
 
 use crate::appearance::Appearance;
@@ -267,7 +268,7 @@ pub(crate) fn resolve(base: Theme, id: &str) -> Theme {
 pub(crate) fn palette_id(saved: &serde_json::Value, dark: bool) -> &str {
     let key = if dark { "nativeDarkTheme" } else { "nativeLightTheme" };
     saved[key].as_str().or_else(|| saved["nativeTheme"].as_str())
-        .filter(|id| BUILTINS.iter().any(|entry| entry.0 == *id)).unwrap_or("t3-code")
+        .filter(|id| BUILTINS.iter().any(|entry| entry.0 == *id) || user::lookup(saved,id,dark).is_some()).unwrap_or("t3-code")
 }
 
 #[test]
@@ -299,7 +300,7 @@ impl Global for ActiveTheme {}
 pub(crate) fn install(cx: &mut App, theme: Theme) {
     let saved = super::client_settings::current(cx);
     let id = palette_id(saved.values(), theme == DARK);
-    cx.set_global(ActiveTheme(resolve(theme, id)));
+    cx.set_global(ActiveTheme(user::lookup(saved.values(), id, theme == DARK).unwrap_or_else(|| resolve(theme, id))));
 }
 
 /// The tokens for this window. Call it once per render and keep the value.
