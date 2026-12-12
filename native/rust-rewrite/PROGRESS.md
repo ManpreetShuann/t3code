@@ -3,6 +3,24 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+## Desktop editing and queue management
+
+The live client can edit workspace text files up to 128 KiB. It checks for
+external changes before writing. This check and the write are separate
+operations, so simultaneous edits can still race.
+
+The transcript lists queued user prompts in server order. It excludes automatic
+deliveries. Alt+Up in the composer opens the last queued message for editing
+with the default bindings. Text edits preserve existing attachments. Slash
+commands in queued edits and steering into an active turn remain unsupported.
+
+The desktop suite passed 934 tests, including local client/server fixtures.
+The focused queue and numstat suites passed 31 tests. Two Git status tests verified tracked changes and
+staged lines before the first commit. The repository-wide
+changed-file check found 11 TypeScript errors across the original server's
+MCP toolkit, HTTP server and tests. Live provider and remote PR workflows
+have not been exercised in this pass.
+
 ## Desktop navigation and search
 
 The live GPUI shell uses a full-height project list and a separate settings

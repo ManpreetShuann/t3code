@@ -84,7 +84,7 @@ async fn worktree_root(cwd: &Path) -> Result<Option<PathBuf>, GitCommandError> {
     Ok((out.success() && !root.is_empty()).then(|| PathBuf::from(root)))
 }
 
-async fn empty_tree(cwd: &Path) -> Result<String, GitCommandError> {
+pub(super) async fn empty_tree(cwd: &Path) -> Result<String, GitCommandError> {
     Ok(git(
         "GitVcsDriver.review.emptyTree",
         cwd,

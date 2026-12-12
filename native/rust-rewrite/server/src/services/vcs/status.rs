@@ -35,6 +35,17 @@ pub fn merge(local: &Value, remote: Option<&Value>) -> Value {
     merged
 }
 
+async fn numstat(cwd: &Path, reference: &str) -> Result<super::git::Output, GitCommandError> {
+    git(
+        "GitVcsDriver.statusDetails.numstat",
+        cwd,
+        ["diff-index", "-M", "--numstat", "-z", reference, "--"],
+    )
+    .max_output(crate::git_numstat::MAX_NUMSTAT_BYTES)
+    .run()
+    .await
+}
+
 pub async fn local_status(cwd: &Path) -> Result<Value, GitCommandError> {
     if !cwd.is_dir() {
         return Ok(not_repository_local());
@@ -100,8 +111,42 @@ pub async fn local_status(cwd: &Path) -> Result<Value, GitCommandError> {
         )
     };
     let parsed = git_status::parse_porcelain_v2(&status.stdout).map_err(unreadable)?;
-    // Per-file line counts need the numstat reader that RUST-GIT-02 owns; until it lands every
-    // changed path reports the original's zero counts for a path missing from numstat.
+    let output = if parsed.entries.is_empty() {
+        None
+    } else {
+        let head = numstat(cwd, "HEAD").await?;
+        let result = if !head.success() && is_unborn_head_stderr(&head.stderr) {
+            numstat(cwd, &super::review::empty_tree(cwd).await?).await?
+        } else {
+            head
+        };
+        if !result.success() {
+            return Err(GitCommandError::exited(
+                "GitVcsDriver.statusDetails.numstat",
+                cwd,
+                6,
+                &result,
+                "git diff-index --numstat failed.",
+            ));
+        }
+        Some(result.stdout)
+    };
+    let stats: Vec<_> = crate::git_numstat::parse_numstat(output.as_deref().unwrap_or_default())
+        .map_err(|error| {
+            GitCommandError::new(
+                "GitVcsDriver.statusDetails.numstat",
+                "git",
+                cwd,
+                error.to_string(),
+            )
+        })?
+        .into_iter()
+        .map(|row| git_status::DiffStat {
+            path: row.path,
+            insertions: row.insertions,
+            deletions: row.deletions,
+        })
+        .collect();
     let local = git_status::project_local_git_status(
         &parsed,
         LocalStatusFacts {
@@ -109,7 +154,7 @@ pub async fn local_status(cwd: &Path) -> Result<Value, GitCommandError> {
             default_ref: default_branch.as_deref(),
             root_path: root_path.as_deref(),
         },
-        &[],
+        &stats,
     )
     .map_err(unreadable)?;
     Ok(serde_json::to_value(local).expect("serializable"))

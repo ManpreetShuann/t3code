@@ -6,14 +6,27 @@ The integration branch is `rust-rewrite`. The original branch is read-only.
 See [progress](PROGRESS.md) for shipped changes and the [UI](UI-PARITY.md)
 and [provider](PROVIDER-PARITY.md) ledgers for what counts as parity.
 
+## Completed desktop implementation
+
+| Area        | Delivered                                                            | Commit       |
+| ----------- | -------------------------------------------------------------------- | ------------ |
+| Git actions | Selected paths, checked branches and manual GitHub pull request form | `0f7d78a1f7` |
+| Files       | Text editing, draft recovery and pre-save file checks                | `1c8d55fb0d` |
+| Sidebar     | Activity and thread groups from device preferences                   | `befd21cdaa` |
+| Shell       | Split terminals, composer commands and thread navigation history     | `0489f67ec2` |
+| Queue       | Edit, reorder, cancel and send now for idle threads                  | `5db9e30d23` |
+
+These entries track implementation. Visual comparison, real provider validation
+and promoting a queued prompt into an active turn remain open.
+
 ## Claim board
 
-| ID | Task | Owner / state | File boundary and evidence |
-| --- | --- | --- | --- |
-| RUST-GIT-02 | Parse local Git numstat for the status pipeline | Held for optional external contribution; no dependency on this handoff | New `server/src/git_numstat.rs`, `server/tests/git_numstat.rs`, optional new `server/fixtures/git-numstat-*`, and `tasks/RUST-GIT-02.md` only. See the brief below. |
-| RUST-ACP-01 | Connect ACP setup and sessions to the native provider flow | Dot; in progress | Rust ACP runtime, server provider RPC, and native Providers screens. Native draft create/list/rename/remove, fixture streaming/Stop, restart/replay, selectable seeded load/resume, two test model choices and explicit fixture-only permission choices and project-owned disabled local draft CRUD work; original settings, live sessions and in-progress recovery remain open. |
-| RUST-UI-01 | Collect comparable launch-thread screenshots and review controls | Dot; blocked on a working graphical host | Follow [CAPTURE.md](CAPTURE.md). Preserve matching fixture, dimensions, scale, theme, fonts and interaction state. Headless tests are not visual evidence. |
-| RUST-COMPAT-01 | Verify pinned web/mobile client startup on Rust | Dot; original resolver/session verified in Node, browser/mobile UI not run | [Boot sequence and acceptance gate](CLIENT-STARTUP-PARITY.md). Pinned resolver/session complete ready, probe, shell, welcome and bounded thread fetch/replay on a live fixture; run unchanged browser UI next. |
+| ID             | Task                                                             | Owner / state                                                              | File boundary and evidence                                                                                                                                                                                                                                                                                                                                                       |
+| -------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RUST-GIT-02    | Parse local Git numstat for the status pipeline                  | Complete. Five parser tests pass                                           | New `server/src/git_numstat.rs`, `server/tests/git_numstat.rs`, optional new `server/fixtures/git-numstat-*`, and `tasks/RUST-GIT-02.md` only. See the brief below.                                                                                                                                                                                                              |
+| RUST-ACP-01    | Connect ACP setup and sessions to the native provider flow       | Dot; in progress                                                           | Rust ACP runtime, server provider RPC, and native Providers screens. Native draft create/list/rename/remove, fixture streaming/Stop, restart/replay, selectable seeded load/resume, two test model choices and explicit fixture-only permission choices and project-owned disabled local draft CRUD work; original settings, live sessions and in-progress recovery remain open. |
+| RUST-UI-01     | Collect comparable launch-thread screenshots and review controls | Dot; blocked on a working graphical host                                   | Follow [CAPTURE.md](CAPTURE.md). Preserve matching fixture, dimensions, scale, theme, fonts and interaction state. Headless tests are not visual evidence.                                                                                                                                                                                                                       |
+| RUST-COMPAT-01 | Verify pinned web/mobile client startup on Rust                  | Dot; original resolver/session verified in Node, browser/mobile UI not run | [Boot sequence and acceptance gate](CLIENT-STARTUP-PARITY.md). Pinned resolver/session complete ready, probe, shell, welcome and bounded thread fetch/replay on a live fixture; run unchanged browser UI next.                                                                                                                                                                   |
 
 An **unassigned** row is not permission to start overlapping work. Ask Manu
 or the integrator to assign an ID and fill its file boundary first.

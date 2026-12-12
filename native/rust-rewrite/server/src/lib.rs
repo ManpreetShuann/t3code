@@ -38,6 +38,7 @@ pub mod git_local_probe;
 pub mod git_patch_preview;
 pub mod git_refs;
 pub mod git_review;
+pub mod git_numstat;
 pub mod git_status;
 pub mod http_routes;
 pub mod jira_issue_status;

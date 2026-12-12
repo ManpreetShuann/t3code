@@ -682,6 +682,21 @@ async fn a_failed_worktree_add_deletes_the_branch_it_created() {
 // ---------------------------------------------------------------- status and streams
 
 #[tokio::test]
+async fn refresh_status_counts_staged_lines_before_first_commit() {
+    let fixture = Fixture::new();
+    let repo = fixture.workspace("new");
+    std::fs::create_dir_all(&repo).expect("workspace");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("new file"), "one\ntwo\n").expect("write");
+    git(&repo, &["add", "new file"]);
+    let status = fixture.ok("vcs.refreshStatus", json!({"cwd": text(&repo)})).await;
+    let file = &status["workingTree"]["files"][0];
+    assert_eq!(file["path"], "new file");
+    assert_eq!(file["insertions"], 2);
+    assert_eq!(file["deletions"], 0);
+}
+
+#[tokio::test]
 async fn refresh_status_reports_the_working_tree_and_upstream() {
     let fixture = Fixture::new();
     let repo = fixture.repo("repo");
@@ -703,6 +718,8 @@ async fn refresh_status_reports_the_working_tree_and_upstream() {
     assert_eq!(status["isDefaultRef"], true);
     assert_eq!(status["hasWorkingTreeChanges"], true);
     assert_eq!(status["workingTree"]["files"][0]["path"], "README.md");
+    assert_eq!(status["workingTree"]["files"][0]["insertions"], 1);
+    assert_eq!(status["workingTree"]["files"][0]["deletions"], 1);
     assert_eq!(status["hasUpstream"], true);
     assert_eq!(status["aheadCount"], 1);
     assert_eq!(status["behindCount"], 0);
