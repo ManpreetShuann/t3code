@@ -4,6 +4,7 @@
 //! Native built-in palette selection is stored with the device settings.
 
 mod editor;
+mod swatch;
 use gpui::{
     AnyElement, Context, FocusHandle, SharedString, FontWeight, IntoElement, KeyDownEvent, Render, Window,
     WindowAppearance, div, prelude::*, px, rgba,
@@ -27,6 +28,7 @@ const MODES: [(Appearance, &str, &str); 3] = [
 
 pub(crate) struct View {
     focus: [FocusHandle; 3],
+    swatches: swatch::Swatches,
     editor: Option<editor::Editor>,
     problem: Option<String>,
 }
@@ -38,6 +40,7 @@ impl Screen for View {
     fn open(_: &AppState, _: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus: std::array::from_fn(|_| cx.focus_handle()),
+            swatches: swatch::build(),
             editor: None,
             problem: None,
         }
@@ -119,26 +122,30 @@ impl View {
         let controls = self.theme_controls(theme, cx);
         let cards = theme::BUILTINS.chunks(2).map(|pair| {
             div().flex().gap_2().children(pair.iter().map(|&(id, name, light, dark)| {
-                let swatch = |palette: Theme, night: bool| {
-                    let gradient = gpui::linear_gradient(if night { 215. } else { 35. },
-                        gpui::linear_color_stop(rgba(palette.background), 0.12),
-                        gpui::linear_color_stop(rgba(if id == "t3-code" { if night { 0x454967ff } else { 0xd8d8faff } } else { palette.primary }), 1.));
+                let index = theme::BUILTINS.iter().position(|entry| entry.0 == id).unwrap();
+                let swatch = |night: bool| {
+                    let image = self.swatches[index][night as usize].clone();
                     div().id((id, night as usize)).size(px(68.)).flex().items_center().justify_center()
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.choose_palette(Some(night), id, window, cx);
                             cx.stop_propagation();
                         }))
                         .rounded_full().when(selected[night as usize] == id, |s| s.border_2().border_color(rgba(theme.ring)))
-                        .child(div().size(px(56.)).rounded_full().bg(gradient)
-                            .border_2().border_color(rgba(theme.background)))
+                        .child(div().size(px(56.)).rounded_full().bg(rgba(theme.background))
+                            .flex().items_center().justify_center()
+                            .child(gpui::img(image).size(px(52.))))
+                        .relative().when(selected[night as usize] == id, |s| s.child(
+                            div().absolute().bottom(px(2.)).right(px(2.)).size(px(17.)).rounded_full()
+                            .bg(rgba(theme.background)).text_xs().flex().items_center().justify_center()
+                            .shadow_sm().child(if night { "☾" } else { "☼" })))
                 };
-                div().id(id).flex().flex_col().flex_1().min_w_0().gap_3().p_3()
+                div().id(id).flex().flex_col().flex_1().min_w_0().gap(px(9.)).p_3()
                     .h(px(126.)).bg(rgba(widgets::alpha(theme.card, 0.6))).rounded(px(12.)).border_1()
-                    .border_color(rgba(theme.border)).cursor_pointer()
+                    .border_color(rgba(widgets::alpha(theme.border,0.6))).cursor_pointer()
                     .tab_stop(true).hover(|s| s.bg(rgba(theme.accent)))
                     .focus(|s| s.border_color(rgba(theme.ring)))
-                    .child(div().flex().gap_2().justify_center().child(swatch(light, false)).child(swatch(dark, true)))
-                     .child(div().flex().items_center().justify_between().text_sm().child(name)
+                    .child(div().flex().gap(px(10.)).justify_center().child(swatch(false)).child(swatch(true)))
+                    .child(div().flex().items_center().justify_between().text_sm().child(name)
                         .child(div().id(SharedString::from(format!("duplicate-{id}"))).cursor_pointer()
                             .tooltip(|_,cx|cx.new(|_|widgets::Hint("Duplicate theme")).into())
                             .child(crate::app::icons::icon(crate::app::icons::Icon::Copy,16.,theme.icon_muted))

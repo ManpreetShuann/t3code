@@ -442,3 +442,11 @@ pub(crate) const BUILTINS: &[(&str, &str, Theme, Theme)] = &[
         },
     ),
 ];
+pub(crate) const PREVIEW_ACTIONS: &[[u32; 2]] = &[
+    [0x4f46e5ff, 0x8b9cffff],
+    [0xdb2777ff, 0xa3004cff],
+    [0x8f6410ff, 0xe3b34eff],
+    [0x0a6f75ff, 0x5bd0d6ff],
+    [0xb23535ff, 0xf78a7aff],
+    [0xa82c87ff, 0xf099d8ff],
+];

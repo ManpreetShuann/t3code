@@ -208,6 +208,7 @@ pub(crate) struct Shell {
     more_focus: std::collections::HashMap<&'static str, FocusHandle>,
     work_focus: FocusHandle,
     settings_search: Entity<Composer>,
+    closing_settings: Option<std::time::Instant>,
     confirm_restore: bool,
     restore_error: Option<String>,
     search_index: usize,
@@ -390,6 +391,7 @@ impl Shell {
         }).detach();
         Self {
             settings_search,
+            closing_settings: None,
             confirm_restore: false,
             restore_error: None,
             search_index: 0,
@@ -488,6 +490,11 @@ impl Shell {
     }
 
     fn toggle_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing_settings = None;
+        if self.navigation.settings == Some(page) {
+            self.close_settings(window,cx);
+            return;
+        }
         self.confirm_restore = false;
         self.restore_error = None;
         let opening = self.navigation.settings != Some(page);
@@ -863,7 +870,13 @@ impl Shell {
             ).into_any_element()
     }
 
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.closing_settings.get_or_insert_with(std::time::Instant::now);
+        cx.notify();
+    }
+
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing_settings = None;
         self.navigation.settings = None;
         self.confirm_restore = false;
         self.search_expanded = false;
@@ -917,6 +930,7 @@ impl Shell {
                 .flex().items_center().justify_center().hover(|s| s.bg(rgba(theme.accent)))
                 .child(icon(Icon::X, 16., theme.icon_muted))
                 .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))));
+        let closing = self.closing_settings.is_some();
         let panel = div().id("settings-modal").flex().occlude().overflow_hidden()
             .bg(rgba(theme.background)).text_color(rgba(theme.foreground))
             .when(inset > 0., |panel| panel.rounded(px(16.)).border_1().border_color(rgba(theme.border)).shadow(vec![gpui::BoxShadow {
@@ -929,16 +943,24 @@ impl Shell {
                 .when_some(self.restore_error.clone(), |body, error| body.child(div().text_xs()
                     .text_color(rgba(theme.error)).child(error)))
                 .child(self.body(theme)))
-            .with_animation("settings-open", Animation::new(std::time::Duration::from_millis(150))
+            .with_animation(if closing { "settings-close" } else { "settings-open" }, Animation::new(std::time::Duration::from_millis(150))
                 .with_easing(gpui::ease_out_quint()), move |panel, t| {
+                    let t = if closing { 1. - t } else { t };
                     let scale = 0.985 + 0.015 * t;
                     panel.opacity(t).w(px(w * scale)).h(px(h * scale))
                 });
-        gpui::deferred(div().absolute().inset_0().flex().items_center().justify_center()
+        // Only popovers inside the dialog may defer drawing. Deferring the
+        // dialog itself would nest deferred draws, which GPUI forbids.
+        div().absolute().inset_0().flex().items_center().justify_center()
             .child(div().id("settings-scrim").absolute().inset_0().occlude()
                 .bg(rgba((theme.background & 0xffffff00) | 0xe0))
-                .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))))
-            .child(panel)).with_priority(2).into_any_element()
+                .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx)))
+                .with_animation(if closing { "scrim-close" } else { "scrim-open" },
+                    Animation::new(std::time::Duration::from_millis(200)),
+                    move |layer,t| layer.opacity(if closing { 1. - t } else { t })))
+            .child(panel)
+            .when(closing, |root| root.child(div().absolute().inset_0().occlude()))
+            .into_any_element()
     }
 
     fn topbar(&self, theme: Theme) -> impl IntoElement {
@@ -976,6 +998,15 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(start) = self.closing_settings {
+            if self.navigation.settings.is_none() {
+                self.closing_settings = None;
+            } else if start.elapsed() >= std::time::Duration::from_millis(200) {
+                self.finish_close(window, cx);
+            } else {
+                window.request_animation_frame();
+            }
+        }
         let theme = theme::current(cx);
         div()
             .id("app-shell")
@@ -986,6 +1017,10 @@ impl Render for Shell {
             .text_color(rgba(theme.foreground))
             .when_some(self.sans.clone(), |shell, sans| shell.font_family(sans))
             .capture_key_down(cx.listener(|shell, event: &KeyDownEvent, window, cx| {
+                if shell.closing_settings.is_some() {
+                    cx.stop_propagation();
+                    return;
+                }
                 if shell.navigation.settings.is_none()
                     && let Some(main) = shell.live_main.clone()
                     && main.read(cx).terminal_focused(window, cx)
