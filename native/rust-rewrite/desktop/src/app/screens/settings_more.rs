@@ -4,7 +4,7 @@
 //! storage cleanup), Diagnostics, Secrets, Tools, Projects, Labs and About.
 //!
 //! The original lists them in its settings sidebar (SettingsSidebarNav.tsx);
-//! here one screen carries its own page list so the shell needs one entry.
+//! The shell routes each sidebar entry to the corresponding section here.
 //! Rows, copy and defaults come from `logic/server_settings.rs` and
 //! `logic/scheduled_tasks.rs`. Writes go out as `server.updateSettings`
 //! patches and are gated on the scope the server checks for that patch.
@@ -44,7 +44,7 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-const NAV: [(&str, &str); 14] = [
+pub(crate) const NAV: [(&str, &str); 14] = [
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -190,7 +190,7 @@ impl View {
         cx.notify();
     }
 
-    fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn go(&mut self, route: &'static str, cx: &mut Context<Self>) {
         self.route = route;
         self.problem = None;
         self.confirm = None;
@@ -594,42 +594,7 @@ impl Render for View {
         if let Some(problem) = &self.problem {
             sections.insert(0, note(theme, problem));
         }
-        let nav = NAV.iter().map(|(route, title)| {
-            let active = *route == self.route;
-            let route: &'static str = route;
-            div()
-                .id(SharedString::from(format!("settings-nav-{route}")))
-                .flex()
-                .items_center()
-                .h(px(32.))
-                .px_2()
-                .rounded(px(METRICS.radius_md))
-                .text_size(px(METRICS.text_sm))
-                .cursor_pointer()
-                .when(active, |element| element.bg(rgba(theme.accent)))
-                .hover(move |style| style.bg(rgba(theme.accent)))
-                .on_click(cx.listener(move |view, _, _, cx| view.go(route, cx)))
-                .child(*title)
-        });
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .w(px(192.))
-                    .flex_shrink_0()
-                    .p_2()
-                    .border_r_1()
-                    .border_color(rgba(theme.border))
-                    .bg(rgba(theme.background))
-                    .text_color(rgba(theme.foreground))
-                    .children(nav),
-            )
-            .child(widgets::settings_page(theme, sections))
+        widgets::settings_page(theme, sections)
     }
 }
 

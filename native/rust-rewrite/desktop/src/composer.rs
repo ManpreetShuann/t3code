@@ -284,6 +284,7 @@ pub struct Composer {
     placeholder: SharedString,
     allow_empty: bool,
     multiline: bool,
+    embedded_search: bool,
     file_editor: bool,
     send_shortcut: Option<SendShortcut>,
     text: String,
@@ -357,6 +358,12 @@ impl Composer {
         }
     }
 
+    pub(crate) fn search(label: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::with_placeholder(label, true, cx);
+        field.embedded_search = true;
+        field
+    }
+
     pub fn with_placeholder(
         label: &'static str,
         allow_empty: bool,
@@ -367,6 +374,7 @@ impl Composer {
             placeholder: label.into(),
             allow_empty,
             multiline: false,
+            embedded_search: false,
             file_editor: false,
             send_shortcut: None,
             text: String::new(),
@@ -1418,6 +1426,8 @@ impl Render for Composer {
                 palette.composer_outline_rgba
             }))
             .bg(rgb(palette.composer_surface))
+            .when(self.embedded_search, |field| field.h(px(32.)).px_0().py_1()
+                .text_sm().rounded_none().border_0().bg(rgba(0)))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(
                 MouseButton::Left,

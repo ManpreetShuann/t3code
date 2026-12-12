@@ -34,7 +34,7 @@ impl EventEmitter<ProjectPicked> for ProjectPicker {}
 impl ProjectPicker {
     pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
-            let mut input = Composer::with_placeholder("Search projects...", true, cx);
+            let mut input = Composer::search("Search projects...", cx);
             input.set_menu_keys(true);
             input
         });

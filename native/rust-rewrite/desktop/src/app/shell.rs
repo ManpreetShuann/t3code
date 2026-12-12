@@ -11,6 +11,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, rgba,
 };
 
+use crate::composer::{Composer, MenuKey};
 use crate::appearance::{self, Appearance, LAYOUT};
 
 use super::{
@@ -34,11 +35,43 @@ pub(crate) enum SettingsPage {
     Maintenance,
     Providers,
     Connections,
-    More,
+    More(&'static str),
     Work,
 }
 
 impl SettingsPage {
+    fn matching(query: &str) -> Vec<Self> {
+        let query = query.to_lowercase();
+        [
+            (Self::General, "notifications confirmation sidebar project grouping"),
+            (Self::Appearance, "theme fonts contrast glass width math animations"),
+            (Self::More("chat"), "conversation"),
+            (Self::More("diffs"), "changes"),
+            (Self::Keybindings, "keyboard shortcuts"),
+            (Self::More("voice"), "dictation microphone"),
+            (Self::Providers, "agents models"),
+            (Self::More("threads"), "conversation"),
+            (Self::More("browser"), "web"),
+            (Self::More("scheduled-tasks"), "schedule"),
+            (Self::More("projects"), "repositories"),
+            (Self::SourceControl, "git branch"),
+            (Self::Worktrees, "git checkout"),
+            (Self::Connections, "connections servers"),
+            (Self::More("secrets"), "password"),
+            (Self::Maintenance, "cleanup"),
+            (Self::More("labs"), "experimental"),
+            (Self::More("about"), "version"),
+            (Self::More("archived"), "archived threads"),
+            (Self::More("tools"), "mcp"),
+            (Self::More("maintenance"), "storage"),
+            (Self::More("diagnostics"), "trace"),
+            (Self::Work, "scheduled tasks"),
+        ].into_iter().filter_map(|(page, terms)| {
+            let text = format!("{} {terms}", page.label().to_lowercase());
+            query.split_whitespace().all(|word| text.contains(word)).then_some(page)
+        }).collect()
+    }
+
     fn from_id(id: &str) -> Option<Self> {
         [
             Self::General,
@@ -49,7 +82,7 @@ impl SettingsPage {
             Self::Maintenance,
             Self::Providers,
             Self::Connections,
-            Self::More,
+            Self::More("threads"),
             Self::Work,
         ]
         .into_iter()
@@ -66,22 +99,26 @@ impl SettingsPage {
             Self::Maintenance => screens::settings_maintenance::View::ID,
             Self::Providers => screens::settings_providers::View::ID,
             Self::Connections => screens::settings_connections::View::ID,
-            Self::More => screens::settings_more::View::ID,
+            Self::More(_) => screens::settings_more::View::ID,
             Self::Work => screens::work::View::ID,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::General => "General Settings",
+            Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Keybindings => "Keybindings",
-            Self::SourceControl => "Source control",
+            Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
             Self::Providers => "Providers",
             Self::Connections => "Environments",
-            Self::More => "More settings",
+            Self::More("diffs") => "Diffs & pull requests",
+            Self::More("archived") => "Archive",
+            Self::More("maintenance") => "Storage cleanup",
+            Self::More(route) => screens::settings_more::NAV.iter()
+                .find(|(id, _)| *id == route).map_or("Settings", |(_, title)| *title),
             Self::Work => "Work",
         }
     }
@@ -96,7 +133,7 @@ impl SettingsPage {
             Self::Maintenance => "sidebar-maintenance",
             Self::Providers => "sidebar-providers",
             Self::Connections => "sidebar-connections",
-            Self::More => "sidebar-more-settings",
+            Self::More(route) => route,
             Self::Work => "sidebar-work",
         }
     }
@@ -153,8 +190,11 @@ pub(crate) struct Shell {
     maintenance_focus: FocusHandle,
     providers_focus: FocusHandle,
     connections_focus: FocusHandle,
-    more_focus: FocusHandle,
+    more_focus: std::collections::HashMap<&'static str, FocusHandle>,
     work_focus: FocusHandle,
+    settings_search: Entity<Composer>,
+    search_index: usize,
+    settings_scroll: gpui::ScrollHandle,
     sample_focus: FocusHandle,
     _appearance_observer: Subscription,
     live_main: Option<Entity<LiveMain>>,
@@ -221,7 +261,7 @@ impl Shell {
                 SettingsPage::Maintenance => maintenance_screen = entry,
                 SettingsPage::Providers => providers_screen = entry,
                 SettingsPage::Connections => connections_screen = entry,
-                SettingsPage::More => more_screen = entry,
+                SettingsPage::More(_) => more_screen = entry,
                 SettingsPage::Work => work_screen = entry,
             }
         }
@@ -240,7 +280,8 @@ impl Shell {
         let maintenance_focus = cx.focus_handle();
         let providers_focus = cx.focus_handle();
         let connections_focus = cx.focus_handle();
-        let more_focus = cx.focus_handle();
+        let more_focus: std::collections::HashMap<_, _> = screens::settings_more::NAV.iter()
+            .map(|(route, _)| (*route, cx.focus_handle())).collect();
         let work_focus = cx.focus_handle();
         let sample_focus = cx.focus_handle();
         window.focus(match navigation.settings {
@@ -252,7 +293,7 @@ impl Shell {
             Some(SettingsPage::Maintenance) => &maintenance_focus,
             Some(SettingsPage::Providers) => &providers_focus,
             Some(SettingsPage::Connections) => &connections_focus,
-            Some(SettingsPage::More) => &more_focus,
+            Some(SettingsPage::More(route)) => &more_focus[route],
             Some(SettingsPage::Work) => &work_focus,
             None if navigation.sample => &sample_focus,
             None => &appearance_focus,
@@ -298,7 +339,39 @@ impl Shell {
             .detach();
         }
 
+        let settings_search = cx.new(|cx| {
+            let mut field = Composer::search("Search", cx);
+            field.set_menu_keys(true);
+            field
+        });
+        cx.observe(&settings_search, |shell, _, cx| {
+            shell.search_index = 0;
+            shell.settings_scroll.scroll_to_item(0);
+            cx.notify();
+        }).detach();
+        cx.subscribe_in(&settings_search, window, |shell, field, key: &MenuKey, window, cx| {
+            let matches = SettingsPage::matching(field.read(cx).draft());
+            let count = matches.len();
+            let filtering = !field.read(cx).draft().is_empty();
+            match key {
+                MenuKey::Dismiss => {
+                    field.update(cx, |input, cx| input.set_draft("", cx));
+                    if let Some(page) = shell.navigation.settings {
+                        window.focus(shell.settings_focus(page));
+                    }
+                }
+                _ if count == 0 || !filtering => return,
+                MenuKey::Next => shell.search_index = (shell.search_index + 1) % count,
+                MenuKey::Previous => shell.search_index = (shell.search_index + count - 1) % count,
+                MenuKey::Accept => shell.select_setting(matches[shell.search_index % count], window, cx),
+            }
+            shell.settings_scroll.scroll_to_item(shell.search_index);
+            cx.notify();
+        }).detach();
         Self {
+            settings_search,
+            search_index: 0,
+            settings_scroll: gpui::ScrollHandle::new(),
             app: app.clone(),
             screen,
             unknown,
@@ -352,7 +425,7 @@ impl Shell {
             Some(SettingsPage::Maintenance) => self.maintenance_screen.as_ref(),
             Some(SettingsPage::Providers) => self.providers_screen.as_ref(),
             Some(SettingsPage::Connections) => self.connections_screen.as_ref(),
-            Some(SettingsPage::More) => self.more_screen.as_ref(),
+            Some(SettingsPage::More(_)) => self.more_screen.as_ref(),
             Some(SettingsPage::Work) => self.work_screen.as_ref(),
             None => self.base(),
         }
@@ -368,7 +441,7 @@ impl Shell {
             SettingsPage::Maintenance => &self.maintenance_focus,
             SettingsPage::Providers => &self.providers_focus,
             SettingsPage::Connections => &self.connections_focus,
-            SettingsPage::More => &self.more_focus,
+            SettingsPage::More(route) => &self.more_focus[route],
             SettingsPage::Work => &self.work_focus,
         }
     }
@@ -406,17 +479,34 @@ impl Shell {
             SettingsPage::Maintenance => &mut self.maintenance_screen,
             SettingsPage::Providers => &mut self.providers_screen,
             SettingsPage::Connections => &mut self.connections_screen,
-            SettingsPage::More => &mut self.more_screen,
+            SettingsPage::More(_) => &mut self.more_screen,
             SettingsPage::Work => &mut self.work_screen,
         };
         if entry.is_none() || reconnect {
             *entry = screens::open(page.screen_id(), &self.app, window, cx);
+        }
+        if let SettingsPage::More(route) = page
+            && let Some(screen) = entry.as_mut()
+            && let Ok(view) = screen.view.clone().downcast::<screens::settings_more::View>()
+        {
+            screen.title = page.label();
+            view.update(cx, |view, cx| view.go(route, cx));
         }
         if entry.is_some() {
             self.navigation.toggle_settings(page);
         }
         window.focus(self.settings_focus(page));
         cx.notify();
+    }
+
+    fn select_setting(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_search.update(cx, |input, cx| input.set_draft("", cx));
+        if self.navigation.settings == Some(page) {
+            window.focus(self.settings_focus(page));
+            cx.notify();
+        } else {
+            self.toggle_settings(page, window, cx);
+        }
     }
 
     fn settings_button(
@@ -427,14 +517,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focus = self.settings_focus(page);
-        let label = if self.live_main.is_none() && self.navigation.settings == Some(page) {
-            match self.base().map(|screen| screen.title) {
-                Some(screens::home::View::TITLE) => "Back to chat".to_owned(),
-                Some(title) => format!("Back to {title}"),
-                None => "Back".to_owned(),
-            }
+        let label = page.label().to_owned();
+        let field = self.settings_search.read(cx);
+        let selected = if field.is_focused(window) && !field.draft().is_empty() {
+            SettingsPage::matching(field.draft()).get(self.search_index) == Some(&page)
         } else {
-            page.label().to_owned()
+            self.navigation.settings == Some(page)
         };
         div()
             .id(page.button_id())
@@ -442,7 +530,7 @@ impl Shell {
             .tab_stop(true)
             .flex()
             .items_center()
-            .h(px(32.))
+            .flex_shrink_0().h(px(32.))
             .px_2()
             .rounded(px(METRICS.radius_md))
             .border_1()
@@ -454,7 +542,7 @@ impl Shell {
             .text_size(px(METRICS.text_sm))
             .hover(|style| style.bg(rgba(theme.accent)))
             .cursor_pointer()
-            .when(self.navigation.settings == Some(page), |el| el.bg(rgba(theme.sidebar_row_selected)))
+            .when(selected, |el| el.bg(rgba(theme.sidebar_row_selected)))
             .gap_2()
             .child(icon(match page {
                 SettingsPage::General => Icon::Settings2,
@@ -465,17 +553,27 @@ impl Shell {
                 SettingsPage::Maintenance => Icon::Wrench,
                 SettingsPage::Providers => Icon::Bot,
                 SettingsPage::Connections => Icon::Server,
-                SettingsPage::More => Icon::Ellipsis,
+                SettingsPage::More("chat") => Icon::MessageSquareText,
+                SettingsPage::More("diffs") => Icon::FileDiff,
+                SettingsPage::More("voice") => Icon::Mic,
+                SettingsPage::More("threads") => Icon::MessagesSquare,
+                SettingsPage::More("browser") => Icon::Globe,
+                SettingsPage::More("scheduled-tasks") => Icon::CalendarClock,
+                SettingsPage::More("projects") => Icon::PanelsTopLeft,
+                SettingsPage::More("secrets") => Icon::KeyRound,
+                SettingsPage::More("labs") => Icon::FlaskConical,
+                SettingsPage::More("about") => Icon::Info,
+                SettingsPage::More("archived") => Icon::Archive,
+                SettingsPage::More(_) => Icon::Wrench,
                 SettingsPage::Work => Icon::CalendarClock,
             }, 16., theme.sidebar_icon))
             .child(label)
             .on_click(cx.listener(move |shell, _, window, cx| {
-                if shell.live_main.is_some() && shell.navigation.settings == Some(page) { return; }
-                shell.toggle_settings(page, window, cx);
+                shell.select_setting(page, window, cx);
             }))
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
                 if key_intent(event) == Some(KeyIntent::Activate) {
-                    shell.toggle_settings(page, window, cx);
+                    shell.select_setting(page, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -508,9 +606,12 @@ impl Shell {
 
     fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.live_main.is_some();
-        if live && self.navigation.settings.is_some() {
+        if self.navigation.settings.is_some() {
+            let query = self.settings_search.read(cx).draft();
+            let pages = SettingsPage::matching(query);
+            let searching = !query.is_empty();
             return div().id("settings-navigation").flex().flex_col().flex_shrink_0()
-                .w(px(LAYOUT.sidebar_default)).h_full().overflow_y_scroll()
+                .w(px(LAYOUT.sidebar_default)).h_full().overflow_hidden()
                 .bg(rgba(theme.sidebar)).border_r_1().border_color(rgba(theme.sidebar_border))
                 .text_color(rgba(theme.sidebar_foreground)).p_3().gap_1()
                 .child(div().id("settings-back").flex().items_center().gap_2().h(px(40.)).px_2()
@@ -518,14 +619,41 @@ impl Shell {
                     .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
                     .child(icon(Icon::ChevronLeft, 16., theme.sidebar_icon)).child("Back to chat")
                     .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.settings_search.update(cx, |input, cx| input.set_draft("", cx));
                         shell.navigation.settings = None;
                         cx.notify();
                     })))
                 .child(div().h(px(1.)).bg(rgba(theme.sidebar_border)).my_2())
-                .children([SettingsPage::General, SettingsPage::Providers, SettingsPage::Appearance,
-                    SettingsPage::Keybindings, SettingsPage::SourceControl, SettingsPage::Worktrees,
-                    SettingsPage::Connections, SettingsPage::Maintenance, SettingsPage::More, SettingsPage::Work]
-                    .into_iter().map(|page| self.settings_button(page, theme, window, cx)))
+                .child(div().id("settings-search-row").flex().items_center().gap_2().px_2().mb_1().flex_shrink_0()
+                    .rounded(px(METRICS.radius_md)).hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                    .when(!searching && self.settings_search.read(cx).is_focused(window), |s| s.bg(rgba(theme.sidebar_row_hover)))
+                    .child(icon(Icon::Search, 16., theme.sidebar_icon))
+                    .child(div().flex_1().min_w_0().child(self.settings_search.clone()))
+                    .when(searching, |row| row.child(div().id("clear-settings-search")
+                        .cursor_pointer().p_1().rounded_md().hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                        .child(icon(Icon::X, 12., theme.sidebar_icon))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.settings_search.update(cx, |input, cx| {
+                                input.set_draft("", cx);
+                                input.focus(window);
+                            });
+                        })))))
+                .child(div().id("settings-results").flex().flex_col().gap_1().flex_1().min_h_0()
+                .overflow_y_scroll().track_scroll(&self.settings_scroll)
+                .when(pages.is_empty(), |nav| nav.child(div().py_6().text_center().text_xs()
+                    .text_color(rgba(theme.muted_foreground)).child("No settings found")))
+                .children(pages.into_iter().flat_map(|page| {
+                    let heading = match page {
+                        SettingsPage::Providers => Some("Agents"),
+                        SettingsPage::More("projects") => Some("Code"),
+                        SettingsPage::Connections => Some("Connections"),
+                        _ => None,
+                    };
+                    let header = heading.filter(|_| !searching).map(|name| div().flex_shrink_0()
+                        .mt_3().px_2().text_xs().font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(theme.muted_foreground)).child(name).into_any_element());
+                    header.into_iter().chain(std::iter::once(self.settings_button(page, theme, window, cx)))
+                })))
                 .into_any_element();
         }
         div()
@@ -666,25 +794,14 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .when(live, |footer| footer.child(
+                    .child(
                         div().id("open-settings").flex().items_center().h(px(36.)).px_2().gap_2()
                             .cursor_pointer().rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_sm))
                             .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
                             .child(icon(Icon::Settings, 16., theme.sidebar_icon))
                             .child(div().flex_1().child("Settings"))
                             .child(icon(Icon::ChevronRight, 14., theme.sidebar_icon))
-                            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(SettingsPage::General, window, cx)))))
-                    .when(!live, |footer| footer
-                    .child(self.settings_button(SettingsPage::General, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Providers, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Appearance, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Keybindings, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::SourceControl, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Worktrees, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Connections, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Maintenance, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::More, theme, window, cx))
-                    .child(self.settings_button(SettingsPage::Work, theme, window, cx)))
+                            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(SettingsPage::General, window, cx))))
             ).into_any_element()
     }
 
@@ -872,4 +989,17 @@ mod tests {
             assert_eq!(key_intent(&event), None);
         }
     }
+}
+
+
+#[test]
+fn settings_search_matches_labels_and_related_controls() {
+    let pages = SettingsPage::matching("  ");
+    for (id, _) in screens::settings_more::NAV {
+        assert_eq!(pages.iter().filter(|page| **page == SettingsPage::More(id)).count(), 1);
+    }
+    assert_eq!(SettingsPage::matching("dictation"), [SettingsPage::More("voice")]);
+    assert_eq!(SettingsPage::matching("THEME contrast"), [SettingsPage::Appearance]);
+    assert_eq!(SettingsPage::matching("shortcuts"), [SettingsPage::Keybindings]);
+    assert!(SettingsPage::matching("nonexistent").is_empty());
 }

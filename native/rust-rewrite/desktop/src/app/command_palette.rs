@@ -101,7 +101,7 @@ impl CommandPalette {
         cx: &mut Context<Self>,
     ) -> Self {
         let search =
-            cx.new(|cx| Composer::with_placeholder("Search commands, projects, and threads...", true, cx));
+            cx.new(|cx| Composer::search("Search commands, projects, and threads...", cx));
         let subscriptions = vec![
             cx.observe(&search, |palette, _, cx| {
                 palette.highlighted = 0;

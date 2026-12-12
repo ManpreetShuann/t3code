@@ -73,7 +73,7 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &OpenSettings, cx| show_settings(SettingsPage::General, cx));
     cx.on_action(|_: &OpenUpdates, cx| show_settings(SettingsPage::Maintenance, cx));
-    cx.on_action(|_: &OpenAbout, cx| show_settings(SettingsPage::More, cx));
+    cx.on_action(|_: &OpenAbout, cx| show_settings(SettingsPage::More("about"), cx));
     cx.on_action(|_: &CloseWindow, cx| on_window(cx, |window| window.remove_window()));
     cx.on_action(|_: &Minimize, cx| on_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &ZoomWindow, cx| on_window(cx, |window| window.zoom_window()));
