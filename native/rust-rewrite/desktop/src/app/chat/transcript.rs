@@ -6,6 +6,7 @@
 //! file lays those rows out and wires their buttons to the server.
 
 mod find;
+mod queue;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -53,6 +54,7 @@ pub(crate) struct Transcript {
     store: Entity<LiveStore>,
     side: Entity<SidePanel>,
     answer: Entity<Composer>,
+    queue_edit: Option<queue::Edit>,
     question_focus: FocusHandle,
     announced: Memory,
     toasts: Stack,
@@ -105,6 +107,7 @@ impl Transcript {
             store,
             side,
             answer,
+            queue_edit: None,
             question_focus: cx.focus_handle(),
             announced: Memory::new(),
             toasts: Stack::default(),
@@ -332,6 +335,9 @@ impl Transcript {
             let result = actions.dispatch(command).await;
             let _ = this.update(cx, |view, cx| {
                 view.responding.remove(&request_id);
+                if result.is_ok() && view.queue_edit.as_ref().is_some_and(|edit| edit.key == request_id) {
+                    view.queue_edit = None;
+                }
                 if let Err(error) = result {
                     view.notice = Some(error);
                 }
@@ -1378,6 +1384,7 @@ impl Render for Transcript {
             cards.push(self.question_card(input, &look, window, cx));
         }
         let notice = self.notice.clone();
+        let queue = self.queue_bar(theme, cx);
         let side_open = self.side.read(cx).is_open();
         let toast_stack = (!self.toasts.items().is_empty()).then(|| self.toast_stack(theme, cx));
         div()
@@ -1400,6 +1407,7 @@ impl Render for Transcript {
                             .overflow_y_scroll().track_scroll(&self.scroll)
                             .into_any_element(),
                     })
+                    .children(queue)
                     .when(!cards.is_empty() || notice.is_some(), |column| {
                         column.child(
                             div()

@@ -167,6 +167,7 @@ impl LiveMain {
         let rules = self.config.read(cx).snapshot.rules.clone();
         let context = key_event::base_context()
             .with("editableFocus", true)
+            .with("composerFocus", self.chat.read(cx).is_focused(window))
             .with("terminalFocus", self.transcript.read(cx).terminal_focused(window, cx))
             .with("rightPanelOpen", self.transcript.read(cx).panel_open(cx));
         let Some(command) = resolve_command(
@@ -179,6 +180,7 @@ impl LiveMain {
             return false;
         };
         match command.as_str() {
+            "thread.editQueuedMessage" => self.transcript.update(cx, |view, cx| view.edit_last_queued(window, cx)),
             "navigation.back" | "navigation.forward" =>
                 self.store.update(cx, |store, cx| store.navigate(command == "navigation.forward", cx)),
             "composer.mode" | "composer.workspace" | "composer.branch" | "composer.previousWorktree" =>
