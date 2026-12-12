@@ -60,6 +60,9 @@ pub(crate) struct ThreadModel {
     items: BTreeMap<String, Value>,
     messages: BTreeMap<String, Value>,
     runs: BTreeMap<String, Value>,
+    provider_sessions: BTreeMap<String, Value>,
+    provider_threads: BTreeMap<String, Value>,
+    provider_turns: BTreeMap<String, Value>,
     runtime_requests: BTreeMap<String, Value>,
     checkpoints: BTreeMap<String, Value>,
 }
@@ -111,6 +114,58 @@ impl ThreadModel {
             .filter(|run| active.is_none_or(|id| id_of(run) == Some(id)))
             .filter_map(|run| run.get("status").and_then(Value::as_str))
             .find(|status| matches!(*status, "starting" | "running" | "waiting" | "preparing"))
+    }
+
+    /// Only promote ordinary text into the same model's live provider turn.
+    /// Stop may already have reached the run before its status changes.
+    pub(crate) fn queue_steer_target(&self, queued_id: &str) -> Option<&str> {
+        let queued = self.runs.get(queued_id)?;
+        let message = self.messages.get(queued["userMessageId"].as_str()?)?;
+        let run = self.runs.get(self.thread["activeRunId"].as_str()?)?;
+        if run["status"] != "running" {
+            return None;
+        }
+        let id = id_of(run)?;
+        let attempt = run["activeAttemptId"].as_str()?;
+        let provider = self
+            .provider_threads
+            .get(run["providerThreadId"].as_str()?)?;
+        let session = self
+            .provider_sessions
+            .get(provider["providerSessionId"].as_str()?)?;
+        let text = message["text"].as_str()?.trim();
+        if queued["status"] != "queued"
+            || queued["freshContext"] == true
+            || queued.get("outputSchema").is_some()
+            || queued["providerInstanceId"] != run["providerInstanceId"]
+            || !message["senderThreadId"].is_null()
+            || !message["scheduledTaskId"].is_null()
+            || text.encode_utf16().count() > 120_000
+            || !queued["steerWhenReadyRunId"].is_null()
+            || queued["modelSelection"] != run["modelSelection"]
+            || message["role"] != "user"
+            || text.is_empty()
+            || text.starts_with('/')
+            || message["attachments"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+            || !message["context"].is_null()
+            || matches!(session["status"].as_str(), Some("stopped" | "error"))
+            || session["capabilities"]["turns"]["supportsActiveSteering"] != true
+            || !self.provider_turns.values().any(|turn| {
+                turn["runAttemptId"] == attempt
+                    && turn["providerThreadId"] == run["providerThreadId"]
+                    && turn["status"] == "running"
+            })
+            || self.items.values().any(|item| {
+                item["runId"] == id
+                    && item["type"] == "run_interrupt_request"
+                    && item["status"] != "cancelled"
+            })
+        {
+            return None;
+        }
+        Some(id)
     }
 
     pub(crate) fn runs(&self) -> impl Iterator<Item = &Value> {
@@ -257,6 +312,18 @@ impl ThreadModel {
                         .cloned()
                         .unwrap_or_default()
                 };
+                for (field, records) in [
+                    ("providerSessions", &mut self.provider_sessions),
+                    ("providerThreads", &mut self.provider_threads),
+                    ("providerTurns", &mut self.provider_turns),
+                ] {
+                    records.clear();
+                    for record in rows(field) {
+                        if let Some(id) = id_of(&record) {
+                            records.insert(id.to_owned(), record);
+                        }
+                    }
+                }
                 for turn_item in rows("turnItems") {
                     self.put_item(&turn_item);
                 }
@@ -338,6 +405,27 @@ impl ThreadModel {
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
         let payload = event.get("payload").unwrap_or(&Value::Null);
         match kind {
+            "provider-session.detached" => ThreadUpdate::from(
+                payload["providerSessionId"]
+                    .as_str()
+                    .and_then(|id| self.provider_sessions.remove(id))
+                    .is_some(),
+            ),
+            "provider-session.attached"
+            | "provider-session.updated"
+            | "provider-thread.updated"
+            | "provider-turn.updated" => {
+                let Some(id) = id_of(payload) else {
+                    return ThreadUpdate::Unchanged;
+                };
+                let records = match kind {
+                    "provider-turn.updated" => &mut self.provider_turns,
+                    "provider-thread.updated" => &mut self.provider_threads,
+                    _ => &mut self.provider_sessions,
+                };
+                records.insert(id.to_owned(), payload.clone());
+                ThreadUpdate::Changed
+            }
             "turn-item.updated" => ThreadUpdate::from(self.put_item(payload)),
             "message.updated" | "message.created" => match id_of(payload) {
                 Some(id) => {

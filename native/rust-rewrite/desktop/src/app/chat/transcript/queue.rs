@@ -37,7 +37,59 @@ fn ordinary<'a>(
         .collect()
 }
 
+use crate::live::thread::ThreadModel;
+
+fn send_command(thread: &ThreadModel, id: &str) -> Option<Value> {
+    if !thread.thread()["archivedAt"].is_null() || !thread.thread()["deletedAt"].is_null() {
+        return None;
+    }
+    if thread.active_run_status().is_none() {
+        Some(json!({"type":"queued-run.start", "threadId":thread.thread_id, "runId":id}))
+    } else {
+        let target = thread.queue_steer_target(id)?;
+        Some(
+            json!({"type":"queued-message.promote-to-steer", "threadId":thread.thread_id,
+            "queuedRunId":id, "targetRunId":target}),
+        )
+    }
+}
+
 impl Transcript {
+    pub(crate) fn send_next_queued(&mut self, repeat: bool, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self.store.read(cx).thread.as_ref() else {
+            return false;
+        };
+        let Some((id, _)) = ordinary(thread.runs(), thread.messages())
+            .into_iter()
+            .next()
+        else {
+            return false;
+        };
+        let Some(cmd) = send_command(thread, id) else {
+            return false;
+        };
+        let key = format!("queue-{}-{id}", thread.thread_id);
+        if !repeat {
+            self.send_queued(key, cmd, cx);
+        }
+        true
+    }
+
+    fn send_queued(&mut self, key: String, mut command: Value, cx: &mut Context<Self>) {
+        if self.queue_edit.as_ref().is_some_and(|edit| edit.key == key)
+            || self
+                .responding
+                .iter()
+                .any(|request| request.starts_with("queue-"))
+        {
+            return;
+        }
+        // Keep the row until the server projects the change, including on rejection.
+        command["commandId"] = json!(crate::live::commands::new_id());
+        self.dispatch(key, command, cx);
+        cx.notify();
+    }
+
     pub(crate) fn edit_last_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(thread) = self.store.read(cx).thread.as_ref() else {
             return false;
@@ -169,8 +221,20 @@ impl Transcript {
                         .truncate()
                         .child(preview.to_owned()),
                 );
-                if thread.active_run_status().is_none() {
-                    row = row.child(action("Send now", "queued-run.start", Value::Null));
+                if let Some(command) = send_command(thread, id) {
+                    let key = key.clone();
+                    let label = if command.get("targetRunId").is_some() {
+                        "Steer"
+                    } else {
+                        "Send now"
+                    };
+                    row = row.child(
+                        widgets::ghost(format!("{key}-send"), label, theme).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                view.send_queued(key.clone(), command.clone(), cx)
+                            },
+                        )),
+                    );
                 }
                 if i > 0 {
                     row = row.child(action(
@@ -221,5 +285,61 @@ fn queue_order_skips_automatic_and_finished_messages() {
     assert_eq!(
         ordinary(runs.iter(), messages.iter()),
         [("b", "second"), ("a", "first")]
+    );
+}
+
+#[test]
+fn steering_is_bound_to_the_running_capable_session_and_stops_on_interrupt() {
+    let mut thread = ThreadModel::new("t");
+    thread.apply(&json!({"kind":"snapshot","projection":{
+        "thread":{"id":"t","activeRunId":"r"},
+        "runs":[{"id":"r","status":"running","activeAttemptId":"a","providerThreadId":"p","modelSelection":{"model":"model"}},
+                {"id":"q","status":"queued","userMessageId":"m","modelSelection":{"model":"model"}}],
+        "messages":[{"id":"m","role":"user","text":"please check","attachments":[]}],
+        "providerThreads":[{"id":"p","providerSessionId":"s"}],
+        "providerSessions":[{"id":"s","capabilities":{"turns":{"supportsActiveSteering":true}}}],
+        "providerTurns":[{"id":"turn","providerThreadId":"p","runAttemptId":"a","status":"running"}]
+    }}));
+    assert_eq!(
+        send_command(&thread, "q"),
+        Some(
+            json!({"type":"queued-message.promote-to-steer","threadId":"t","queuedRunId":"q","targetRunId":"r"})
+        )
+    );
+    let mut event = |kind: &str, payload: Value| {
+        thread.apply(&json!({"kind":"event","event":{"type":kind,"payload":payload}}));
+        send_command(&thread, "q")
+    };
+    assert!(
+        event(
+            "turn-item.updated",
+            json!({"id":"i","runId":"r","type":"run_interrupt_request","status":"pending"})
+        )
+        .is_none()
+    );
+    assert!(
+        event(
+            "turn-item.updated",
+            json!({"id":"i","runId":"r","type":"run_interrupt_request","status":"cancelled"})
+        )
+        .is_some()
+    );
+    assert!(
+        event(
+            "provider-session.detached",
+            json!({"providerSessionId":"s"})
+        )
+        .is_none()
+    );
+    assert!(
+        event(
+            "provider-session.attached",
+            json!({"id":"s","capabilities":{"turns":{"supportsActiveSteering":false}}})
+        )
+        .is_none()
+    );
+    assert_eq!(
+        event("run.updated", json!({"id":"r","status":"completed"})),
+        Some(json!({"type":"queued-run.start","threadId":"t","runId":"q"}))
     );
 }

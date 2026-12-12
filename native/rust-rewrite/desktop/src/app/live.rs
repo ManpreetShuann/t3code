@@ -180,6 +180,7 @@ impl LiveMain {
             return false;
         };
         match command.as_str() {
+            "thread.steerQueuedMessage" => self.transcript.update(cx, |view, cx| view.send_next_queued(event.is_held, cx)),
             "thread.editQueuedMessage" => self.transcript.update(cx, |view, cx| view.edit_last_queued(window, cx)),
             "navigation.back" | "navigation.forward" =>
                 self.store.update(cx, |store, cx| store.navigate(command == "navigation.forward", cx)),
