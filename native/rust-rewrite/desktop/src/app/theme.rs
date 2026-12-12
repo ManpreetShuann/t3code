@@ -248,9 +248,22 @@ struct ActiveTheme(Theme);
 
 include!("theme_data.rs");
 
-fn resolve(base: Theme, id: &str) -> Theme {
+pub(crate) fn resolve(base: Theme, id: &str) -> Theme {
     BUILTINS.iter().find(|entry| entry.0 == id)
         .map_or(base, |entry| if base == LIGHT { entry.2 } else { entry.3 })
+}
+
+pub(crate) fn palette_id(saved: &serde_json::Value, dark: bool) -> &str {
+    let key = if dark { "nativeDarkTheme" } else { "nativeLightTheme" };
+    saved[key].as_str().or_else(|| saved["nativeTheme"].as_str())
+        .filter(|id| BUILTINS.iter().any(|entry| entry.0 == *id)).unwrap_or("t3-code")
+}
+
+#[test]
+fn appearance_halves_override_a_previously_paired_theme() {
+    let saved = serde_json::json!({"nativeTheme":"ocean", "nativeDarkTheme":"iris"});
+    assert_eq!(palette_id(&saved, false), "ocean");
+    assert_eq!(palette_id(&saved, true), "iris");
 }
 
 pub(crate) fn custom(cx: &App) -> Option<Theme> {
@@ -274,7 +287,7 @@ impl Global for ActiveTheme {}
 /// Install the theme every screen in this window reads.
 pub(crate) fn install(cx: &mut App, theme: Theme) {
     let saved = super::client_settings::current(cx);
-    let id = saved.values()["nativeTheme"].as_str().unwrap_or("t3-code");
+    let id = palette_id(saved.values(), theme == DARK);
     cx.set_global(ActiveTheme(resolve(theme, id)));
 }
 

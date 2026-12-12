@@ -100,22 +100,31 @@ impl View {
         widgets::settings_row(theme, row.title(), row.description(), control)
     }
 
-    fn choose_palette(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.change(serde_json::json!({"nativeTheme":id}), cx);
+    fn choose_palette(&mut self, half: Option<bool>, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let patch = match half {
+            Some(true) => serde_json::json!({"nativeDarkTheme":id}),
+            Some(false) => serde_json::json!({"nativeLightTheme":id}),
+            None => serde_json::json!({"nativeLightTheme":id, "nativeDarkTheme":id}),
+        };
+        self.change(patch, cx);
         let mode = appearance::selected(cx);
         theme::install(cx, Theme::of(mode, window.appearance()));
         window.refresh();
     }
 
-    fn library(&self, theme: Theme, selected: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn library(&self, theme: Theme, selected: [&str; 2], cx: &mut Context<Self>) -> AnyElement {
         let cards = theme::BUILTINS.chunks(2).map(|pair| {
             div().flex().gap_2().children(pair.iter().map(|&(id, name, light, dark)| {
-                let swatch = |palette: Theme| {
-                    let gradient = gpui::linear_gradient(40.,
+                let swatch = |palette: Theme, night: bool| {
+                    let gradient = gpui::linear_gradient(if night { 215. } else { 35. },
                         gpui::linear_color_stop(rgba(palette.background), 0.12),
-                        gpui::linear_color_stop(rgba(palette.primary), 1.));
-                    div().size(px(68.)).flex().items_center().justify_center()
-                        .rounded_full().when(selected == id, |s| s.border_2().border_color(rgba(theme.ring)))
+                        gpui::linear_color_stop(rgba(if id == "t3-code" { if night { 0x454967ff } else { 0xd8d8faff } } else { palette.primary }), 1.));
+                    div().id((id, night as usize)).size(px(68.)).flex().items_center().justify_center()
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.choose_palette(Some(night), id, window, cx);
+                            cx.stop_propagation();
+                        }))
+                        .rounded_full().when(selected[night as usize] == id, |s| s.border_2().border_color(rgba(theme.ring)))
                         .child(div().size(px(56.)).rounded_full().bg(gradient)
                             .border_2().border_color(rgba(theme.background)))
                 };
@@ -124,12 +133,12 @@ impl View {
                     .border_color(rgba(theme.border)).cursor_pointer()
                     .tab_stop(true).hover(|s| s.bg(rgba(theme.accent)))
                     .focus(|s| s.border_color(rgba(theme.ring)))
-                    .child(div().flex().gap_2().justify_center().child(swatch(light)).child(swatch(dark)))
+                    .child(div().flex().gap_2().justify_center().child(swatch(light, false)).child(swatch(dark, true)))
                     .child(div().text_sm().child(name))
-                    .on_click(cx.listener(move |view, _, window, cx| view.choose_palette(id, window, cx)))
+                    .on_click(cx.listener(move |view, _, window, cx| view.choose_palette(None, id, window, cx)))
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                         if activation_key(&event.keystroke.key, event.is_held, event.keystroke.modifiers.number_of_modifiers() != 0) {
-                            view.choose_palette(id, window, cx);
+                            view.choose_palette(None, id, window, cx);
                             cx.stop_propagation();
                         }
                     }))
@@ -142,6 +151,7 @@ impl View {
 
     fn tile(&self, i: usize, active: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (mode, id, caption) = MODES[i];
+        let saved = crate::app::client_settings::current(cx);
         let focus = &self.focus[i];
         let click_focus = focus.clone();
         let selected = appearance::selected(cx) == mode;
@@ -161,7 +171,7 @@ impl View {
             .rounded(px(12.))
             .border(if selected { px(2.) } else { px(1.) })
             .border_color(rgba(border))
-            .p(px(8.))
+            .p(px(if selected { 7. } else { 8. }))
             .bg(rgba(if selected { active.background } else { active.muted }))
             .hover(|style| style.bg(rgba(active.accent)))
             .cursor_pointer()
@@ -169,17 +179,21 @@ impl View {
                 div()
                     .flex()
                     .w_full()
-                    .h(px(138.))
+                    .h(px(140.))
                     .rounded(px(METRICS.radius_md))
                     .border_1()
                     .border_color(rgba(active.border))
                     .overflow_hidden()
-                    .children(preview_palettes(mode).iter().copied().map(wireframe)),
+                    .children(preview_palettes(mode).iter().map(|&base| {
+                        let palette = theme::resolve(base, theme::palette_id(saved.values(), base == DARK));
+                        wireframe(palette, mode == Appearance::System, base == DARK)
+                    })),
             )
             .child(
                 div()
                     .flex()
                     .justify_center()
+                    .line_height(px(16.))
                     .text_size(px(METRICS.text_xs))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(if selected {
@@ -256,63 +270,40 @@ fn preview_palettes(mode: Appearance) -> &'static [Theme] {
     }
 }
 
-fn wireframe(theme: Theme) -> impl IntoElement {
-    let line = |width, color| div().h(px(4.)).w(px(width)).rounded_full().bg(rgba(color));
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .bg(rgba(theme.background))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_1_3()
-                .flex_shrink_0()
-                .min_w_0()
-                .overflow_hidden()
-                .gap(px(8.))
-                .p(px(7.))
-                .border_r_1()
-                .border_color(rgba(theme.sidebar_border))
-                .bg(rgba(theme.sidebar))
-                .children([
-                    line(19., theme.sidebar_muted_foreground),
-                    line(12., theme.sidebar_control_surface),
-                    line(16., theme.sidebar_control_surface),
-                ]),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .gap(px(10.))
-                .p(px(8.))
-                .child(line(26., theme.muted_foreground))
-                .child(
-                    div().flex().justify_end().child(
-                        div()
-                            .h(px(18.))
-                            .w_2_3()
-                            .rounded_md()
-                            .bg(rgba(theme.message_surface)),
-                    ),
-                )
-                .child(line(19., theme.muted_foreground))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .h(px(19.))
-                        .w_full()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgba(theme.input))
-                        .bg(rgba(theme.surface_raised)),
-                ),
-        )
+fn wireframe(palette: Theme, split: bool, night: bool) -> impl IntoElement {
+    use gpui::relative;
+    let (canvas, sidebar, surface, accent, message, action) = if palette == LIGHT {
+        (0xfcfcfcff, 0xfafafaff, 0xffffffff, 0xf4f4f5ff, 0xe4e4e7ff, 0x4f46e5ff)
+    } else if palette == DARK {
+        (0x0a0a0aff, 0x0f0f10ff, 0x121212ff, 0x27272aff, 0x27272aff, 0x8b9cffff)
+    } else {
+        (palette.background, palette.sidebar, palette.card, palette.accent, palette.message_surface, palette.primary)
+    };
+    let line = 0x7f7f7f40;
+    let rect = |x, y, w, h, color| div().absolute().left(relative(x)).top(relative(y))
+        .w(relative(w)).h(relative(h)).rounded_md().bg(rgba(color));
+    let pane = div().absolute().top_0().h_full().w(relative(if split { 2. } else { 1. }))
+        .when(split && night, |pane| pane.right_0())
+        .bg(rgba(canvas))
+        .child(rect(0., 0., 0.22, 1., sidebar).rounded_none().border_r_1().border_color(rgba(line)))
+        .child(rect(0.03, 0.08, 0.16, 0.08, surface).border_1().border_color(rgba(line)))
+        .child(rect(0.03, 0.22, 0.16, 0.07, accent))
+        .child(rect(0.03, 0.32, 0.16, 0.07, message).opacity(0.7))
+        .child(rect(0.03, 0.42, 0.16, 0.07, message).opacity(0.5))
+        .child(rect(0.48, 0.11, 0.24, 0.09, message))
+        .child(rect(0.27, 0.28, 0.34, 0.05, line))
+        .child(rect(0.27, 0.38, 0.26, 0.05, line))
+        .child(rect(0.26, 0.77, 0.68, 0.15, surface).border_1().border_color(rgba(line))
+            .child(rect(0.03, 0.37, 0.32, 0.26, line).opacity(0.7))
+            .child(div().absolute().right_1().top_1().size(px(12.)).rounded_full().bg(rgba(action))))
+        .child(rect(0.75, 0.08, 0.2, 0.46, surface).rounded_lg().border_1().border_color(rgba(line))
+            .shadow_sm().children([0x34d399ff, action, 0xfbbf24ff].into_iter().enumerate().map(|(i, color)| {
+                div().absolute().left(relative(0.11)).top(relative(0.1 + i as f32 * 0.3))
+                    .w(relative(0.78)).h(relative(0.20)).flex().items_center().gap_1()
+                    .child(div().size(px(3.)).rounded_full().bg(rgba(color)).opacity(0.55))
+                    .child(div().h(px(4.)).w(relative(0.52)).rounded_sm().bg(rgba(line)))
+            })));
+    div().relative().flex_1().h_full().overflow_hidden().child(pane)
 }
 
 impl Render for View {
@@ -332,7 +323,7 @@ impl Render for View {
             .child(div().flex().w_full().gap_3()
                 .children((0..MODES.len()).map(|i| self.tile(i, active, window, cx))))
             .into_any_element();
-        let palette = saved["nativeTheme"].as_str().unwrap_or("t3-code");
+        let palette = [theme::palette_id(&saved, false), theme::palette_id(&saved, true)];
         let mut sections = vec![widgets::device_scope(active), group, self.library(active, palette, cx), interface];
         if let Some(problem) = &self.problem {
             sections.push(

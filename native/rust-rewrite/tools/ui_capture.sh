@@ -17,34 +17,44 @@ while [[ $# -gt 0 && $1 != -- ]]; do
 done
 [[ ${1:-} == -- ]] && shift
 [[ $# -gt 0 ]] || { echo 'missing command after --' >&2; exit 2; }
-for tool in Xvfb openbox xdotool import convert xdpyinfo; do
+for tool in Xvfb openbox xdotool import convert xdpyinfo xprop; do
     command -v "$tool" >/dev/null || { echo "ui_capture needs $tool on PATH" >&2; exit 2; }
 done
 
-display=":$(( 90 + RANDOM % 400 ))"
-Xvfb "$display" -screen 0 "${size}x24" -nolisten tcp >/dev/null 2>&1 &
+display_file=$(mktemp)
+Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3>"$display_file" >/dev/null 2>&1 &
 xvfb=$!
 app=
 wm=
 raw=
 cleanup() {
-    [[ -n $app ]] && kill "$app" 2>/dev/null
-    [[ -n $wm ]] && kill "$wm" 2>/dev/null
-    kill "$xvfb" 2>/dev/null
-    [[ -n $raw ]] && rm -f "$raw"
-    true
+    for pid in "$app" "$wm" "$xvfb"; do
+        [[ -n $pid ]] || continue
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    [[ -z $raw ]] || rm -f "$raw"
+    rm -f "$display_file"
 }
 trap cleanup EXIT
-export DISPLAY=$display
-# Xvfb needs a moment before a client may connect.
 for _ in $(seq 1 50); do
-    xdpyinfo >/dev/null 2>&1 && break
-    sleep 0.2
+    [[ -s $display_file ]] && break
+    sleep 0.1
 done
-xdpyinfo >/dev/null 2>&1 || { echo "Xvfb never came up on $display" >&2; exit 1; }
-# GPUI keeps its window black without a window manager.
+read -r display_number < "$display_file" || { echo 'Xvfb failed to allocate a display' >&2; exit 1; }
+export DISPLAY=":$display_number"
+xdpyinfo >/dev/null 2>&1 || { echo "Xvfb never came up on $DISPLAY" >&2; exit 1; }
 openbox >/dev/null 2>&1 &
 wm=$!
+# Opening the GPUI window before Openbox owns the display can leave it black.
+for _ in $(seq 1 50); do
+    xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && break
+    sleep 0.1
+done
+xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' || {
+    echo "Openbox failed to initialize on $DISPLAY" >&2
+    exit 1
+}
 # Mesa's software Vulkan driver. GPUI will not open a window without one.
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}"
 export LIBGL_ALWAYS_SOFTWARE=1

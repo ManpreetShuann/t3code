@@ -245,7 +245,7 @@ pub(crate) fn defaults_patch(saved: &serde_json::Value) -> serde_json::Value {
             patch[toggle.key()] = default;
         }
     }
-    for (key, default) in [("timestampFormat", "locale"), ("nativeTheme", "t3-code")] {
+    for (key, default) in [("timestampFormat", "locale"), ("nativeTheme", "t3-code"), ("nativeLightTheme", "t3-code"), ("nativeDarkTheme", "t3-code")] {
         if saved.get(key).is_some_and(|value| value != default) {
             patch[key] = json!(default);
         }
