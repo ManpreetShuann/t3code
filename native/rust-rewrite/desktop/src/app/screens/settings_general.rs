@@ -733,10 +733,19 @@ impl Render for View {
             ],
         )
         .into_any_element();
+        // The native client currently stores these preferences at device scope.
+        let scope = |label: &'static str| div()
+            .flex().items_center().h(px(28.)).px_3()
+            .rounded(px(METRICS.radius_lg)).border_1().border_color(rgba(theme.input))
+            .bg(rgba(theme.muted)).text_color(rgba(theme.foreground)).child(label);
+        let summary = div().flex().flex_wrap().items_center().gap(px(6.)).px_4()
+            .text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground))
+            .child("Applying settings for").child(scope("All projects"))
+            .child("across").child(scope("All environments")).into_any_element();
         let sections = self
             .notice(theme)
             .into_iter()
-            .chain([notifications, sidebar, confirmations, display])
+            .chain([summary, notifications, sidebar, confirmations, display])
             .collect();
         widgets::settings_page(theme, sections)
     }

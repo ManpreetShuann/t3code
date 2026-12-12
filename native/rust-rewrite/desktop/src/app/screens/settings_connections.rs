@@ -24,7 +24,7 @@ impl Screen for View {
             panel: app
                 .live
                 .clone()
-                .map(|store| cx.new(|cx| ConnectionsPanel::new(store, cx))),
+                .map(|store| cx.new(|cx| ConnectionsPanel::new(store, false, cx))),
         }
     }
 }

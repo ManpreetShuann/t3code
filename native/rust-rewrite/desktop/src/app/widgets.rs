@@ -36,7 +36,7 @@ pub(crate) fn settings_page(theme: Theme, sections: Vec<AnyElement>) -> impl Int
                 .max_w(px(896.))
                 .flex_shrink_0()
                 .mx_auto()
-                .px_6()
+                .px(px(30.))
                 .pt_6()
                 .pb_12()
                 .gap_8()

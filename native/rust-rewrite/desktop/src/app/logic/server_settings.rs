@@ -328,6 +328,19 @@ pub(crate) const PAGES: &[Page] = &[
         ],
     },
     Page {
+        route: "devices",
+        title: "Devices",
+        sections: &[Section {
+            title: "Devices",
+            fields: &[
+                described(switch("device-hub", &["enableDeviceSupport"], false),
+                    "Open simulators and emulators in the Device panel."),
+                described(switch("agent-device-access", &["enableAgentDeviceAccess"], false),
+                    "New agent sessions can open and drive these devices."),
+            ],
+        }],
+    },
+    Page {
         route: "voice",
         title: "Voice",
         sections: &[Section {
@@ -455,6 +468,14 @@ mod tests {
             .map(|field| field.id)
             .collect();
         assert!(missing.is_empty(), "no catalog row or description: {missing:?}");
+    }
+
+    #[test]
+    fn enabling_the_device_panel_does_not_grant_agent_access() {
+        let fields = page("devices").unwrap().sections[0].fields;
+        assert_eq!(fields[0].patch(json!(true)), json!({"enableDeviceSupport":true}));
+        assert!(!fields[1].on(&json!({"enableDeviceSupport":true})));
+        assert_eq!(fields[1].patch(json!(false)), json!({"enableAgentDeviceAccess":false}));
     }
 
     #[test]

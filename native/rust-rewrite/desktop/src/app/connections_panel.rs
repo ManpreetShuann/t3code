@@ -28,6 +28,7 @@ use super::{
 };
 
 pub(crate) struct ConnectionsPanel {
+    access_only: bool,
     store: Entity<LiveStore>,
     access: Access,
     error: Option<String>,
@@ -40,7 +41,7 @@ pub(crate) struct ConnectionsPanel {
 }
 
 impl ConnectionsPanel {
-    pub(crate) fn new(store: Entity<LiveStore>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(store: Entity<LiveStore>, access_only: bool, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&store, |panel, store, cx| {
             if store.read(cx).status == Status::Connected && panel.feed.is_none() {
                 panel.follow(cx);
@@ -49,6 +50,7 @@ impl ConnectionsPanel {
         });
         let label = cx.new(|cx| Composer::with_placeholder("Label (optional)", true, cx));
         let mut panel = Self {
+            access_only,
             store,
             access: Access::default(),
             error: None,
@@ -384,6 +386,11 @@ impl Render for ConnectionsPanel {
             .collect();
         link_rows.extend(links);
         let pairing = widgets::settings_section(theme, "Pairing links", link_rows).into_any_element();
-        widgets::settings_page(theme, vec![this_app, authorized, pairing])
+        let sections = if self.access_only {
+            vec![authorized, pairing]
+        } else {
+            vec![this_app]
+        };
+        widgets::settings_page(theme, sections)
     }
 }

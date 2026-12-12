@@ -46,7 +46,7 @@ xdpyinfo >/dev/null 2>&1 || { echo "Xvfb never came up on $display" >&2; exit 1;
 openbox >/dev/null 2>&1 &
 wm=$!
 # Mesa's software Vulkan driver. GPUI will not open a window without one.
-export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}"
 export LIBGL_ALWAYS_SOFTWARE=1
 "$@" &
 app=$!
@@ -72,15 +72,21 @@ done
 sleep 2
 
 raw=$(mktemp --suffix=.png)
-import -window "$window" -silent "$raw"
-# ImageMagick 6's `import` has no -alpha flag, so flatten in a second pass.
-convert "$raw" -alpha off -strip "$out"
-
-stats=$(convert "$out" -format '%[fx:mean] %[fx:standard_deviation]' info:)
-mean=${stats% *}
-sd=${stats#* }
-if awk -v s="$sd" 'BEGIN { exit !(s < 0.0005) }'; then
-    echo "the shot is one flat colour (mean $mean); the window never painted" >&2
-    exit 1
-fi
+# Cold software renderers can take several frames to paint under load.
+while true; do
+    import -window "$window" -silent "$raw"
+    stats=$(convert "$raw" -format '%[fx:mean] %[fx:standard_deviation]' info:)
+    mean=${stats% *}
+    sd=${stats#* }
+    if awk -v s="$sd" 'BEGIN { exit !(s >= 0.0005) }'; then
+        break
+    fi
+    if [[ $(date +%s) -ge $deadline ]]; then
+        echo "the shot is one flat colour (mean $mean); the window never painted" >&2
+        exit 1
+    fi
+    sleep 0.5
+done
+# visual_parity.py requires opaque, untagged, 8-bit RGB input.
+convert "$raw" -alpha off -strip -depth 8 "PNG24:$out"
 echo "saved $out (window $window, mean $mean, sd $sd)"

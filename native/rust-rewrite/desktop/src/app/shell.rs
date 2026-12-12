@@ -7,7 +7,7 @@
 //! the screen's business, and screen files never edit this one.
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
+    Animation, AnimationExt, AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
     Subscription, Window, div, prelude::*, px, rgba,
 };
 
@@ -49,14 +49,17 @@ impl SettingsPage {
             (Self::More("diffs"), "changes"),
             (Self::Keybindings, "keyboard shortcuts"),
             (Self::More("voice"), "dictation microphone"),
+            (Self::More("snap-shot"), "window capture screenshot"),
             (Self::Providers, "agents models"),
             (Self::More("threads"), "conversation"),
             (Self::More("browser"), "web"),
+            (Self::More("devices"), "emulators simulators"),
             (Self::More("scheduled-tasks"), "schedule"),
             (Self::More("projects"), "repositories"),
             (Self::SourceControl, "git branch"),
             (Self::Worktrees, "git checkout"),
             (Self::Connections, "connections servers"),
+            (Self::More("access"), "authorized clients pairing links"),
             (Self::More("secrets"), "password"),
             (Self::Maintenance, "cleanup"),
             (Self::More("labs"), "experimental"),
@@ -531,10 +534,10 @@ impl Shell {
             .flex()
             .items_center()
             .flex_shrink_0().h(px(32.))
-            .px_2()
+            .px(px(9.))
             .rounded(px(METRICS.radius_md))
             .border_1()
-            .border_color(rgba(if focus.is_focused(window) {
+            .border_color(rgba(if !selected && focus.is_focused(window) {
                 theme.ring
             } else {
                 0
@@ -542,7 +545,7 @@ impl Shell {
             .text_size(px(METRICS.text_sm))
             .hover(|style| style.bg(rgba(theme.accent)))
             .cursor_pointer()
-            .when(selected, |el| el.bg(rgba(theme.sidebar_row_selected)))
+            .when(selected, |el| el.bg(rgba(if theme.background >> 24 < 128 { 0xffffff08 } else { theme.sidebar_row_selected })).text_color(rgba(theme.foreground)))
             .gap_2()
             .child(icon(match page {
                 SettingsPage::General => Icon::Settings2,
@@ -553,6 +556,9 @@ impl Shell {
                 SettingsPage::Maintenance => Icon::Wrench,
                 SettingsPage::Providers => Icon::Bot,
                 SettingsPage::Connections => Icon::Server,
+                SettingsPage::More("snap-shot") => Icon::ScanLine,
+                SettingsPage::More("devices") => Icon::Smartphone,
+                SettingsPage::More("access") => Icon::ShieldCheck,
                 SettingsPage::More("chat") => Icon::MessageSquareText,
                 SettingsPage::More("diffs") => Icon::FileDiff,
                 SettingsPage::More("voice") => Icon::Mic,
@@ -566,8 +572,8 @@ impl Shell {
                 SettingsPage::More("archived") => Icon::Archive,
                 SettingsPage::More(_) => Icon::Wrench,
                 SettingsPage::Work => Icon::CalendarClock,
-            }, 16., theme.sidebar_icon))
-            .child(label)
+            }, 16., if selected { theme.foreground } else { theme.sidebar_icon }))
+            .when(f32::from(window.viewport_size().width) >= 768., |button| button.child(label))
             .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.select_setting(page, window, cx);
             }))
@@ -604,31 +610,22 @@ impl Shell {
         }
     }
 
-    fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let live = self.live_main.is_some();
-        if self.navigation.settings.is_some() {
+    fn settings_sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+            let compact = f32::from(window.viewport_size().width) < 768.;
             let query = self.settings_search.read(cx).draft();
             let pages = SettingsPage::matching(query);
             let searching = !query.is_empty();
-            return div().id("settings-navigation").flex().flex_col().flex_shrink_0()
-                .w(px(LAYOUT.sidebar_default)).h_full().overflow_hidden()
-                .bg(rgba(theme.sidebar)).border_r_1().border_color(rgba(theme.sidebar_border))
-                .text_color(rgba(theme.sidebar_foreground)).p_3().gap_1()
-                .child(div().id("settings-back").flex().items_center().gap_2().h(px(40.)).px_2()
-                    .rounded(px(METRICS.radius_md)).cursor_pointer().text_size(px(METRICS.text_sm))
-                    .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
-                    .child(icon(Icon::ChevronLeft, 16., theme.sidebar_icon)).child("Back to chat")
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.settings_search.update(cx, |input, cx| input.set_draft("", cx));
-                        shell.navigation.settings = None;
-                        cx.notify();
-                    })))
-                .child(div().h(px(1.)).bg(rgba(theme.sidebar_border)).my_2())
+            div().id("settings-navigation").flex().flex_col().flex_shrink_0()
+                .w(px(if compact { 56. } else { 240. })).h_full().overflow_hidden()
+                .bg(rgba(theme.surface_raised)).border_r_1().border_color(rgba(theme.border))
+                .text_color(rgba((theme.sidebar_muted_foreground & 0xffffff00) | 0xcc)).p_2().gap_1()
                 .child(div().id("settings-search-row").flex().items_center().gap_2().px_2().mb_1().flex_shrink_0()
                     .rounded(px(METRICS.radius_md)).hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
                     .when(!searching && self.settings_search.read(cx).is_focused(window), |s| s.bg(rgba(theme.sidebar_row_hover)))
                     .child(icon(Icon::Search, 16., theme.sidebar_icon))
-                    .child(div().flex_1().min_w_0().child(self.settings_search.clone()))
+                    .when(!compact, |row| row.child(div().flex_1().min_w_0().child(self.settings_search.clone())))
+                    .when(!searching && !compact, |row| row.child(div().px_1().rounded_sm()
+                        .text_xs().bg(rgba(theme.accent)).child("/")))
                     .when(searching, |row| row.child(div().id("clear-settings-search")
                         .cursor_pointer().p_1().rounded_md().hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
                         .child(icon(Icon::X, 12., theme.sidebar_icon))
@@ -649,13 +646,16 @@ impl Shell {
                         SettingsPage::Connections => Some("Connections"),
                         _ => None,
                     };
-                    let header = heading.filter(|_| !searching).map(|name| div().flex_shrink_0()
-                        .mt_3().px_2().text_xs().font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba(theme.muted_foreground)).child(name).into_any_element());
+                    let header = heading.filter(|_| !searching && !compact).map(|name| div().flex_shrink_0()
+                        .mt_3().h(px(16.)).line_height(px(16.)).px_2().text_xs().font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba((theme.sidebar_muted_foreground & 0xffffff00) | 0xcc)).child(name).into_any_element());
                     header.into_iter().chain(std::iter::once(self.settings_button(page, theme, window, cx)))
                 })))
-                .into_any_element();
-        }
+                .into_any_element()
+    }
+
+    fn sidebar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let live = self.live_main.is_some();
         div()
             .flex()
             .flex_col()
@@ -805,8 +805,50 @@ impl Shell {
             ).into_any_element()
     }
 
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.settings = None;
+        self.settings_search.update(cx, |input, cx| input.set_draft("", cx));
+        if let Some(main) = &self.live_main {
+            main.read(cx).focus_chat(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn settings_modal(&self, page: SettingsPage, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        let inset = if width >= 1024. { 40. } else if width >= 640. { 24. } else { 0. };
+        let w = (width - inset * 2.).clamp(0., 1280.);
+        let h = (f32::from(viewport.height) - inset * 2.).clamp(0., 960.);
+        let header = div().flex().h(px(48.)).flex_shrink_0().items_center().gap_3().pl_5().pr_2()
+            .border_b_1().border_color(rgba(theme.border)).text_sm()
+            .text_color(rgba(theme.muted_foreground))
+            .child("Settings").child("/")
+            .child(div().flex_1().min_w_0().truncate().text_color(rgba(theme.foreground)).child(page.label()))
+            .child(div().id("close-settings").size(px(32.)).rounded_md().cursor_pointer()
+                .flex().items_center().justify_center().hover(|s| s.bg(rgba(theme.accent)))
+                .child(icon(Icon::X, 16., theme.icon_muted))
+                .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))));
+        let panel = div().id("settings-modal").flex().occlude().overflow_hidden()
+            .bg(rgba(theme.background)).text_color(rgba(theme.foreground))
+            .when(inset > 0., |panel| panel.rounded(px(16.)).border_1().border_color(rgba(theme.border)).shadow_2xl())
+            .child(self.settings_sidebar(theme, window, cx))
+            .child(div().flex().flex_col().flex_1().min_w_0().min_h_0()
+                .child(header).child(self.body(theme)))
+            .with_animation("settings-open", Animation::new(std::time::Duration::from_millis(150))
+                .with_easing(gpui::ease_out_quint()), move |panel, t| {
+                    let scale = 0.985 + 0.015 * t;
+                    panel.opacity(t).w(px(w * scale)).h(px(h * scale))
+                });
+        gpui::deferred(div().absolute().inset_0().flex().items_center().justify_center()
+            .child(div().id("settings-scrim").absolute().inset_0().occlude()
+                .bg(rgba((theme.background & 0xffffff00) | 0x99))
+                .on_click(cx.listener(|shell, _, window, cx| shell.close_settings(window, cx))))
+            .child(panel)).with_priority(2).into_any_element()
+    }
+
     fn topbar(&self, theme: Theme) -> impl IntoElement {
-        let title = self.current().map_or("T3 Code", |screen| screen.title);
+        let title = self.base().map_or("T3 Code", |screen| screen.title);
         div()
             .flex()
             .flex_shrink_0()
@@ -866,6 +908,21 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                if shell.navigation.settings.is_some() && event.keystroke.modifiers.number_of_modifiers() == 0 {
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            shell.close_settings(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "/" if f32::from(window.viewport_size().width) >= 768. => {
+                            shell.settings_search.read(cx).focus(window);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 match key_intent(event) {
                     Some(KeyIntent::Next) => window.focus_next(),
                     Some(KeyIntent::Previous) => window.focus_prev(),
@@ -873,8 +930,8 @@ impl Render for Shell {
                 }
                 cx.stop_propagation();
             }))
-            .when(!self.sidebar_hidden || self.navigation.settings.is_some(), |row| row.child(self.sidebar(theme, window, cx)))
-            .when(self.sidebar_hidden && self.navigation.settings.is_none(), |row| row.child(
+            .when(!self.sidebar_hidden, |row| row.child(self.sidebar(theme, window, cx)))
+            .when(self.sidebar_hidden, |row| row.child(
                 div().flex().h_full().px_1().pt_2().border_r_1().border_color(rgba(theme.sidebar_border))
                     .child(div().id("restore-sidebar").flex().items_center().justify_center().size(px(26.))
                         .cursor_pointer().rounded(px(6.)).hover(|s| s.bg(rgba(theme.accent)))
@@ -888,9 +945,13 @@ impl Render for Shell {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(self.live_main.is_none() || self.navigation.settings.is_some(), |body| body.child(self.topbar(theme)))
-                    .child(self.body(theme)),
+                    .when(self.live_main.is_none(), |body| body.child(self.topbar(theme)))
+                    .child(match self.base() {
+                        Some(base) => base.view.clone().into_any_element(),
+                        None => self.body(theme),
+                    }),
             )
+            .when_some(self.navigation.settings, |root, page| root.child(self.settings_modal(page, theme, window, cx)))
     }
 }
 

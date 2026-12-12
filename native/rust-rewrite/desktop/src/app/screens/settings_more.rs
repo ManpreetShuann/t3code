@@ -44,7 +44,10 @@ use crate::{
     rpc::{Client, StreamEvent},
 };
 
-pub(crate) const NAV: [(&str, &str); 14] = [
+pub(crate) const NAV: [(&str, &str); 17] = [
+    ("snap-shot", "SnapShots"),
+    ("devices", "Devices"),
+    ("access", "Sharing & access"),
     ("chat", "Chat"),
     ("diffs", "Diffs"),
     ("projects", "Projects"),
@@ -73,6 +76,7 @@ enum Load {
 pub(crate) struct View {
     client: Option<Client>,
     live: Option<Entity<LiveStore>>,
+    access: Option<Entity<crate::app::connections_panel::ConnectionsPanel>>,
     route: &'static str,
     settings: Value,
     local: Value,
@@ -100,6 +104,7 @@ impl Screen for View {
         let mut view = Self {
             client: app.client.clone(),
             live: app.live.clone(),
+            access: None,
             route: "threads",
             settings: json!({}),
             local: json!({}),
@@ -198,6 +203,11 @@ impl View {
             self.watch_scheduled(cx);
         }
         match route {
+            "access" if self.access.is_none() => {
+                self.access = self.live.clone().map(|store| cx.new(|cx| {
+                    crate::app::connections_panel::ConnectionsPanel::new(store, true, cx)
+                }));
+            }
             "diagnostics" => self.read_diagnostics(cx),
             "maintenance" => self.watch_cleanup(cx),
             "tools" => self.read_agent_servers(cx),
@@ -569,6 +579,16 @@ impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::current(cx);
         let mut sections = match self.route {
+            "access" => match &self.access {
+                Some(panel) => return panel.clone().into_any_element(),
+                None => vec![note(theme, "Connect to a server to manage clients and pairing links.")],
+            },
+            "snap-shot" => vec![widgets::settings_section(theme, "SnapShots", vec![
+                widgets::settings_row(theme, "SnapShots",
+                    "Capture a window and attach it to your current draft.",
+                    div().opacity(0.5).child(widgets::switch(theme, false))),
+                note(theme, "Window capture is unavailable in this native build."),
+            ]).into_any_element()],
             "archived" => self.archived_page(theme, cx),
             "scheduled-tasks" if self.form.is_some() => self.task_form_page(theme, cx),
             "scheduled-tasks" => self.scheduled_page(theme, cx),
@@ -594,7 +614,7 @@ impl Render for View {
         if let Some(problem) = &self.problem {
             sections.insert(0, note(theme, problem));
         }
-        widgets::settings_page(theme, sections)
+        widgets::settings_page(theme, sections).into_any_element()
     }
 }
 
@@ -605,7 +625,7 @@ mod tests {
     #[test]
     fn every_nav_entry_has_a_page() {
         for (route, _) in NAV {
-            let known = matches!(route, "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
+            let known = matches!(route, "access" | "snap-shot" | "archived" | "scheduled-tasks" | "about" | "diagnostics" | "projects" | "tools" | "secrets") || server_settings::page(route).is_some();
             assert!(known, "{route} has no page");
         }
     }
