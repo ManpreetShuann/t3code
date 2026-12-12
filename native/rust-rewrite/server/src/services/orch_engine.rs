@@ -332,7 +332,9 @@ async fn dispatch_command(ctx: &ServiceContext, payload: &Value) -> Option<Dispa
         }
     };
     let policy = decider::RuntimePolicy {
-        acp_sessions: if matches!(command.type_tag(), "thread.stop" | "run.interrupt") {
+        acp_sessions: if command.type_tag() == "queued-message.promote-to-steer" {
+            acp_turn::steering_sessions_for(&ctx.state_dir, command.thread_id()).await
+        } else if matches!(command.type_tag(), "thread.stop" | "run.interrupt") {
             acp_turn::sessions_for(&ctx.state_dir, command.thread_id()).await
         } else {
             Vec::new()

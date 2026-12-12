@@ -2,10 +2,9 @@
 //!
 //! Ported from `Orchestrator.ts`: `dispatchThreadUserInputDismiss` (through
 //! `dispatchRuntimeRequestRespond` with a `cancel` decision), the shared
-//! `queued-run.start` / `queue.resume` case of `dispatchOnce`, the refusals
-//! that open `dispatchQueuedMessagePromoteToSteer`, and
-//! `dispatchNotificationAccepted`. Whatever starts a queued run, steers a live
-//! turn or offers a delegated completion is refused as unported.
+//! `queued-run.start` / `queue.resume` case of `dispatchOnce`, ordinary live text promotion in
+//! `dispatchQueuedMessagePromoteToSteer`, and
+//! `dispatchNotificationAccepted`. Unsupported provider transitions leave the queue intact.
 
 use serde_json::{Map, Value, json};
 
@@ -255,7 +254,7 @@ fn resume(mut input: DecideInput<'_>) -> Decided {
 
 /// The refusals `dispatchQueuedMessagePromoteToSteer` makes before it reads
 /// goals, compaction or the target turn.
-fn promote_to_steer(input: DecideInput<'_>) -> Step<Plan> {
+fn promote_to_steer(mut input: DecideInput<'_>) -> Step<Plan> {
     let state = input.state;
     let command = input.command;
     if inactive(thread(state)?) {
@@ -272,13 +271,144 @@ fn promote_to_steer(input: DecideInput<'_>) -> Step<Plan> {
     let message = field(run, "userMessageId")
         .and_then(|id| by_id(&state.messages, id))
         .filter(|message| field(message, "role") == Some("user"));
-    let (Some(_), Some(_), Some(message)) = (root, attempt, message) else {
+    let (Some(root), Some(attempt), Some(message)) = (root, attempt, message) else {
         return Err(Refusal::Dispatch);
     };
     if message.get("delegatedCompletion").is_some() || message.get("notification").is_some() {
         return Err(Refusal::Dispatch);
     }
-    Err(Refusal::Unported)
+    use super::super::{
+        decide_run::run_state::{next_turn_item_ordinal, stop_reached},
+        effect::{EffectRequest, PendingEffect},
+        ids::EffectId,
+    };
+    if run["freshContext"] == true || run.get("outputSchema").is_some() {
+        return Err(Refusal::Dispatch);
+    }
+    if input.policy.acp_sessions.is_empty() || input.policy.dispatch_mode_limit.is_some() {
+        return Err(Refusal::Unported);
+    }
+    let target_id = command
+        .str_field("targetRunId")
+        .map_err(|_| Refusal::Dispatch)?;
+    let target = by_id(&state.runs, target_id).ok_or(Refusal::Dispatch)?;
+    let instance = field(target, "providerInstanceId").ok_or(Refusal::Projection)?;
+    let text = field(message, "text").ok_or(Refusal::Projection)?;
+    let target_message = field(target, "userMessageId")
+        .and_then(|id| by_id(&state.messages, id))
+        .ok_or(Refusal::Projection)?;
+    if status(target) != Some("running")
+        || stop_reached(state, target_id)
+        || field(thread(state)?, "activeRunId") != Some(target_id)
+        || field(message, "runId") != Some(run_id)
+        || field(root, "runId") != Some(run_id)
+        || field(attempt, "runId") != Some(run_id)
+        || text.trim().is_empty()
+        || text.encode_utf16().count() > 120_000
+    {
+        return Err(Refusal::Dispatch);
+    }
+    if text.trim_start().starts_with('/')
+        || field(target_message, "text").is_some_and(|s| s.trim_start().starts_with('/'))
+        || !message["attachments"].as_array().is_some_and(Vec::is_empty)
+        || !message["context"].is_null()
+        || !message["senderThreadId"].is_null()
+        || !message["scheduledTaskId"].is_null()
+        || field(run, "providerInstanceId") != Some(instance)
+        || !run["modelSelection"].is_object()
+        || run["modelSelection"] != target["modelSelection"]
+    {
+        return Err(Refusal::Unported);
+    }
+    let provider = field(target, "providerThreadId").ok_or(Refusal::Projection)?;
+    let session = by_id(&state.provider_threads, provider)
+        .and_then(|p| field(p, "providerSessionId"))
+        .ok_or(Refusal::Dispatch)?;
+    if !input
+        .policy
+        .acp_sessions
+        .iter()
+        .any(|(s, p)| s == session && p == provider)
+    {
+        return Err(Refusal::Unported);
+    }
+    let active_attempt = field(target, "activeAttemptId").ok_or(Refusal::Projection)?;
+    let turn = state
+        .provider_turns
+        .iter()
+        .find(|t| {
+            field(t, "providerThreadId") == Some(provider)
+                && field(t, "runAttemptId") == Some(active_attempt)
+                && status(t) == Some("running")
+        })
+        .and_then(record_id)
+        .ok_or(Refusal::Dispatch)?;
+    let node = field(target, "rootNodeId").ok_or(Refusal::Projection)?;
+    let id = record_id(message).ok_or(Refusal::Projection)?;
+    let request = EffectRequest::decode(&json!({
+        "type":"provider-turn.steer","providerSessionId":session,"providerThreadId":provider,
+        "providerTurnId":turn,"messageId":id,
+        "steerFollowUpAfterRunOrdinal":state.runs.iter().filter_map(|r|r["ordinal"].as_u64()).max().unwrap_or(0)
+    })).map_err(|_|Refusal::Projection)?;
+    let mut plan = Plan::accepted();
+    let now = input.now.clone();
+    let queued = At {
+        run: Some(run_id),
+        node: record_id(root),
+        instance: Some(instance),
+        ..At::default()
+    };
+    for (tag, record) in [
+        ("run.updated", run),
+        ("run-attempt.updated", attempt),
+        ("node.updated", root),
+    ] {
+        let mut payload = record.clone();
+        payload["status"] = json!("cancelled");
+        payload["completedAt"] = json!(now);
+        if tag == "run.updated" {
+            payload["queuePosition"] = Value::Null;
+        }
+        push(&mut plan, &mut input, tag, queued, payload);
+    }
+    let active = At {
+        run: Some(target_id),
+        node: Some(node),
+        instance: Some(instance),
+        ..At::default()
+    };
+    let mut moved = message.clone();
+    moved["runId"] = json!(target_id);
+    moved["nodeId"] = json!(node);
+    moved["createdAt"] = json!(now);
+    moved["updatedAt"] = json!(now);
+    moved["streaming"] = json!(false);
+    push(&mut plan, &mut input, "message.updated", active, moved);
+    let mut item = json!({
+        "id":format!("turn-item:message:{}",super::message_dispatch::encode(id)),
+        "threadId":command.thread_id(),"runId":target_id,"nodeId":node,"providerThreadId":provider,
+        "providerTurnId":turn,"nativeItemRef":null,"parentItemId":null,"ordinal":next_turn_item_ordinal(state,&plan),
+        "status":"completed","title":null,"startedAt":now,"completedAt":now,"updatedAt":now,
+        "type":"user_message","messageId":id,"inputIntent":"promoted_queued_to_steer",
+        "text":text,"attachments":[]
+    });
+    for key in ["createdBy", "creationSource"] {
+        if let Some(value) = message.get(key) {
+            item[key] = value.clone();
+        }
+    }
+    push(&mut plan, &mut input, "turn-item.updated", active, item);
+    plan.effects.push(PendingEffect {
+        id: EffectId::new(format!(
+            "effect:{}:provider-turn.steer:{turn}",
+            command.command_id()
+        )),
+        command_id: command.command_id().clone(),
+        thread_id: command.thread_id().clone(),
+        request,
+        available_at: None,
+    });
+    Ok(plan)
 }
 
 /// `dispatchNotificationAccepted`, when no delegated completion delivery is

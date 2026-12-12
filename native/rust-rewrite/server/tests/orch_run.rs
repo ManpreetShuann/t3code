@@ -726,3 +726,71 @@ fn notification_acceptance_waits_for_the_delivery_port() {
 fn accept_plan(state: &ThreadState, command: &Value) -> Plan {
     accepted(state, command)
 }
+
+#[test]
+fn promote_text_requires_a_bound_active_turn_and_moves_the_existing_message() {
+    let mut state = state();
+    state.thread =
+        Some(json!({"id":"thread-1","archivedAt":null,"deletedAt":null,"activeRunId":RUN}));
+    let model = json!({"instanceId":"provider-1","model":"test"});
+    state.runs[0]["modelSelection"] = model.clone();
+    state.runs.push(
+        json!({"id":"queued","status":"queued","ordinal":2,"queuePosition":1,
+        "userMessageId":"second","providerInstanceId":"provider-1","modelSelection":model,
+        "rootNodeId":"queued-node","activeAttemptId":"queued-attempt"}),
+    );
+    state.messages = vec![
+        json!({"id":"message-1","role":"user","text":"first"}),
+        json!({"id":"second","role":"user","text":"also check tests","attachments":[],"runId":"queued",
+            "threadId":"thread-1","createdBy":"user","creationSource":"composer"}),
+    ];
+    state
+        .nodes
+        .push(json!({"id":"queued-node","runId":"queued"}));
+    state
+        .attempts
+        .push(json!({"id":"queued-attempt","runId":"queued"}));
+    let command = ServerCommand::decode_client(&json!({"type":"queued-message.promote-to-steer",
+        "threadId":"thread-1","commandId":"c","queuedRunId":"queued","targetRunId":RUN}))
+    .unwrap();
+    let mut policy = RuntimePolicy::default();
+    let decide = |state: &ThreadState, policy: &RuntimePolicy| {
+        let mut ids = IdAllocator::seeded((1..=5).map(|i| format!("event-{i}")));
+        orch_engine::dispatch::decide(input(state, &command, &mut ids, policy)).unwrap()
+    };
+    assert!(decide(&state, &policy).is_err());
+    policy
+        .acp_sessions
+        .push(("session-1".into(), "provider-thread-1".into()));
+    let plan = decide(&state, &policy).unwrap();
+    assert_eq!(
+        kinds(&plan),
+        [
+            "run.updated",
+            "run-attempt.updated",
+            "node.updated",
+            "message.updated",
+            "turn-item.updated"
+        ]
+    );
+    assert_eq!(plan.events[0].payload["status"], "cancelled");
+    assert_eq!(plan.events[3].payload["id"], "second");
+    assert_eq!(plan.events[3].payload["runId"], RUN);
+    assert_eq!(
+        plan.events[4].payload["inputIntent"],
+        "promoted_queued_to_steer"
+    );
+    assert_eq!(plan.events[4].payload["ordinal"], 15);
+    assert_eq!(plan.effects.len(), 1);
+    assert_eq!(
+        plan.effects[0].request.to_wire(),
+        json!({"type":"provider-turn.steer",
+        "providerSessionId":"session-1","providerThreadId":"provider-thread-1",
+        "providerTurnId":"turn-1","messageId":"second","steerFollowUpAfterRunOrdinal":2})
+    );
+    state.runs[1]["freshContext"] = json!(true);
+    assert!(decide(&state, &policy).is_err());
+    state.runs[1]["freshContext"] = json!(false);
+    state.provider_turns[0]["status"] = json!("completed");
+    assert!(decide(&state, &policy).is_err());
+}

@@ -70,6 +70,7 @@ AND candidate.updated_at = candidate.created_at";
 enum ScopedKind {
     Start,
     Interrupt,
+    Steer,
 }
 
 impl ScopedKind {
@@ -77,13 +78,14 @@ impl ScopedKind {
         match self {
             Self::Start => "provider-turn.start",
             Self::Interrupt => "provider-turn.interrupt",
+            Self::Steer => "provider-turn.steer",
         }
     }
 
     const fn payload_limit(self) -> usize {
         match self {
             Self::Start => 32 * 1024,
-            Self::Interrupt => 80 * 1024,
+            Self::Interrupt | Self::Steer => 80 * 1024,
         }
     }
 
@@ -91,6 +93,7 @@ impl ScopedKind {
         match self {
             Self::Start => "scoped start claim",
             Self::Interrupt => "scoped interrupt claim",
+            Self::Steer => "scoped steer claim",
         }
     }
 
@@ -98,6 +101,22 @@ impl ScopedKind {
         match self {
             Self::Start => serde_json::from_str::<ScopedStartRequest<'_>>(raw)
                 .is_ok_and(|start| start.kind == self.tag() && scoped_entity(&start.run_id)),
+            Self::Steer => serde_json::from_str::<ScopedSteerRequest<'_>>(raw).is_ok_and(|steer| {
+                steer.kind == self.tag()
+                    && [
+                        steer.provider_session_id.as_ref(),
+                        steer.provider_thread_id.as_ref(),
+                        steer.provider_turn_id.as_ref(),
+                        steer.message_id.as_ref(),
+                    ]
+                    .into_iter()
+                    .all(scoped_entity)
+                    && effect_id.as_str()
+                        == format!(
+                            "effect:{command_id}:provider-turn.steer:{}",
+                            steer.provider_turn_id
+                        )
+            }),
             Self::Interrupt => {
                 serde_json::from_str::<ScopedInterruptRequest<'_>>(raw).is_ok_and(|stop| {
                     stop.kind == self.tag()
@@ -140,6 +159,25 @@ struct ScopedInterruptRequest<'a> {
     provider_thread_id: std::borrow::Cow<'a, str>,
     #[serde(borrow)]
     provider_turn_id: std::borrow::Cow<'a, str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScopedSteerRequest<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    provider_session_id: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    provider_thread_id: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    provider_turn_id: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    message_id: std::borrow::Cow<'a, str>,
+    #[serde(rename = "steerFollowUpAfterRunOrdinal")]
+    _after_ordinal: Option<u64>,
+    #[serde(rename = "modelSelection")]
+    _model_selection: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 struct ScopedClaim<'a> {
@@ -387,6 +425,25 @@ impl SqliteOutbox {
             command_id,
             thread_id,
             ScopedKind::Interrupt,
+            None,
+        )
+        .await
+    }
+
+    /// The caller rechecks the message and active turn before adapter delivery.
+    pub(super) async fn claim_scoped_steer(
+        &self,
+        request: &ClaimRequest,
+        effect_id: &EffectId,
+        command_id: &CommandId,
+        thread_id: &ThreadId,
+    ) -> Stored<Option<EffectRow>> {
+        self.claim_scoped(
+            request,
+            effect_id,
+            command_id,
+            thread_id,
+            ScopedKind::Steer,
             None,
         )
         .await
@@ -1039,6 +1096,58 @@ mod scoped_interrupt_tests {
     use super::*;
     use crate::services::orchestration::db::{DATABASE_FILE, Store};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn scoped_steer_claim_requires_matching_turn_and_unambiguous_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let out = SqliteOutbox::new(Connection::open(dir.path().join(DATABASE_FILE)).unwrap());
+        let request = ClaimRequest {
+            worker_id: "steering-worker".into(),
+            ..Default::default()
+        };
+        let raw = json!({
+            "type":"provider-turn.steer", "providerSessionId":"session",
+            "providerThreadId":"native", "providerTurnId":"turn",
+            "messageId":"prompt", "steerFollowUpAfterRunOrdinal":2
+        });
+        let target = PendingEffect {
+            id: EffectId::new("effect:promote:provider-turn.steer:turn"),
+            command_id: CommandId::new("promote"),
+            thread_id: ThreadId::new("chat"),
+            request: EffectRequest::decode(&raw).unwrap(),
+            available_at: None,
+        };
+        out.enqueue(std::slice::from_ref(&target)).await.unwrap();
+        let valid = raw.to_string();
+        let claim =
+            || out.claim_scoped_steer(&request, &target.id, &target.command_id, &target.thread_id);
+        for wire in [
+            valid.replace(r#""turn""#, r#""stale""#),
+            valid.replacen('{', r#"{"messageId":"other","#, 1),
+        ] {
+            store
+                .connection()
+                .execute(
+                    "UPDATE orchestration_v2_effect_outbox SET payload_json=?1 WHERE effect_id=?2",
+                    [wire.as_str(), target.id.as_str()],
+                )
+                .unwrap();
+            assert!(claim().await.is_err());
+            assert_eq!(out.get(&target.id).await.unwrap().unwrap().attempt_count, 0);
+        }
+        store
+            .connection()
+            .execute(
+                "UPDATE orchestration_v2_effect_outbox SET payload_json=?1 WHERE effect_id=?2",
+                [valid.as_str(), target.id.as_str()],
+            )
+            .unwrap();
+        let row = claim().await.unwrap().unwrap();
+        assert_eq!(row.request.to_wire(), raw);
+        assert_eq!(row.attempt_count, 1);
+        assert!(claim().await.unwrap().is_none());
+    }
 
     fn interrupt(command: &str, thread: &str, turn: &str) -> PendingEffect {
         PendingEffect {

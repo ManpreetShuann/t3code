@@ -76,6 +76,38 @@ pub(super) async fn sessions_for(state_dir: &Path, owner: &ThreadId) -> Vec<(Str
         .collect()
 }
 
+/// Snapshot live bindings before asking adapters about capabilities. Never
+/// hold the session map lock across an adapter call.
+pub(super) async fn steering_sessions_for(
+    state_dir: &Path,
+    owner: &ThreadId,
+) -> Vec<(String, String)> {
+    let Some(runtime) = existing(state_dir) else {
+        return Vec::new();
+    };
+    let bindings: Vec<_> = runtime
+        .sessions
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, live)| &live.owner == owner)
+        .map(|(id, live)| (id.clone(), live.app_thread.clone(), live.instance.clone()))
+        .collect();
+    let mut eligible = Vec::new();
+    for (session, thread, instance) in bindings {
+        if let Ok(adapter) = runtime.registry.get(&instance)
+            && let Ok(caps) = adapter.capabilities().await
+            && caps
+                .get("turns")
+                .and_then(|v| v.get("supportsActiveSteering"))
+                == Some(&Value::Bool(true))
+        {
+            eligible.push((session, thread));
+        }
+    }
+    eligible
+}
+
 struct AcpRuntime {
     registry: ProviderRegistry,
     sessions: tokio::sync::Mutex<HashMap<String, Live>>,
@@ -212,7 +244,7 @@ pub(super) async fn run_next(outbox: &SqliteOutbox, state_dir: &Path) -> Stored<
         return Ok(false);
     }
     let store = sqlite_store::shared(state_dir)?;
-    if deliver_interrupt(&runtime, &store, outbox).await? {
+    if deliver_control(&runtime, &store, outbox).await? {
         return Ok(true);
     }
     let candidates =
@@ -1154,9 +1186,9 @@ fn fail_starting_run(
 }
 
 /// Only the session that owns this app thread may receive the request. The
-/// adapter checks the exact turn id again before sending session/cancel.
+/// adapter checks the exact turn id again before acting on the request.
 /// Delivery settles the outbox row. Ingestion alone settles the run.
-async fn deliver_interrupt(
+async fn deliver_control(
     runtime: &AcpRuntime,
     store: &SqliteEngineStore,
     outbox: &SqliteOutbox,
@@ -1165,9 +1197,10 @@ async fn deliver_interrupt(
         let mut stmt = sql.prepare(
             "SELECT effect_id, command_id, thread_id,
                     json_extract(payload_json, '$.providerSessionId'),
-                    json_extract(payload_json, '$.providerThreadId')
+                    json_extract(payload_json, '$.providerThreadId'),
+                    effect_type='provider-turn.steer'
              FROM orchestration_v2_effect_outbox
-             WHERE effect_type='provider-turn.interrupt' AND status='pending'
+             WHERE effect_type IN ('provider-turn.interrupt','provider-turn.steer') AND status='pending'
              ORDER BY rowid",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1177,12 +1210,13 @@ async fn deliver_interrupt(
                 ThreadId::new(row.get::<_, String>(2)?),
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, bool>(5)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })?;
-    for (effect, command, thread, session_id, app_thread) in pending {
-        let (session, mut provider_thread) = {
+    for (effect, command, thread, session_id, app_thread, steer) in pending {
+        let (session, mut provider_thread, instance) = {
             let sessions = runtime.sessions.lock().await;
             let Some(live) = sessions.get(&session_id) else {
                 continue;
@@ -1190,39 +1224,149 @@ async fn deliver_interrupt(
             if live.owner != thread || live.app_thread != app_thread {
                 continue;
             }
-            (Arc::clone(&live.session), live.thread.clone())
+            (
+                Arc::clone(&live.session),
+                live.thread.clone(),
+                live.instance.clone(),
+            )
         };
         let worker_id = uuid::Uuid::new_v4().to_string();
         let request = ClaimRequest {
             worker_id: worker_id.clone(),
             ..Default::default()
         };
-        let Some(row) = outbox
-            .claim_scoped_interrupt(&request, &effect, &command, &thread)
-            .await?
-        else {
+        let claimed = if steer {
+            outbox
+                .claim_scoped_steer(&request, &effect, &command, &thread)
+                .await?
+        } else {
+            outbox
+                .claim_scoped_interrupt(&request, &effect, &command, &thread)
+                .await?
+        };
+        let Some(row) = claimed else {
             continue;
         };
         let payload = row.request.to_wire();
         if payload["providerSessionId"] != session_id || payload["providerThreadId"] != app_thread {
             outbox
-                .fail(&row.id, &worker_id, "Interrupt target changed")
+                .fail(&row.id, &worker_id, "Turn control target changed")
                 .await?;
             return Ok(true);
         }
         provider_thread["status"] = json!("active");
-        let input = super::provider::InterruptInput {
-            provider_thread,
-            provider_turn_id: super::ids::ProviderTurnId::new(
-                payload["providerTurnId"].as_str().unwrap_or_default(),
-            ),
-            rest: Map::new(),
+        let delivered = if steer {
+            let input = steer_input(store, &row, &instance, provider_thread);
+            let Ok(input) = input else {
+                outbox
+                    .fail(
+                        &row.id,
+                        &worker_id,
+                        "Steering message or active turn no longer matches",
+                    )
+                    .await?;
+                return Ok(true);
+            };
+            session.steer_turn(input).await
+        } else {
+            let input = super::provider::InterruptInput {
+                provider_thread,
+                provider_turn_id: super::ids::ProviderTurnId::new(
+                    payload["providerTurnId"].as_str().unwrap_or_default(),
+                ),
+                rest: Map::new(),
+            };
+            session.interrupt_turn(input).await
         };
-        match session.interrupt_turn(input).await {
+        match delivered {
             Ok(()) => outbox.succeed(&row.id, &worker_id).await?,
             Err(error) => outbox.fail(&row.id, &worker_id, &error.message).await?,
         };
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Read the message and verify its target in one snapshot. A queued message
+/// promoted into a different turn must never reach a later turn on the same
+/// provider session. Never deliver an ordinary user prompt as a steer.
+fn steer_input(
+    store: &SqliteEngineStore,
+    row: &super::outbox::EffectRow,
+    instance: &ProviderInstanceId,
+    provider_thread: Value,
+) -> Result<super::provider::SteerInput, String> {
+    let payload = row.request.to_wire();
+    let turn = text(&payload, "providerTurnId")?;
+    let message_id = text(&payload, "messageId")?;
+    let app_thread = text(&payload, "providerThreadId")?;
+    let session = text(&payload, "providerSessionId")?;
+    let (run, raw): (String, String) = store.read(|sql| {
+        Ok(sql.query_row(
+            "SELECT r.run_id, m.payload_json
+             FROM orchestration_v2_projection_messages m
+             JOIN orchestration_v2_projection_threads app ON app.thread_id=m.thread_id
+               AND app.archived_at IS NULL AND app.deleted_at IS NULL
+               AND json_extract(app.payload_json,'$.activeRunId')=m.run_id
+             JOIN orchestration_v2_projection_runs r ON r.run_id=m.run_id
+               AND r.thread_id=m.thread_id AND r.provider_thread_id=?3
+               AND r.provider_instance_id=?4 AND r.status='running'
+               AND json_extract(r.payload_json,'$.rootNodeId')=m.node_id
+             JOIN orchestration_v2_projection_provider_threads pt ON pt.thread_id=r.thread_id
+               AND pt.provider_thread_id=r.provider_thread_id AND pt.provider_session_id=?5
+               AND pt.status='active' AND pt.provider_instance_id=r.provider_instance_id
+             JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=r.thread_id
+               AND a.run_id=r.run_id AND a.status='running'
+               AND a.attempt_id=json_extract(r.payload_json,'$.activeAttemptId')
+               AND a.provider_thread_id=pt.provider_thread_id AND a.root_node_id=m.node_id
+             JOIN orchestration_v2_projection_provider_turns t ON t.thread_id=r.thread_id
+               AND t.provider_thread_id=pt.provider_thread_id AND t.provider_turn_id=?6
+               AND t.run_attempt_id=a.attempt_id
+               AND t.node_id=m.node_id AND t.status='running'
+             JOIN orchestration_v2_projection_turn_items i ON i.thread_id=r.thread_id
+               AND i.run_id=r.run_id AND i.node_id=m.node_id AND i.type='user_message'
+               AND i.provider_thread_id=pt.provider_thread_id AND i.provider_turn_id=t.provider_turn_id
+               AND json_extract(i.payload_json,'$.messageId')=m.message_id
+               AND json_extract(i.payload_json,'$.inputIntent') IN ('steer','promoted_queued_to_steer')
+             WHERE m.message_id=?1 AND m.thread_id=?2 AND m.role='user' AND m.streaming=0",
+            rusqlite::params![message_id, row.thread_id.as_str(), app_thread, instance.as_str(), session, turn],
+            |record| Ok((record.get(0)?, record.get(1)?)),
+        )?)
+    }).map_err(|error| error.0)?;
+    let message: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    if message["id"] != message_id
+        || message["threadId"] != row.thread_id.as_str()
+        || message["runId"] != run
+        || message["role"] != "user"
+        || message.get("delegatedCompletion").is_some()
+        || message.get("notification").is_some()
+        || !message["senderThreadId"].is_null()
+        || message["context"]["records"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+    {
+        return Err("Unsupported steering message".into());
+    }
+    let mut prompt = json!({
+        "messageId": message_id,
+        "text": text(&message, "text")?,
+        "attachments": message["attachments"],
+        "createdBy": message["createdBy"],
+        "creationSource": message["creationSource"],
+    });
+    if let Some(task) = message.get("scheduledTaskId").filter(|task| !task.is_null()) {
+        prompt["scheduledTaskId"] = task.clone();
+    }
+    let mut rest = Map::new();
+    if let Some(model) = payload.get("modelSelection") {
+        rest.insert("modelSelection".into(), model.clone());
+    }
+    Ok(super::provider::SteerInput {
+        thread_id: row.thread_id.clone(),
+        run_id: RunId::new(run),
+        provider_thread,
+        provider_turn_id: super::ids::ProviderTurnId::new(turn),
+        message: prompt,
+        rest,
+    })
 }
