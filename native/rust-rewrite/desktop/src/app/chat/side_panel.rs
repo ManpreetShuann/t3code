@@ -6,6 +6,10 @@
 //! tabs (terminals keep running on the server).
 
 mod panes;
+pub(super) mod controls;
+use controls::tool;
+use gpui::{Animation, AnimationExt};
+use std::time::Duration;
 
 use std::collections::HashMap;
 
@@ -245,9 +249,10 @@ impl SidePanel {
                     Tab::Files => Icon::Files,
                     Tab::PullRequest => Icon::GitPullRequest,
                     Tab::Linked => Icon::ListTodo,
-                    Tab::Terminal(_) => Icon::Terminal,
+                    Tab::Terminal(_) => Icon::TerminalSquare,
                 };
                 let close = tab.clone();
+                let middle_close = tab.clone();
                 let activate = tab.clone();
                 let color = if selected { theme.foreground } else { theme.muted_foreground };
                 div()
@@ -255,32 +260,38 @@ impl SidePanel {
                     .group("panel-tab").flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .pl(px(8.))
-                    .pr(px(4.))
+                    .gap(px(2.))
+                    .h(px(24.))
+                    .max_w(px(144.))
+                    .pl(px(6.))
+                    .pr(px(8.))
                     .rounded(px(METRICS.radius_md))
                     .cursor_pointer()
                     .text_size(px(METRICS.text_xs))
                     .text_color(rgba(color))
                     .when_selected(selected, theme)
-                    .child(icon(glyph, 14., color))
-                    .child(tab.label())
                     .child(
                         div()
                             .id(SharedString::from(format!("panel-tab-close-{}", tab.label())))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.))
+                            .relative().flex().flex_shrink_0().items_center().justify_center()
+                            .size(px(16.))
                             .rounded(px(METRICS.radius_sm))
-                            .hover(move |style| style.bg(rgba(theme.accent)))
+                            .hover(move |style| style.bg(rgba(theme.muted)))
                             .on_click(cx.listener(move |panel, _, window, cx| {
                                 cx.stop_propagation();
                                 panel.request_close(close.clone(), None, window, cx);
                             }))
-                            .child(icon(Icon::X, 12., theme.muted_foreground)),
+                            .child(div().flex().group_hover("panel-tab", |s| s.opacity(0.))
+                                .child(icon(glyph, 12., color)))
+                            .child(div().absolute().top(px(2.)).left(px(2.)).flex().opacity(0.)
+                                .group_hover("panel-tab", |s| s.opacity(1.))
+                                .child(icon(Icon::X, 12., theme.foreground))),
                     )
+                    .child(div().min_w_0().truncate().child(tab.label()))
+                    .on_mouse_up(gpui::MouseButton::Middle, cx.listener(move |panel, _, window, cx| {
+                        cx.stop_propagation();
+                        panel.request_close(middle_close.clone(), None, window, cx);
+                    }))
                     .on_click(cx.listener(move |panel, _, window, cx| panel.open_tab(activate.clone(), window, cx)))
                     .into_any_element()
             })
@@ -288,41 +299,25 @@ impl SidePanel {
         div()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .h(px(36.))
-            .px(px(6.))
+            .gap(px(4.))
+            .h(px(52.))
+            .pl(px(8.))
+            .pr(px(12.))
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgba(theme.border))
-            .child(div().id("panel-tab-scroll").flex().flex_1().min_w_0().gap_1()
+            .child(div().id("panel-tab-scroll").flex().flex_1().min_w_0().items_center().gap_1()
                 .overflow_x_scroll().children(tabs))
-            .child(
-                div()
-                    .id("panel-tab-add")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(24.))
-                    .rounded(px(METRICS.radius_md))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgba(theme.accent)))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.menu = !panel.menu;
-                        cx.notify();
-                    }))
-                    .child(icon(Icon::Plus, 14., theme.muted_foreground)),
-            )
-            .child(div().id("panel-maximize").cursor_pointer().px_2().py_1()
-                .text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground))
-                .hover(|s| s.text_color(rgba(theme.foreground)))
-                .child(if self.maximized { "Restore" } else { "Expand" })
+            .child(tool("panel-tab-add", "Add panel surface", Icon::Plus, theme, self.menu, false)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.menu = !panel.menu;
+                    cx.notify();
+                })))
+            .child(tool("panel-maximize", if self.maximized { "Restore panel" } else { "Maximize panel" },
+                if self.maximized { Icon::Minimize2 } else { Icon::Maximize2 }, theme, false, false)
                 .on_click(cx.listener(|panel, _, _, cx| {
                     panel.maximized = !panel.maximized;
                     cx.notify();
                 })))
-            .child(div().id("panel-hide").cursor_pointer().p_1()
-                .rounded(px(METRICS.radius_sm)).hover(|s| s.bg(rgba(theme.accent)))
-                .child(icon(Icon::ChevronRight, 15., theme.muted_foreground))
+            .child(tool("panel-hide", "Hide right panel", Icon::PanelRightClose, theme, false, false)
                 .on_click(cx.listener(|panel, _, _, cx| {
                     panel.hidden = true;
                     panel.menu = false;
@@ -341,9 +336,10 @@ impl SidePanel {
         ];
         div()
             .absolute()
-            .top(px(34.))
-            .left(px(6.))
-            .w(px(180.))
+            .top(px(45.))
+            .right(px(70.))
+            .w(px(210.))
+            .shadow_lg()
             .py(px(4.))
             .rounded(px(METRICS.radius_lg))
             .border_1()
@@ -352,6 +348,10 @@ impl SidePanel {
             .text_color(rgba(theme.popover_foreground))
             .text_size(px(METRICS.text_sm))
             .occlude()
+            .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
+                panel.menu = false;
+                cx.notify();
+            }))
             .children(entries.into_iter().map(|(label, glyph, key)| {
                 div()
                     .id(SharedString::from(format!("panel-add-{label}")))
@@ -375,6 +375,8 @@ impl SidePanel {
                     .child(div().flex_1().child(label))
                     .child(div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.muted_foreground)).child(key))
             }))
+            .with_animation("panel-menu-enter", Animation::new(Duration::from_millis(120))
+                .with_easing(gpui::ease_out_quint()), |menu, t| menu.opacity(t).top(px(41. + 4. * t)))
             .into_any_element()
     }
 }
@@ -388,7 +390,7 @@ impl SelectedTab for gpui::Stateful<gpui::Div> {
         if selected {
             self.bg(rgba(theme.accent))
         } else {
-            self.hover(move |style| style.bg(rgba(theme.accent)))
+            self.hover(move |style| style.bg(rgba(super::style::with_alpha(theme.accent, 0.6))).text_color(rgba(theme.foreground)))
         }
     }
 }

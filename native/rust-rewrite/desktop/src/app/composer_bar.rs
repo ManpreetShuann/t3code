@@ -8,6 +8,7 @@
 //! the original's behaviour; this file only draws them. Nothing here has been
 //! seen on a screen.
 
+mod actions;
 mod preview;
 
 use gpui::{
@@ -30,6 +31,7 @@ use crate::{
 
 use super::{
     branch_picker::BranchStrip,
+    icons::{Icon, icon},
     project_picker::{ProjectPicked, ProjectPicker},
     logic::{
         attachments::{self, Attachment, Delivery},
@@ -46,9 +48,8 @@ use super::{
 
 /// Sizes taken from the original's class names.
 pub(crate) struct Bar {
-    /// `ComposerPrimaryActions.tsx`: the send pill is `h-7` (28px) and `px-4`.
+    /// `ComposerPrimaryActions.tsx`: desktop send and interrupt circles are `sm:size-8`.
     pub(crate) send_height: f32,
-    pub(crate) send_padding: f32,
     /// `ComposerPrimaryActions.tsx`: `gap-2` between the footer's actions.
     pub(crate) gap: f32,
     /// `ModelPickerContent.tsx`: the list is `max-h-86.5` (346px).
@@ -61,8 +62,7 @@ pub(crate) struct Bar {
 }
 
 pub(crate) const BAR: Bar = Bar {
-    send_height: 28.,
-    send_padding: 16.,
+    send_height: 32.,
     gap: 8.,
     picker_height: 346.,
     picker_width: 520.,
@@ -128,6 +128,7 @@ pub(crate) struct ComposerBar {
     file_drafts: std::collections::HashMap<String, Vec<Attachment>>,
     preview: Option<(u64, preview::Preview)>,
     next_attachment: u64,
+    hovered_action: Option<&'static str>,
     attach_problem: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -210,6 +211,7 @@ impl ComposerBar {
             file_drafts: Default::default(),
             preview: None,
             next_attachment: 1,
+            hovered_action: None,
             attach_problem: None,
             _subscriptions: subscriptions,
         }
@@ -826,8 +828,11 @@ impl ComposerBar {
             .h(px(BAR.control_height))
             .px_2()
             .rounded(px(METRICS.radius_md))
+            .gap_1()
+            .justify_center()
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(METRICS.text_sm))
-            .text_color(rgba(theme.muted_foreground))
+            .text_color(rgba(theme.secondary_label))
             .when(active, |button| {
                 button
                     .bg(rgba(theme.accent))
@@ -835,7 +840,21 @@ impl ComposerBar {
             })
             .hover(|button| button.bg(rgba(theme.accent)).text_color(rgba(theme.foreground)))
             .cursor_pointer()
-            .child(label)
+            .active(|button| button.opacity(0.78))
+            .tooltip(move |_, cx| cx.new(|_| actions::Hint(match id {
+                "composer-attach" => "Attach files",
+                "composer-runtime" => "Permissions",
+                "composer-plan" => "Toggle plan mode",
+                _ => "Select model",
+            })).into())
+            .when(id == "composer-attach", |button| button.w(px(28.)).px_0()
+                .child(icon(Icon::Plus, 18., theme.muted_foreground)))
+            .when(id == "composer-runtime", |button| button.child(icon(Icon::ShieldQuestion, 16., theme.muted_foreground)))
+            .when(id == "composer-plan", |button| button.child(icon(Icon::ListTodo, 16., theme.muted_foreground)))
+            .when(id != "composer-attach", |button| button
+                .child(div().truncate().max_w(px(180.)).child(label)))
+            .when(matches!(id,"composer-runtime"|"composer-model"), |button|
+                button.child(icon(Icon::ChevronDown, 12., theme.muted_foreground)))
             .on_click(cx.listener(move |bar, _, window, cx| on_click(bar, window, cx)))
             .into_any_element()
     }
@@ -844,7 +863,7 @@ impl ComposerBar {
         div()
             .absolute()
             .bottom(px(BAR.control_height + 8.))
-            .left_0()
+            .right_0()
             .w(px(width))
             .rounded(px(METRICS.radius_lg))
             .border_1()
@@ -1151,78 +1170,6 @@ impl ComposerBar {
         .into_any_element()
     }
 
-    fn send_button(
-        id: &'static str,
-        label: &'static str,
-        delivery: Delivery,
-        primary: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .h(px(BAR.send_height))
-            .px(px(BAR.send_padding))
-            .rounded_full()
-            .text_size(px(METRICS.text_sm))
-            .font_weight(FontWeight::MEDIUM)
-            .bg(rgba(if primary { theme.primary } else { theme.secondary }))
-            .text_color(rgba(if primary { theme.primary_foreground } else { theme.secondary_foreground }))
-            .cursor_pointer()
-            .child(label)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SendClicked(delivery))))
-            .into_any_element()
-    }
-
-    fn primary_action(
-        &self,
-        running: bool,
-        can_send: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if running && can_send {
-            return div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(Self::send_button("composer-queue", "Queue", Delivery::Queue, false, theme, cx))
-                .child(Self::send_button("composer-steer", "Steer", Delivery::Steer, true, theme, cx))
-                .into_any_element();
-        }
-        let stop = running && !can_send;
-        div()
-            .id("composer-primary")
-            .flex()
-            .items_center()
-            .h(px(BAR.send_height))
-            .px(px(BAR.send_padding))
-            .rounded_full()
-            .text_size(px(METRICS.text_sm))
-            .font_weight(FontWeight::MEDIUM)
-            .bg(rgba(if stop { theme.error } else { theme.primary }))
-            .text_color(rgba(theme.primary_foreground))
-            .when(!stop && !can_send, |button| button.opacity(0.5))
-            .when(stop || can_send, |button| button.cursor_pointer())
-            .child(if stop { "Stop" } else { "Send" })
-            .on_click(cx.listener(move |bar, _, _, cx| {
-                if stop {
-                    let Some(id) = bar.store.read(cx).selected.clone() else {
-                        return;
-                    };
-                    bar.store
-                        .update(cx, |store, cx| {
-                            store.thread_action(ThreadAction::Stop, id, cx)
-                        })
-                        .detach();
-                } else if can_send {
-                    cx.emit(SendClicked(Delivery::Auto));
-                }
-            }))
-            .into_any_element()
-    }
 }
 
 impl Render for ComposerBar {
@@ -1240,7 +1187,7 @@ impl Render for ComposerBar {
 
         let model_button = self.button(
             "composer-model",
-            format!("{} ⌄", eff.model_label),
+            eff.model_label.clone(),
             self.menu == Menu::Model,
             theme,
             |bar, window, cx| {
@@ -1252,7 +1199,7 @@ impl Render for ComposerBar {
         );
         let runtime_button = self.button(
             "composer-runtime",
-            format!("{} ⌄", eff.runtime.label()),
+            eff.runtime.label().to_owned(),
             self.menu == Menu::Runtime,
             theme,
             |bar, _, cx| bar.toggle(Menu::Runtime, cx),
@@ -1291,16 +1238,9 @@ impl Render for ComposerBar {
             .flex()
             .items_center()
             .gap(px(BAR.gap))
-            .px_1()
             .child(attach_button)
-            .child(
-                div()
-                    .relative()
-                    .child(model_button)
-                    .when(self.menu == Menu::Model && model_ready, |anchor| {
-                        anchor.child(self.model_picker(&eff, theme, cx))
-                    }),
-            )
+            .child(div().flex_1())
+            .children(plan_button)
             .child(
                 div()
                     .relative()
@@ -1309,8 +1249,15 @@ impl Render for ComposerBar {
                         anchor.child(self.runtime_menu(&eff, theme, cx))
                     }),
             )
-            .children(plan_button)
-            .child(div().flex_1())
+
+            .child(
+                div()
+                    .relative()
+                    .child(model_button)
+                    .when(self.menu == Menu::Model && model_ready, |anchor| {
+                        anchor.child(self.model_picker(&eff, theme, cx))
+                    }),
+            )
             .child(self.primary_action(running, can_send, theme, cx));
         div()
             .relative()
@@ -1333,11 +1280,12 @@ impl Render for ComposerBar {
             ))
             .when(self.shown_thread.is_none(), |root| root.child(self.project_picker.clone()))
             .child(div().flex().flex_col().gap_2().p_2()
-                .rounded(px(16.)).bg(rgba(theme.card)).border_1()
-                .border_color(rgba(if self.editor.read(cx).is_focused(window) { theme.ring } else { theme.border }))
-                .child(self.editor.clone())
+                .rounded(px(16.)).bg(rgba(theme.surface_raised)).border_1()
+                .border_color(rgba(theme.border))
+                .when(theme.background >> 24 > 128, |card| card.shadow_xs())
                 .children(self.preview_element(theme, cx))
                 .children(chips)
+                .child(self.editor.clone())
                 .child(controls))
             .child(self.branch.clone())
     }
@@ -1349,7 +1297,7 @@ mod tests {
 
     #[test]
     fn the_sizes_are_the_originals() {
-        assert_eq!((BAR.send_height, BAR.send_padding), (28., 16.));
+        assert_eq!(BAR.send_height, 32.);
         assert_eq!(BAR.picker_height, 86.5 * 4.);
         assert_eq!(BAR.runtime_menu_width, 18. * 16.);
     }

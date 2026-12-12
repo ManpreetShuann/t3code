@@ -13,6 +13,7 @@
 //! here has been seen on a screen.
 
 mod git_actions;
+use super::icons::{Icon, icon};
 
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, KeyDownEvent, Render, Subscription,
@@ -70,6 +71,7 @@ pub(crate) struct BranchStrip {
     refs: Vec<Ref>,
     is_repo: bool,
     open: bool,
+    workspace_open: bool,
     /// With no thread open: the checkout, or a new worktree for the first message.
     env_mode: EnvMode,
     draft_default: Option<(String, bool)>,
@@ -98,6 +100,7 @@ impl BranchStrip {
             refs: Vec::new(),
             is_repo: false,
             open: false,
+            workspace_open: false,
             env_mode: EnvMode::Local,
             draft_default: None,
             base_ref: None,
@@ -121,6 +124,7 @@ impl BranchStrip {
     }
 
     fn forget_draft_workspace(&mut self) {
+        self.workspace_open = false;
         self.draft_default = None;
         self.env_mode = EnvMode::Local;
         self.base_ref = None;
@@ -310,6 +314,7 @@ impl BranchStrip {
         if !self.is_repo || self.git.busy() || self.pull.is_some() { return false; }
         match command {
             "composer.branch" if self.prepared.is_none() => {
+                self.workspace_open = false;
                 self.open = !self.open;
                 if self.open {
                     self.search.update(cx, |search, cx| {
@@ -334,6 +339,42 @@ impl BranchStrip {
         true
     }
 
+    fn workspace_menu(&self, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        let mut choices = vec![
+            (Icon::Folder, EnvMode::Local.label().to_owned(), self.prepared.is_none() && self.env_mode == EnvMode::Local),
+            (Icon::FolderGit2, EnvMode::Worktree.label().to_owned(), self.prepared.is_none() && self.env_mode == EnvMode::Worktree),
+        ];
+        if let Some(seed) = self.previous_seed(cx) {
+            choices.push((Icon::FolderOpen, previous_worktree_label(&seed), self.previous.is_some()));
+        }
+        let rows = choices.into_iter().enumerate().map(|(n,(glyph, label, selected))| {
+            div().id(("workspace-choice", n)).flex().items_center().gap_2().px_2().py_1()
+                .rounded(px(METRICS.radius_md)).cursor_pointer()
+                .hover(|b| b.bg(rgba(theme.accent)))
+                .child(icon(glyph, 14., theme.muted_foreground))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when(selected, |row| row.child(icon(Icon::Check, 14., theme.foreground)))
+                .on_click(cx.listener(move |strip, _, window, cx| {
+                    strip.workspace_open = false;
+                    match n {
+                        0 => strip.set_env_mode(EnvMode::Local, cx),
+                        1 => strip.set_env_mode(EnvMode::Worktree, cx),
+                        _ => { strip.shortcut("composer.previousWorktree", window, cx); }
+                    }
+                    cx.notify();
+                }))
+        });
+        deferred(div().absolute().bottom(px(30.)).left_0().w(px(232.)).p_1()
+            .rounded(px(METRICS.radius_lg)).shadow_lg().border_1().border_color(rgba(theme.border))
+            .bg(rgba(theme.popover)).text_color(rgba(theme.popover_foreground))
+            .text_size(px(METRICS.text_sm)).occlude()
+            .on_mouse_down_out(cx.listener(|strip, _, _, cx| {
+                strip.workspace_open = false;
+                cx.notify();
+            }))
+            .children(rows)).with_priority(1).into_any_element()
+    }
+
     /// Current checkout, then a new worktree, then the previous one when there is one.
     fn cycle_env_mode(&mut self, cx: &mut Context<Self>) {
         if self.env_mode == EnvMode::Worktree && self.prepared.is_none() {
@@ -352,6 +393,7 @@ impl BranchStrip {
     }
 
     fn set_env_mode(&mut self, mode: EnvMode, cx: &mut Context<Self>) {
+        self.workspace_open = false;
         self.env_mode = mode;
         self.prepared = None;
         self.previous = None;
@@ -511,11 +553,13 @@ impl BranchStrip {
                 Row::PullRequest(reference) => base
                     .hover(|row| row.bg(rgba(theme.accent)))
                     .cursor_pointer()
+                    .child(icon(Icon::GitPullRequest, 14., theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(format!("Checkout pull request {reference}")))
                     .on_click(cx.listener(move |strip, _, _, cx| strip.start_pull(reference.clone(), cx))),
                 Row::Create(name) => base
                     .hover(|row| row.bg(rgba(theme.accent)))
                     .cursor_pointer()
+                    .child(icon(Icon::Plus, 14., theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(format!(
                         "Create new ref \"{}\"",
                         sanitize_new_ref_name(&name)
@@ -533,6 +577,7 @@ impl BranchStrip {
                     .when(!elsewhere, |row| {
                         row.hover(|row| row.bg(rgba(theme.accent))).cursor_pointer()
                     })
+                    .child(icon(Icon::GitBranch, 14., theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(candidate.name.clone()))
                     .children(candidate.is_default.then(|| {
                         div()
@@ -546,7 +591,7 @@ impl BranchStrip {
                             .text_color(rgba(theme.muted_foreground))
                             .child("in a worktree")
                     }))
-                    .children(candidate.current.then(|| div().child("✓")))
+                    .children(candidate.current.then(|| icon(Icon::Check, 14., theme.foreground)))
                     .on_click(cx.listener(move |strip, _, _, cx| {
                         if !elsewhere && (!target.current || strip.choosing_base(cx)) {
                             strip.pick(target.clone(), cx);
@@ -723,49 +768,60 @@ impl Render for BranchStrip {
         } else {
             self.env_mode.label().to_owned()
         };
+        let env_icon = if worktree.is_some() || self.env_mode == EnvMode::Worktree {
+            Icon::FolderGit2
+        } else {
+            Icon::Folder
+        };
         let env_button = div()
             .id("env-mode")
+            .flex().items_center().gap_1().h(px(24.)).px(px(7.))
+            .rounded(px(METRICS.radius_md))
             .text_size(px(METRICS.text_xs))
             .text_color(rgba(theme.muted_foreground))
-            .when(drafting && self.prepared.is_none(), |button| {
+            .child(icon(env_icon, 12., theme.muted_foreground))
+            .child(div().max_w(px(180.)).truncate().child(env_label))
+            .when(drafting, |button| {
                 button
-                    .px_2()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(METRICS.radius_md))
+                    .when(self.workspace_open, |b| b.bg(rgba(theme.accent)))
                     .hover(|button| button.bg(rgba(theme.accent)).text_color(rgba(theme.foreground)))
+                    .active(|b| b.opacity(0.8))
                     .cursor_pointer()
-                    .on_click(cx.listener(|strip, _, _, cx| strip.cycle_env_mode(cx)))
-            })
-            .when(drafting && self.prepared.is_some(), |button| {
-                button
-                    .cursor_pointer()
-                    .on_click(cx.listener(|strip, _, _, cx| strip.set_env_mode(EnvMode::Local, cx)))
-            })
-            .child(env_label);
+                    .child(icon(Icon::ChevronDown, 12., theme.muted_foreground))
+                    .on_click(cx.listener(|strip, _, _, cx| {
+                        strip.open = false;
+                        strip.workspace_open = !strip.workspace_open;
+                        cx.notify();
+                    }))
+            });
         let button = div()
             .id("branch-trigger")
             .flex()
             .items_center()
             .gap_1()
-            .h(px(28.))
-            .px_2()
+            .h(px(24.))
+            .px(px(7.))
             .rounded(px(METRICS.radius_md))
             .text_size(px(METRICS.text_xs))
             .text_color(rgba(theme.muted_foreground))
             .hover(|button| button.bg(rgba(theme.accent)).text_color(rgba(theme.foreground)))
             .cursor_pointer()
-            .child(format!("⎇ {label} ⌄"))
+            .when(self.open, |b| b.bg(rgba(theme.accent)))
+            .active(|b| b.opacity(0.8))
+            .child(icon(Icon::GitBranch, 12., theme.muted_foreground))
+            .child(div().truncate().max_w(px(172.)).child(label))
+            .child(icon(Icon::ChevronDown, 12., theme.muted_foreground))
             .on_click(cx.listener(move |strip, _, window, cx| {
                 strip.shortcut("composer.branch", window, cx);
             }));
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .px_1()
-            .child(env_button)
+            .gap_1()
+            .px_2()
+            .child(div().relative().child(env_button).when(drafting && self.workspace_open, |anchor| {
+                anchor.child(self.workspace_menu(theme, cx))
+            }))
             .child(div().relative().child(button).when(self.open, |anchor| {
                 anchor.child(self.picker(theme, cx))
             }))

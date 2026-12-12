@@ -5,6 +5,7 @@
 //! What a row contains is decided in `timeline`, `work` and `requests`; this
 //! file lays those rows out and wires their buttons to the server.
 
+mod activity;
 mod find;
 mod queue;
 
@@ -17,7 +18,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Image, ObjectFit, StyledImage, img, FocusHandle, FontWeight, KeyDownEvent, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, AppContext, Context, Animation, AnimationExt, Entity, Image, ObjectFit, StyledImage, img, FocusHandle, FontWeight, KeyDownEvent, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, div, prelude::FluentBuilder, px, relative, rgba,
 };
@@ -220,6 +221,12 @@ impl Transcript {
                                 cx.notify();
                             }))),
                     )
+                    .shadow_md()
+                    .with_animation(SharedString::from(format!("toast-enter-{id}")),
+                        Animation::new(Duration::from_millis(200)), |card,t| {
+                            let remaining = (1. - t).powi(3);
+                            card.opacity(1. - remaining).relative().top(px(8. * remaining))
+                        })
                     .into_any_element()
             })
             .collect();
@@ -528,20 +535,34 @@ impl Transcript {
 
     fn meta(&self, id: &str, text: String, copy: String, align_end: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let group = SharedString::from(format!("msg-{id}"));
+        let copy_id = SharedString::from(format!("copy-{id}"));
+        let flash = window.use_keyed_state(copy_id.clone(), cx, |_, _| widgets::Flash(false));
+        let copied = flash.read(cx).0;
+        let copy_button = div().id(copy_id).flex().items_center().justify_center()
+            .size(px(24.)).rounded(px(METRICS.radius_md)).cursor_pointer()
+            .hover(|style| style.bg(rgba(theme.accent)))
+            .child(icon(if copied {Icon::Check} else {Icon::Copy}, 12.,
+                if copied { theme.primary } else { theme.muted_foreground }))
+            .on_click(move |_,_,cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                flash.update(cx, |flash, cx| flash.trigger(cx));
+            });
+        let clock = time::clock(&text, self.twenty_four);
         let row = div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .opacity(0.0)
             .group_hover(group, |style| style.opacity(1.0))
             .text_size(px(METRICS.text_xs))
             .text_color(rgba(theme.muted_foreground))
-            .child(time::clock(&text, self.twenty_four))
-            .child(widgets::copy_button(format!("copy-{id}"), copy, theme, window, cx));
+            .when(align_end, |row| row.pr(px(4.)).child(clock.clone()))
+            .child(copy_button)
+            .when(!align_end, |row| row.child(clock));
         div().flex().when(align_end, |row| row.justify_end()).child(row).into_any_element()
     }
 
-    fn user_row(&mut self, message: &timeline::UserMessage, joined: bool, revert: Option<&Target>, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn user_row(&mut self, message: &timeline::UserMessage, joined: bool, joins_next: bool, revert: Option<&Target>, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = look.theme;
         let id = message.id.clone();
         let collapsible = timeline::collapses(&message.text);
@@ -553,6 +574,7 @@ impl Transcript {
         }
         let images: Vec<&timeline::Attachment> = message.attachments.iter().filter(|attachment| attachment.is_image).collect();
         let standalone = message.text.trim().is_empty() && images.len() == message.attachments.len();
+        let media_above = !standalone && !images.is_empty();
         let media = match (images.len(), thumbs::layout(images.len(), standalone)) {
             (0, _) => None,
             (_, Layout::Lone) => Some(div().max_w_full().child(self.picture(images[0], None, Some(thumbs::LONE_HEIGHT), theme)).into_any_element()),
@@ -588,8 +610,8 @@ impl Transcript {
                 .rounded(px(METRICS.radius_md))
                 .bg(rgba(with_alpha(theme.message_foreground, 0.1)))
                 .text_size(px(METRICS.text_xs))
-                .child("File")
-                .child(attachment.name.clone())
+                .child(icon(Icon::File, 16., theme.message_foreground))
+                .child(div().min_w_0().truncate().child(attachment.name.clone()))
                 .child(div().text_color(rgba(with_alpha(theme.message_foreground, 0.6))).child(attachment.size.clone()))
         });
         let toggle_key = format!("full-{id}");
@@ -599,8 +621,9 @@ impl Transcript {
             .flex()
             .flex_col()
             .items_end()
-            .gap(px(2.))
-            .child(
+            .gap(px(4.))
+            .children(media)
+            .when(!standalone, |row| row.child(
                 div()
                     .max_w(relative(timeline_fraction()))
                     .flex()
@@ -610,11 +633,11 @@ impl Transcript {
                         bubble
                             .p(px(USER_BUBBLE_PADDING))
                             .rounded(px(USER_BUBBLE_RADIUS))
-                            .when(joined, |bubble| bubble.rounded_tr(px(USER_BUBBLE_JOINED_RADIUS)))
+                            .when(joined || media_above, |bubble| bubble.rounded_tr(px(USER_BUBBLE_JOINED_RADIUS)))
+                            .when(joins_next, |bubble| bubble.rounded_br(px(USER_BUBBLE_JOINED_RADIUS)))
                             .bg(rgba(theme.message_surface))
                     })
                     .text_color(rgba(theme.message_foreground))
-                    .children(media)
                     .children(files)
                     .child(div().id(SharedString::from(format!("body-{id}"))).when(collapsible && !expanded, |body| body.max_h(px(176.)).overflow_hidden()).child(body))
                     .when(collapsible, |bubble| {
@@ -623,8 +646,8 @@ impl Transcript {
                                 .on_click(cx.listener(move |view, _, _, cx| view.toggle(&toggle_key, cx))),
                         )
                     }),
-            )
-            .child(self.meta(&id, message.created_at.clone().unwrap_or_default(), message.text.clone(), true, theme, window, cx))
+            ))
+            .when(!message.text.trim().is_empty(), |row| row.child(self.meta(&id, message.created_at.clone().unwrap_or_default(), message.text.clone(), true, theme, window, cx)))
             .children(revert.map(|target| self.revert_controls(&id, target, theme, cx)))
             .into_any_element()
     }
@@ -671,16 +694,20 @@ impl Transcript {
             .group(SharedString::from(format!("msg-{id}")))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(6.))
             .px(px(4.))
             .py(px(2.))
             .child(body)
             .when(message.interrupted, |column| {
                 column.child(
-                    div()
-                        .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.warning_foreground))
-                        .child("Interrupted"),
+                    div().flex().child(div()
+                        .flex().rounded_full().border_1()
+                        .border_color(rgba(with_alpha(theme.border,0.7)))
+                        .px(px(6.)).py(px(2.))
+                        .font_family(look.fonts.mono.clone())
+                        .text_size(px(10.))
+                        .text_color(rgba(theme.muted_foreground))
+                        .child("interrupted")),
                 )
             })
             .when(!message.streaming, |column| {
@@ -726,7 +753,7 @@ impl Transcript {
                     .overflow_hidden()
                     .text_size(px(METRICS.text_sm))
                     .text_color(rgba(if entry.item_type == "reasoning" { with_alpha(theme.foreground, 0.8) } else { theme.secondary_label }))
-                    .child(label),
+                    .child(activity::label(entry.id.clone(), label, live && entry.lifecycle == Lifecycle::InProgress, theme)),
             )
             .children(entry.created_at.as_deref().map(|at| {
                 div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground)).child(time::clock(at, self.twenty_four))
@@ -1235,7 +1262,7 @@ impl Render for Transcript {
         let tool_calls = tool_calls.as_str();
         let (rows, working_since, has_more, hero, reverts) = {
             let store = self.store.read(cx);
-            let hero = store.selected.is_none().then(|| {
+            let hero = (store.selected.is_none() && store.shell.sidebar().is_empty()).then(|| {
                 let groups = store.shell.sidebar();
                 empty::hero(!groups.is_empty(), groups.iter().any(|group| !group.threads.is_empty()))
             });
@@ -1287,23 +1314,28 @@ impl Render for Transcript {
 
         let target = self.find_target(&rows, has_more, cx);
         let find_bar = self.find_bar(target.is_none(), has_more, theme, cx);
+        let width = match device.values()["chatWidth"].as_str() {
+            Some("wide") => Some(1152.),
+            Some("full") => None,
+            _ => Some(LAYOUT.lane_max),
+        };
         let mut lane = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
             .w_full()
-            .max_w(px(LAYOUT.lane_max))
+            .when_some(width, |lane, max| lane.max_w(px(max + 2. * LAYOUT.lane_gutter)))
             .mx_auto()
             .px(px(LAYOUT.lane_gutter))
             .py(px(16.));
         if has_more {
-            lane = lane.child(div().flex().justify_center().child(
-                widgets::ghost("load-older", if self.loading_history { "Loading older messages\u{2026}" } else { "Load older messages" }, theme)
+            let rule = || div().flex_1().h(px(1.)).bg(rgba(theme.border));
+            lane = lane.child(div().flex().items_center().gap_3().pb_2().child(rule()).child(
+                widgets::ghost("load-older", if self.loading_history { "Loading earlier turns…" } else { "Load earlier turns" }, theme)
                     .on_click(cx.listener(|view, _, _, cx| view.load_older(cx))),
-            ));
+            ).child(rule()));
         }
-        if rows.is_empty() && hero.is_none() {
-            lane = lane.child(
+        if rows.is_empty() && hero.is_none() && !working && !has_more {
+            lane = lane.justify_center().items_center().child(
                 div()
                     .text_size(px(METRICS.text_sm))
                     .text_color(rgba(theme.muted_foreground))
@@ -1316,8 +1348,15 @@ impl Render for Transcript {
         });
         for index in 0..rows.len() {
             let joined = timeline::joins_previous_user(&rows, index);
+            let joins_next = index + 1 < rows.len() && timeline::joins_previous_user(&rows, index + 1);
+            let spacing = match &rows[index] {
+                Row::Work(_) => 0.,
+                Row::Assistant(message) if message.streaming => 8.,
+                Row::User(_) if joins_next => 4.,
+                _ => 16.,
+            };
             let element = match &rows[index] {
-                Row::User(message) => self.user_row(message, joined, reverts.get(&message.id), &look, window, cx),
+                Row::User(message) => self.user_row(message, joined, joins_next, reverts.get(&message.id), &look, window, cx),
                 Row::Assistant(message) => self.assistant_row(message, &look, window, cx),
                 Row::Work(group) => self.work_row(group, &look, window, cx),
                 Row::Plan(card) => self.plan_row(card, !working && latest_plan.as_deref() == Some(card.id.as_str()), &look, window, cx),
@@ -1353,26 +1392,30 @@ impl Render for Transcript {
                     .child(div().flex_1().h(px(1.)).bg(rgba(theme.border)))
                     .into_any_element(),
             };
-            lane = lane.child(div().flex().flex_col().flex_shrink_0()
+            lane = lane.child(div().flex().flex_col().flex_shrink_0().pb(px(spacing))
                 .when(target == Some(index), |el| el.bg(rgba(theme.accent))
                     .border_l_2().border_color(rgba(theme.primary)).rounded(px(6.)).p_2())
                 .child(element));
         }
-        if let Some(started) = &working_since {
+        if working {
+            let thread = self.store.read(cx).thread.as_ref();
+            let preparing = thread.is_some_and(|t| t.active_run_status() == Some("preparing"));
+            let compacting = thread.is_some_and(|t| t.ordered_items().iter().any(|item| {
+                item["type"] == "compaction" && matches!(item["status"].as_str(), Some("running" | "in_progress"))
+            }));
+            let label = if preparing {
+                "Setting up worktree…".to_owned()
+            } else if let Some(started) = &working_since {
+                let verb = if compacting { "Compacting" } else { "Working" };
+                format!("{verb} for {}", time::working_timer(started, time::now_ms()))
+            } else if compacting { "Compacting…".into() } else { "Working...".into() };
             lane = lane.child(
-                div()
-                    .h(px(24.))
-                    .px(px(4.))
-                    .pt(px(4.))
-                    .pb(px(8.))
-                    .border_b_1()
-                    .border_color(rgba(with_alpha(theme.border, 0.6)))
-                    .text_size(px(METRICS.text_sm))
-                    .text_color(rgba(theme.muted_foreground))
-                    .child(format!("Working for {}", time::working_timer(started, time::now_ms()))),
+                div().flex_shrink_0().pt(px(4.)).pb(px(8.)).mb(px(6.))
+                    .border_b_1().border_color(rgba(with_alpha(theme.border, 0.6)))
+                    .child(div().flex().items_center().gap(px(6.)).h(px(24.)).px(px(4.))
+                        .text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground))
+                        .child(activity::label("working".into(), label, preparing || compacting, theme))),
             );
-        } else if working {
-            lane = lane.child(div().h(px(24.)).px(px(4.)).text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground)).child("Working\u{2026}"));
         }
 
         let pending = self.pending(cx);
@@ -1415,7 +1458,7 @@ impl Render for Transcript {
                                 .flex_col()
                                 .gap(px(8.))
                                 .w_full()
-                                .max_w(px(LAYOUT.lane_max))
+                                .when_some(width, |lane, max| lane.max_w(px(max + 2. * LAYOUT.lane_gutter)))
                                 .mx_auto()
                                 .px(px(LAYOUT.lane_gutter))
                                 .pb(px(8.))

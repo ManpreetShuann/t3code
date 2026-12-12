@@ -1,7 +1,10 @@
 //! The sidebar's project and thread list with its archived view, row menu and snooze, after
 //! `Sidebar.tsx`. What it lists and offers is `logic::sidebar`. Nothing here has been seen on a screen.
 
+mod rows;
+
 use std::{collections::HashSet, rc::Rc};
+use gpui::{Animation, AnimationExt as _};
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, MouseButton, Render, SharedString,
@@ -29,7 +32,7 @@ pub(crate) struct NewThread(pub(crate) String);
 
 /// `Sidebar.tsx` row height and the pill dot.
 pub(crate) const ROW_HEIGHT: f32 = 32.;
-pub(crate) const PROJECT_ROW_HEIGHT: f32 = 28.;
+pub(crate) const PROJECT_ROW_HEIGHT: f32 = 32.;
 pub(crate) const MENU_ROW_HEIGHT: f32 = 28.;
 
 /// A thread row being dragged: it can drop on another row of its project.
@@ -66,6 +69,8 @@ struct OpenMenu {
 pub(crate) struct SidebarList {
     store: Entity<LiveStore>,
     archived: bool,
+    projects_open: bool,
+    scope: Option<String>,
     collapsed: HashSet<String>,
     expanded_shelves: HashSet<(String, Shelf)>,
     _clock: gpui::Task<()>,
@@ -103,6 +108,8 @@ impl SidebarList {
         Self {
             store,
             archived: false,
+            projects_open: false,
+            scope: None,
             collapsed: HashSet::new(),
             expanded_shelves: HashSet::new(),
             _clock: cx.spawn(async move |this, cx| {
@@ -323,6 +330,8 @@ impl SidebarList {
                         list.adding = false;
                         list.archived = false;
                         list.collapsed.remove(&id);
+                        list.scope = None;
+                        list.projects_open = false;
                         cx.emit(NewThread(id));
                     }
                     Err(error) => list.add_error = Some(error),
@@ -330,6 +339,20 @@ impl SidebarList {
                 cx.notify();
             });
         }).detach();
+    }
+
+    pub(crate) fn scoped_project(&self) -> Option<String> {
+        self.scope.clone()
+    }
+
+    pub(crate) fn toggle_projects(&mut self, cx: &mut Context<Self>) {
+        if self.updating || self.saving { return; }
+        self.projects_open = !self.projects_open;
+        self.project_menu = None;
+        self.removal = None;
+        self.archived = false;
+        self.menu = None;
+        cx.notify();
     }
 
     pub(crate) fn open_folder_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,7 +385,7 @@ impl SidebarList {
             .text_size(px(METRICS.text_xs)).text_color(rgba(theme.sidebar_foreground))
             .child(div().id("add-project").cursor_pointer().flex().items_center().gap_2()
                 .px_2().h(px(32.)).rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_sm))
-                .child(icon(if self.adding { Icon::X } else { Icon::FolderOpen }, 15., theme.sidebar_icon))
+                .child(icon(if self.adding { Icon::X } else { Icon::Plus }, 14., theme.sidebar_icon))
                 .hover(|s| s.bg(rgba(theme.sidebar_control_surface)))
                 .child(if self.adding { "Cancel" } else { "Add project" })
                 .on_click(cx.listener(|list, _, window, cx| {
@@ -621,13 +644,14 @@ impl SidebarList {
     ) -> Vec<AnyElement> {
         let mut elements = Vec::new();
         let siblings = Rc::new(rows.clone());
+        let inbox = project.is_empty();
         let multiple = rows.first().zip(rows.last()).is_some_and(|(a,b)| a.shelf != b.shelf);
         for section in rows.chunk_by(|a,b| a.shelf == b.shelf) {
             let shelf = section[0].shelf;
             let collapsible = !self.archived && matches!(shelf, Shelf::Working | Shelf::Settled | Shelf::Snoozed);
             let key = (project.clone(), shelf);
             let expanded = !collapsible || self.expanded_shelves.contains(&key);
-            if !self.archived && (multiple || shelf != Shelf::Inbox) {
+            if !self.archived && (multiple || shelf != Shelf::Inbox) && !(inbox && shelf == Shelf::Inbox) {
                 elements.push(div()
                     .id(SharedString::from(format!("shelf-{}-{}", project, shelf.label())))
                     .flex().items_center().gap_1().h(px(25.)).px_2().mt_1()
@@ -645,7 +669,11 @@ impl SidebarList {
             for row in section {
                 let active = selected == Some(row.id.as_str());
                 if expanded || active || self.menu.as_ref().is_some_and(|menu| menu.row.id == row.id) {
-                    elements.push(self.thread_row(row.clone(), project.clone(), siblings.clone(), active, multiline, theme, cx));
+                    let project_id = if inbox {
+                        self.store.read(cx).shell.thread(&row.id).map(|thread| thread.project_id.clone()).unwrap_or_default()
+                    } else { project.clone() };
+                    let card = inbox && matches!(shelf, Shelf::Inbox | Shelf::Working | Shelf::Pinned);
+                    elements.push(self.thread_row(row.clone(), project_id, siblings.clone(), active, card, multiline, theme, cx));
                 }
             }
         }
@@ -658,6 +686,7 @@ impl SidebarList {
         project_id: String,
         siblings: Rc<Vec<Row>>,
         selected: bool,
+        card: bool,
         multiline: bool,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -673,49 +702,23 @@ impl SidebarList {
         let siblings_for_drop = siblings.clone();
         let menu_row = row.clone();
         let menu_open = self.menu.as_ref().is_some_and(|menu| menu.row.id == row.id);
+        let group = SharedString::from(format!("thread-{}", row.id));
+        let body = self.row_body(&row, &project_id, card, multiline, group.clone(), theme, cx);
         let item = div()
-            .id(SharedString::from(format!("thread-{}", row.id)))
+            .id(group.clone())
+            .group(group)
             .flex()
             .items_center()
-            .gap_1()
             .px(px(LAYOUT.sidebar_row_inset))
-            .h(px(if multiline && row.branch.is_some() { 46. } else { ROW_HEIGHT }))
+            .when(card, |el| el.py(px(LAYOUT.sidebar_inset)))
+            .when(!card, |el| el.h(px(if multiline && row.branch.is_some() { 50. } else { ROW_HEIGHT })))
             .rounded(px(METRICS.radius_md))
             .text_size(px(METRICS.text_sm))
+            .text_color(rgba(if row.settled && !selected {theme.sidebar_muted_foreground} else {theme.sidebar_foreground}))
             .cursor_pointer()
-            .when(selected, |el| el.bg(rgba(theme.sidebar_row_selected)))
-            .hover(|style| style.bg(rgba(theme.sidebar_row_hover)))
-            .child(div().flex().flex_col().flex_1().min_w_0()
-                .child(div().truncate().child(row.title.clone()))
-                .when(multiline, |col| col.children(row.branch.clone().map(|branch|
-                    div().flex().items_center().gap_1().text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.sidebar_muted_foreground))
-                        .child(icon(Icon::GitBranch, 12., theme.sidebar_icon))
-                        .child(div().flex_1().truncate().child(branch))))))
-            .when(row.pill.is_none() && row.snoozed.is_none(), |el| el.child(
-                div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.sidebar_muted_foreground)).child(row.activity.clone())
-            ))
-            .when(row.pinned, |el| el.child(div().text_xs().child("★")))
-            .when_some(row.snoozed.clone(), |el, label| {
-                el.child(
-                    div()
-                        .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.sidebar_muted_foreground))
-                        .child(format!("⏾ {label}")),
-                )
-            })
-            .when_some(row.pill, |el, pill| {
-                el.child(
-                    div()
-                        .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(match pill.label {
-                            "Failed" => theme.error,
-                            "Awaiting Input" | "Pending Approval" => theme.warning,
-                            _ => theme.primary,
-                        }))
-                        .child(pill.label),
-                )
-            })
+            .when(selected, |el| el.bg(rgba(theme.sidebar_row_active)))
+            .when(!selected, |el| el.hover(|style| style.bg(rgba(theme.sidebar_row_hover)).text_color(rgba(theme.sidebar_foreground))))
+            .child(body)
             .when(!self.archived, |el| {
                 el.on_drag(dragged, |dragged, _, _, cx| {
                     cx.new(|_| DraggedThread {
@@ -737,6 +740,7 @@ impl SidebarList {
                     }
                     let members: Vec<Member<'_>> = siblings_for_drop
                         .iter()
+                        .filter(|row| list.store.read(cx).shell.thread(&row.id).is_some_and(|t| t.project_id == drop_project))
                         .map(|row| Member { id: &row.id, pinned: row.pinned, key: row.pin_order_key.as_deref() })
                         .collect();
                     list.drop_thread(dragged, &drop_target, &members, cx);
@@ -762,8 +766,13 @@ impl SidebarList {
         div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
+            .when(card, |el| el.py(px(2.)))
             .child(item)
             .children(menu_open.then(|| self.menu_view(theme, cx)).flatten())
+            .with_animation(SharedString::from(format!("sidebar-entry-{}-{:?}", row.id, row.shelf)),
+                Animation::new(std::time::Duration::from_millis(150)).with_easing(|t| 1. - (1. - t).powi(2)),
+                move |el,t| el.relative().top(px((1. - t) * if card { 40. } else { ROW_HEIGHT })).opacity(t))
             .into_any_element()
     }
 }
@@ -793,12 +802,38 @@ impl Render for SidebarList {
             .filter(|p| archived && p.archived_at.is_some())
             .map(|p| (p.id.clone(), p.title.clone())).collect();
         let empty = groups.is_empty() && hidden.is_empty();
+        if self.scope.as_deref().is_some_and(|id| !archived && !groups.iter().any(|g| g.project_id == id)) {
+            self.scope = None;
+        }
+        let picker = self.projects_open && !archived;
+        let inbox = !picker && !folders && !archived;
+        if !picker && !archived {
+            groups.retain(|g| self.scope.as_ref().is_none_or(|id| id == &g.project_id));
+        }
+        let mut cards = Vec::new();
+        if inbox {
+            let mut rows: Vec<_> = groups.drain(..).flat_map(|group| group.rows).collect();
+            sidebar::arrange(&mut rows, working_shelf, false);
+            if !empty && rows.is_empty() {
+                cards.push(div().py_6().text_center().text_color(rgba(theme.sidebar_muted_foreground))
+                    .text_size(px(METRICS.text_xs)).child("No active threads").into_any_element());
+            }
+            cards.extend(self.project_rows(String::new(), rows, selected.as_deref(), false, theme, cx));
+        }
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.project_form(theme, cx))
+            .when(!archived && (empty || picker || self.adding), |col| col.child(self.project_form(theme, cx)))
+            .when(picker && self.scope.is_some(), |col| col.child(
+                div().id("all-projects").px_2().py_1().text_size(px(METRICS.text_sm))
+                    .rounded(px(METRICS.radius_md)).cursor_pointer().hover(|s|s.bg(rgba(theme.sidebar_row_hover)))
+                    .child("All projects").on_click(cx.listener(|list,_,_,cx| {
+                        list.scope = None;
+                        list.toggle_projects(cx);
+                    }))
+            ))
             .child(
                 div()
                     .id("sidebar-archived-toggle")
@@ -818,6 +853,7 @@ impl Render for SidebarList {
                         list.removal = None;
                         list.project_menu = None;
                         list.project_error = None;
+                        list.projects_open = false;
                         list.archived = !list.archived;
                         list.menu = None;
                         cx.notify();
@@ -831,7 +867,8 @@ impl Render for SidebarList {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap_1()
+                    .when(!inbox, |el| el.gap_1())
+                    .children(cards)
                     .children(if archived { self.project_error.clone() } else { None }
                         .map(|e| div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.error)).child(e)))
                     .children(hidden.into_iter().map(|(id, title)| {
@@ -860,29 +897,37 @@ impl Render for SidebarList {
                             .map(|path| self.project_controls(new_id.clone(), pinned, path, theme, cx));
                         div()
                             .flex()
-                            .flex_col()
+                            .flex_col().flex_shrink_0()
                             .child(
-                                div()
-                                    .flex()
+                                div().group("project-row")
+                                    .flex().rounded(px(METRICS.radius_md)).hover(|s|s.bg(rgba(theme.sidebar_row_hover)))
                                     .items_center()
                                     .px(px(LAYOUT.sidebar_row_inset))
                                     .h(px(PROJECT_ROW_HEIGHT))
                                     .text_size(px(METRICS.text_xs))
                                     .text_color(rgba(theme.sidebar_muted_foreground))
-                                    .gap_2().mt_2()
+                                    .gap(px(10.)).when(!picker, |el|el.mt_2())
                                     .child(div().id(SharedString::from(format!("project-{toggle_id}")))
                                         .flex().flex_1().gap_2().items_center().min_w_0().overflow_hidden().cursor_pointer()
-                                        .font_weight(gpui::FontWeight::MEDIUM).text_color(rgba(theme.sidebar_foreground))
-                                        .child(icon(if collapsed { Icon::ChevronRight } else { Icon::Folder },
-                                            15., if pinned { theme.primary } else { theme.sidebar_icon }))
-                                        .child(group.title)
+                                        .text_size(px(METRICS.text_sm)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgba(theme.sidebar_foreground))
+                                        .child(icon(Icon::Folder, 16., if pinned { theme.primary } else { theme.sidebar_icon }))
+                                        .child(div().flex_1().min_w_0().truncate().child(group.title))
+                                        .when(collapsed && !picker && !group.rows.is_empty(), |el|el.child(
+                                            div().text_size(px(METRICS.text_xs)).text_color(rgba(theme.sidebar_muted_foreground)).child(group.rows.len().to_string())))
                                         .on_click(cx.listener(move |list, _, _, cx| {
+                                            if picker {
+                                                list.scope = Some(toggle_id.clone());
+                                                list.toggle_projects(cx);
+                                                return;
+                                            }
                                             if !list.collapsed.remove(&toggle_id) { list.collapsed.insert(toggle_id.clone()); }
                                             cx.notify();
                                         })))
                                     .when(!archived, |el| el.child(
                                         div().id(SharedString::from(format!("edit-project-{edit_id}")))
-                                            .px_1().cursor_pointer().child("•••")
+                                            .size(px(22.)).flex().items_center().justify_center().rounded(px(METRICS.radius_sm))
+                                            .when(!picker, |el| el.invisible().group_hover("project-row", |s|s.visible()))
+                                            .cursor_pointer().child("•••")
                                             .hover(|s| s.text_color(rgba(theme.sidebar_foreground)))
                                             .on_click(cx.listener(move |list, _, window, cx| {
                                                 if list.updating { return; }
@@ -904,21 +949,25 @@ impl Render for SidebarList {
                                             div()
                                                 .id(SharedString::from(format!("new-thread-{}", group.project_id)))
                                                 .cursor_pointer()
-                                                .px_1()
+                                                .size(px(22.)).flex().items_center().justify_center().rounded(px(METRICS.radius_sm))
+                                                .when(!picker, |el| el.invisible().group_hover("project-row", |s|s.visible()))
                                                 .hover(|style| {
                                                     style.text_color(rgba(theme.sidebar_foreground))
                                                 })
                                                 .child(icon(Icon::Plus, 15., theme.sidebar_icon))
                                                 .on_click(cx.listener(move |list, _, _, cx| {
+                                                    list.projects_open = false;
+                                                    list.scope = Some(new_id.clone()).filter(|_|picker || list.scope.is_some());
                                                     list.collapsed.remove(&new_id);
                                                     cx.notify();
                                                     cx.emit(NewThread(new_id.clone()));
                                                 })),
                                         )
-                                    }),
+                                    })
+                                    .when(!picker, |el| el.child(icon(if collapsed {Icon::ChevronRight} else {Icon::ChevronDown}, 12., theme.sidebar_icon))),
                             )
                             .children(controls)
-                            .when(!collapsed, |container| container.children(self.project_rows(
+                            .when(!picker && !collapsed, |container| container.children(self.project_rows(
                                 group.project_id, group.rows, selected.as_deref(), multiline, theme, cx,
                             )))
                     }))
@@ -926,7 +975,7 @@ impl Render for SidebarList {
                         el.child(
                             div()
                                 .px(px(LAYOUT.sidebar_row_inset))
-                                .py_2()
+                                .py_6().text_center()
                                 .text_size(px(METRICS.text_xs))
                                 .text_color(rgba(theme.sidebar_muted_foreground))
                                 .child(if archived { "No archived projects or threads" } else { "No projects yet" }),

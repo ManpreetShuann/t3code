@@ -203,12 +203,7 @@ impl SidePanel {
         let can_split =
             group.panes().len() < MAX_PANES && self.terminals.contains_key(group.active());
         let split_button = |id: &'static str, label: &'static str, vertical: bool| {
-            div()
-                .id(id)
-                .px_2()
-                .py_1()
-                .rounded(px(METRICS.radius_sm))
-                .child(label)
+            tool(id, label, if vertical { Icon::Rows3 } else { Icon::Columns2 }, theme, false, false)
                 .when(!can_split, |b| b.opacity(0.5))
                 .when(can_split, |b| {
                     b.cursor_pointer()
@@ -228,12 +223,12 @@ impl SidePanel {
             .text_size(px(METRICS.text_xs))
             .text_color(rgba(theme.muted_foreground))
             .child(div().flex_1().child(if group.panes().len() == MAX_PANES {
-                "Max 4 panes"
+                "Maximum of 4 terminals"
             } else {
-                "Split"
+                ""
             }))
-            .child(split_button("split-right", "Side by side", false))
-            .child(split_button("split-down", "Stacked", true));
+            .child(split_button("split-right", "Split terminal right", false))
+            .child(split_button("split-down", "Split terminal down", true));
         let panes = div()
             .flex()
             .flex_1()
@@ -260,8 +255,8 @@ impl SidePanel {
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .border_1()
-                    .border_color(rgba(if active { theme.ring } else { theme.border }))
+                    .when(group.panes().len() > 1, |pane| pane.border_1()
+                        .border_color(rgba(if active { theme.ring } else { theme.border })))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |panel, _, window, cx| {
@@ -291,6 +286,8 @@ impl SidePanel {
                                 div()
                                     .id(SharedString::from(format!("close-pty-{id}")))
                                     .p_1()
+                                    .rounded(px(METRICS.radius_sm))
+                                    .hover(|s| s.bg(rgba(theme.accent)))
                                     .cursor_pointer()
                                     .child(icon(Icon::X, 12., theme.icon_muted))
                                     .on_click(cx.listener(move |panel, _, window, cx| {

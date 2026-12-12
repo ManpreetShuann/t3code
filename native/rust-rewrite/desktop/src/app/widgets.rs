@@ -6,7 +6,15 @@
 
 use gpui::{AnyElement, FontWeight, IntoElement, Styled, div, prelude::*, px, rgba};
 
-use super::theme::{METRICS, Theme};
+use super::{
+    icons::{Icon, icon},
+    theme::{METRICS, Theme},
+};
+use std::time::Instant;
+
+fn alpha(color: u32, opacity: f32) -> u32 {
+    (color & 0xffffff00) | ((color & 255) as f32 * opacity).round() as u32
+}
 
 /// components/settings/settingsLayout.tsx `SettingsPageContainer`: one scrolling
 /// column of sections, centred at the readable page width.
@@ -25,10 +33,12 @@ pub(crate) fn settings_page(theme: Theme, sections: Vec<AnyElement>) -> impl Int
                 .flex()
                 .flex_col()
                 .w_full()
-                .max_w(px(768.))
+                .max_w(px(896.))
+                .flex_shrink_0()
                 .mx_auto()
-                .px_4()
-                .py_6()
+                .px_6()
+                .pt_6()
+                .pb_12()
                 .gap_8()
                 .children(sections),
         )
@@ -49,6 +59,9 @@ pub(crate) fn settings_section(
         .child(
             div()
                 .px_4()
+                .flex()
+                .items_center()
+                .min_h(px(28.))
                 .text_size(px(METRICS.text_base))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgba(theme.foreground))
@@ -60,12 +73,13 @@ pub(crate) fn settings_section(
                 .flex_col()
                 .rounded(px(METRICS.radius_xl))
                 .border_1()
-                .border_color(rgba(theme.border))
-                .bg(rgba(theme.card))
+                .border_color(rgba(alpha(theme.border, 0.6)))
+                .bg(rgba(alpha(theme.card, 0.4)))
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
                     div()
                         .when(index + 1 < count, |row| {
-                            row.border_b_1().border_color(rgba(theme.border))
+                            row.border_b_1()
+                                .border_color(rgba(alpha(theme.border, 0.5)))
                         })
                         .child(row)
                 })),
@@ -84,7 +98,9 @@ pub(crate) fn settings_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap_8()
+        .flex_wrap()
+        .gap_x_8()
+        .gap_y_3()
         .px_4()
         .py_3()
         .child(
@@ -92,22 +108,26 @@ pub(crate) fn settings_row(
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(220.))
                 .gap_1()
                 .child(
                     div()
                         .text_size(px(METRICS.text_sm))
+                        .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgba(theme.foreground))
                         .child(title.to_owned()),
                 )
-                .child(
-                    div()
-                        .max_w(px(512.))
-                        .text_size(px(METRICS.text_xs))
-                        .text_color(rgba(theme.muted_foreground))
-                        .child(description.to_owned()),
-                ),
+                .when(!description.is_empty(), |label| {
+                    label.child(
+                        div()
+                            .max_w(px(672.))
+                            .line_height(px(18.))
+                            .text_size(px(METRICS.text_xs))
+                            .text_color(rgba(theme.muted_foreground))
+                            .child(description.to_owned()),
+                    )
+                }),
         )
         .child(div().flex().flex_shrink_0().items_center().child(control))
         .into_any_element()
@@ -115,27 +135,83 @@ pub(crate) fn settings_row(
 
 /// components/ui/switch.tsx at its desktop size: a 30x18 track with a 14px thumb.
 pub(crate) fn switch(theme: Theme, checked: bool) -> impl IntoElement {
-    div()
-        .w(px(30.))
-        .h(px(18.))
-        .p(px(2.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .when(!checked, |track| track.bg(rgba(theme.input)))
-        .when(checked, |track| {
-            track.justify_end().bg(rgba(theme.primary))
-        })
-        .child(
-            div()
-                .size(px(14.))
-                .rounded_full()
-                .bg(rgba(if checked {
-                    theme.background
-                } else {
-                    theme.muted_foreground
-                })),
-        )
+    Switch { theme, checked }
+}
+
+#[derive(IntoElement)]
+struct Switch {
+    theme: Theme,
+    checked: bool,
+}
+
+struct Slide {
+    from: f32,
+    target: f32,
+    started: Instant,
+}
+
+impl Slide {
+    fn value(&self, ms: f32) -> f32 {
+        let t = (self.started.elapsed().as_secs_f32() * 1000. / ms).min(1.);
+        self.from + (self.target - self.from) * (1. - (1. - t).powi(3))
+    }
+}
+
+impl gpui::RenderOnce for Switch {
+    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+        let theme = self.theme;
+        let target = if self.checked { 1. } else { 0. };
+        // The enclosing control supplies the stable row id. Start at rest on mount.
+        let (position, tint) = window.with_global_id("switch-slide".into(), |id, window| {
+            window.with_element_state(id, |state: Option<Slide>, window| {
+                let mut state = state.unwrap_or(Slide {
+                    from: target,
+                    target,
+                    started: Instant::now(),
+                });
+                if state.target != target {
+                    state = Slide {
+                        from: state.value(150.),
+                        target,
+                        started: Instant::now(),
+                    };
+                }
+                if state.from != target && state.started.elapsed().as_millis() < 200 {
+                    window.request_animation_frame();
+                }
+                ((state.value(150.), state.value(200.)), state)
+            })
+        });
+        let mix = |a: u32, b: u32| {
+            let mut color = 0u32;
+            for shift in [0u32, 8, 16, 24] {
+                let x = ((a >> shift) & 255) as f32;
+                let y = ((b >> shift) & 255) as f32;
+                color |= ((x + (y - x) * tint).round() as u32) << shift;
+            }
+            color
+        };
+        let off = if theme.background >> 24 < 128 {
+            theme.muted_foreground
+        } else {
+            theme.background
+        };
+        div()
+            .w(px(30.))
+            .h(px(18.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(rgba(mix(theme.input, theme.primary)))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .ml(px(2. + 12. * position))
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(rgba(mix(off, theme.background))),
+            )
+    }
 }
 
 /// components/ui/select.tsx `SelectTrigger` at `size="sm"`: a bordered control
@@ -147,21 +223,21 @@ pub(crate) fn select(theme: Theme, label: &str, width: f32) -> impl IntoElement 
         .justify_between()
         .gap_2()
         .w(px(width))
-        .h(px(32.))
-        .px(px(11.))
-        .rounded(px(METRICS.radius_md))
+        .h(px(28.))
+        .px(px(9.))
+        .rounded(px(METRICS.radius_lg))
         .border_1()
         .border_color(rgba(theme.input))
-        .bg(rgba(theme.popover))
+        .bg(rgba(if theme.background >> 24 < 128 {
+            alpha(theme.input, 0.32)
+        } else {
+            theme.background
+        }))
+        .hover(|s| s.border_color(rgba(theme.icon_muted)))
         .text_size(px(METRICS.text_sm))
         .text_color(rgba(theme.foreground))
-        .child(div().min_w_0().child(label.to_owned()))
-        .child(
-            div()
-                .text_size(px(METRICS.text_xs))
-                .text_color(rgba(theme.icon_muted))
-                .child("⌄"),
-        )
+        .child(div().min_w_0().truncate().child(label.to_owned()))
+        .child(icon(Icon::ChevronDown, 14., theme.icon_muted))
 }
 
 /// components/ui/button.tsx, the `default` and `outline` variants at `size="sm"`.
@@ -171,12 +247,23 @@ pub(crate) fn button(theme: Theme, label: &str, primary: bool) -> impl IntoEleme
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .h(px(32.))
-        .px(px(11.))
-        .rounded(px(METRICS.radius_md))
+        .h(px(28.))
+        .px(px(9.))
+        .rounded(px(METRICS.radius_lg))
         .border_1()
         .border_color(rgba(if primary { theme.primary } else { theme.input }))
-        .bg(rgba(if primary { theme.primary } else { theme.popover }))
+        .bg(rgba(if primary {
+            theme.primary
+        } else {
+            theme.background
+        }))
+        .hover(|s| {
+            if primary {
+                s.opacity(0.9)
+            } else {
+                s.bg(rgba(theme.accent))
+            }
+        })
         .text_size(px(METRICS.text_sm))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgba(if primary {
@@ -209,7 +296,8 @@ pub(crate) fn empty_hero(
                 .flex_col()
                 .items_center()
                 .w_full()
-                .max_w(px(512.))
+                .max_w(px(672.))
+                .line_height(px(18.))
                 .px_8()
                 .py(px(48.))
                 .gap_2()
@@ -236,4 +324,21 @@ pub(crate) fn empty_hero(
                         .children(actions),
                 ),
         )
+}
+
+pub(crate) struct Hint(pub &'static str);
+
+impl gpui::Render for Hint {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let theme = crate::app::theme::current(cx);
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(METRICS.radius_md))
+            .bg(rgba(theme.foreground))
+            .text_color(rgba(theme.background))
+            .text_size(px(METRICS.text_xs))
+            .shadow_sm()
+            .child(self.0)
+    }
 }

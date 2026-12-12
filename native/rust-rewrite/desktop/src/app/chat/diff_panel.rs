@@ -7,6 +7,8 @@
 //! a copy-path button. Comparison refs and review comments are not ported.
 
 use std::collections::HashSet;
+use super::side_panel::controls::tool;
+use crate::app::icons::{Icon, icon};
 
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -293,7 +295,7 @@ impl DiffPanel {
 
     fn chip(&self, id: &'static str, label: String, active: bool, theme: Theme, scope: Scope, cx: &mut Context<Self>) -> AnyElement {
         widgets::ghost(SharedString::from(format!("{id}-{label}")), &label, theme)
-            .when_active(active, theme)
+            .flex_shrink_0().whitespace_nowrap().when_active(active, theme)
             .on_click(cx.listener(move |panel, _, _, cx| panel.open(scope.clone(), cx)))
             .into_any_element()
     }
@@ -307,8 +309,16 @@ impl DiffPanel {
         cx: &mut Context<Self>,
         flip: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        widgets::ghost(id, label, theme)
-            .when_active(on, theme)
+        let glyph = match id {
+            "diff-stacked" => Icon::Rows3,
+            "diff-split" => Icon::Columns2,
+            "diff-wrap" => Icon::TextWrap,
+            "diff-whitespace" => Icon::Pilcrow,
+            "diff-fold" if label == "Expand all files" => Icon::ChevronsUpDown,
+            "diff-fold" => Icon::ChevronsDownUp,
+            _ => Icon::RefreshCw,
+        };
+        tool(id, label, glyph, theme, on, id == "diff-refresh" && matches!(self.load, Load::Loading))
             .on_click(cx.listener(move |panel, _, _, cx| flip(panel, cx)))
             .into_any_element()
     }
@@ -339,7 +349,7 @@ impl DiffPanel {
                 }
                 cx.notify();
             }))
-            .child(div().text_size(px(METRICS.text_2xs)).text_color(rgba(theme.muted_foreground)).child(if collapsed { "\u{25b8}" } else { "\u{25be}" }))
+            .child(icon(if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, 14., theme.muted_foreground))
             .child(
                 div()
                     .flex_1()
@@ -543,16 +553,31 @@ impl Render for DiffPanel {
                 self.chip("diff-commit", label, active, theme, Scope::Commit(commit.sha), cx)
             })
             .collect();
-        let controls = vec![
-            self.toggle("diff-stacked", "Stacked", !self.split, theme, cx, |panel, cx| {
+        let mut controls = vec![self.toggle("diff-refresh", "Refresh diff", false, theme, cx, |panel, cx| panel.refresh(cx))];
+        if let Load::Ready(files, _) = &self.load {
+            if !files.is_empty() {
+                let all = files.iter().enumerate().all(|(i, file)| self.collapsed.contains(&format!("{i}:{}", file.path())));
+                controls.push(self.toggle("diff-fold", if all { "Expand all files" } else { "Collapse all files" }, false, theme, cx, move |panel, cx| {
+                    if let Load::Ready(files, _) = &panel.load {
+                        panel.collapsed.clear();
+                        if !all {
+                            panel.collapsed.extend(files.iter().enumerate().map(|(i, file)| format!("{i}:{}", file.path())));
+                        }
+                        cx.notify();
+                    }
+                }));
+            }
+        }
+        controls.extend([
+            self.toggle("diff-stacked", "Stacked view", !self.split, theme, cx, |panel, cx| {
                 panel.split = false;
                 cx.notify();
             }),
-            self.toggle("diff-split", "Split", self.split, theme, cx, |panel, cx| {
+            self.toggle("diff-split", "Split view", self.split, theme, cx, |panel, cx| {
                 panel.split = true;
                 cx.notify();
             }),
-            self.toggle("diff-wrap", "Wrap", self.wrap, theme, cx, |panel, cx| {
+            self.toggle("diff-wrap", "Wrap lines", self.wrap, theme, cx, |panel, cx| {
                 panel.wrap = !panel.wrap;
                 cx.notify();
             }),
@@ -560,8 +585,7 @@ impl Render for DiffPanel {
                 panel.ignore_whitespace = !panel.ignore_whitespace;
                 panel.refresh(cx);
             }),
-            self.toggle("diff-refresh", "Refresh", false, theme, cx, |panel, cx| panel.refresh(cx)),
-        ];
+        ]);
         let content: AnyElement = match &self.load {
             Load::Idle | Load::Loading => note(theme, "Loading diff\u{2026}"),
             Load::Failed(message) => div()
@@ -611,9 +635,10 @@ impl Render for DiffPanel {
                     .p(px(8.))
                     .border_b_1()
                     .border_color(rgba(theme.border))
-                    .child(div().flex().flex_wrap().gap(px(2.)).children(chips))
-                    .children((!commit_chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(2.)).children(commit_chips)))
-                    .child(div().flex().flex_wrap().gap(px(2.)).children(controls)),
+                    .child(div().flex().items_center().gap_1().min_w_0()
+                        .child(div().id("diff-scope-scroll").flex().flex_1().min_w_0().overflow_x_scroll().gap(px(2.)).children(chips))
+                        .child(div().flex().flex_shrink_0().gap(px(2.)).children(controls)))
+                    .children((!commit_chips.is_empty()).then(|| div().id("diff-commit-scroll").flex().min_w_0().overflow_x_scroll().gap(px(2.)).children(commit_chips))),
             )
             .child(div().id("diff-scroll").flex_1().min_h_0().overflow_y_scroll().child(content))
     }

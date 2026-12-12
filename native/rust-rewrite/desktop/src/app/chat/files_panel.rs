@@ -6,6 +6,7 @@
 
 mod editor;
 mod raster;
+use super::side_panel::controls::tool;
 
 use std::rc::Rc;
 
@@ -314,11 +315,12 @@ impl FilesPanel {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(40.))
+            .h(px(36.))
+            .mb(px(4.))
             .flex_shrink_0()
             .px(px(8.))
-            .border_b_1()
-            .border_color(rgba(with_alpha(theme.border, 0.6)))
+            .child(tool("files-refresh", "Refresh files", Icon::RefreshCw, theme, false, self.tree.is_loading(""))
+                .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))))
             .child(
                 div()
                     .flex_1()
@@ -333,8 +335,11 @@ impl FilesPanel {
                     .child(icon(Icon::Search, 14., theme.muted_foreground))
                     .child(div().flex_1().min_w_0().child(self.search.clone())),
             )
-            .child(widgets::ghost("files-expand", if all { "Collapse all" } else { "Expand all" }, theme).on_click(cx.listener(|view, _, _, cx| view.toggle_all(cx))))
-            .child(widgets::ghost("files-refresh", "Refresh", theme).on_click(cx.listener(|view, _, _, cx| view.refresh(cx))))
+            .children(self.tree.rows().iter().any(|row| row.directory).then(|| {
+                tool("files-expand", if all { "Collapse all folders" } else { "Expand all folders" },
+                    if all { Icon::ChevronsDownUp } else { Icon::ChevronsUpDown }, theme, false, false)
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_all(cx)))
+            }))
             .into_any_element()
     }
 

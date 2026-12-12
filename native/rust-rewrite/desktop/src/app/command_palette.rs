@@ -5,7 +5,7 @@
 //! that shape and draws the rows. Nothing here has been seen on a screen.
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, KeyDownEvent, Render,
+    Animation, AnimationExt, AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, KeyDownEvent, Render,
     Subscription, Window, deferred, div, prelude::*, px, rgba,
 };
 
@@ -15,6 +15,8 @@ use crate::{
 };
 
 use super::{
+    chat::style::{is_dark, with_alpha},
+    icons::{icon, Icon},
     key_event::{base_context, platform},
     logic::{
         keybindings::shortcut_label_for_command,
@@ -25,20 +27,43 @@ use super::{
     theme::{METRICS, Theme, current},
 };
 
-/// `CommandPalette.tsx` `CommandDialogPopup`: `max-w-xl`, and the list is capped at 18rem.
-pub(crate) struct Layout {
-    pub(crate) width: f32,
-    pub(crate) top: f32,
-    pub(crate) list_height: f32,
-    pub(crate) backdrop: u32,
+/// Responsive viewport and 105-unit dialog cap from ui/command.tsx.
+struct Layout {
+    width: f32,
+    top: f32,
+    list_height: f32,
 }
 
-pub(crate) const LAYOUT: Layout = Layout {
-    width: 576.,
-    top: 96.,
-    list_height: 288.,
-    backdrop: 0x00000052,
-};
+fn layout(w: f32, h: f32) -> Layout {
+    let wide = w >= 640.;
+    let top = if wide {
+        (0.25*h).min(0.9*h-420.).max(0.1*h)
+    } else { 0.04*h }.max(48.);
+    let bottom = if wide { h*0.1 } else { (0.04*h).max(16.) };
+    Layout {
+        width: (w-32.).clamp(0.,576.),
+        top,
+        list_height: ((h-top-bottom).min(420.)-96.).clamp(0.,0.7*h),
+    }
+}
+
+fn keycap(label: &'static str, theme: Theme) -> gpui::Div {
+    div().flex().items_center().justify_center().h(px(20.)).min_w(px(20.))
+        .px_1().rounded(px(4.)).bg(rgba(with_alpha(theme.foreground, 0.08)))
+        .text_size(px(11.)).text_color(rgba(theme.foreground)).child(label)
+}
+
+fn footer(theme: Theme, compact: bool, pending: bool) -> gpui::Div {
+    div().flex().items_center().flex_shrink_0().gap_1().px_4().h(px(42.))
+        .border_t_1().border_color(rgba(with_alpha(theme.foreground, 0.07)))
+        .bg(rgba(with_alpha(theme.foreground, 0.025)))
+        .text_size(px(METRICS.text_xs)).text_color(rgba(theme.muted_foreground))
+        .child(keycap("↑",theme)).child(keycap("↓",theme))
+        .when(!compact, |row| row.child(div().mr_2().child("Navigate")))
+        .child(keycap("Enter",theme)).child(div().mr_2().child("Select"))
+        .child(keycap("Esc",theme)).child("Close")
+        .when(pending && !compact, |row| row.child(div().flex_1()).child("Searching messages…"))
+}
 
 pub(crate) struct Run(pub(crate) Action);
 
@@ -76,7 +101,7 @@ impl CommandPalette {
         cx: &mut Context<Self>,
     ) -> Self {
         let search =
-            cx.new(|cx| Composer::with_placeholder("Search commands, threads and projects…", true, cx));
+            cx.new(|cx| Composer::with_placeholder("Search commands, projects, and threads...", true, cx));
         let subscriptions = vec![
             cx.observe(&search, |palette, _, cx| {
                 palette.highlighted = 0;
@@ -280,7 +305,8 @@ impl CommandPalette {
             Row::Label { key, label, first } => div()
                 .id(gpui::SharedString::from(key))
                 .px_2()
-                .pt(px(if first { 4. } else { 8. }))
+                .pt(px(if first { 4. } else { 12. }))
+                .font_weight(FontWeight::MEDIUM)
                 .pb_1()
                 .text_size(px(METRICS.text_xs))
                 .text_color(rgba(theme.muted_foreground))
@@ -298,6 +324,12 @@ impl CommandPalette {
                     )
                 });
                 let action = item.action.clone();
+                let glyph = match &action {
+                    Action::NewThread { .. } => Icon::SquarePen,
+                    Action::OpenThread { .. } => Icon::MessageCircle,
+                    Action::OpenMessage { .. } => Icon::Search,
+                    Action::OpenSettings { .. } => Icon::Wrench,
+                };
                 div()
                     .id(gpui::SharedString::from(key))
                     .flex()
@@ -305,13 +337,21 @@ impl CommandPalette {
                     .gap_2()
                     .px_2()
                     .py(px(6.))
-                    .rounded(px(METRICS.radius_md))
+                    .rounded(px(METRICS.radius_lg)).flex_shrink_0()
                     .text_size(px(METRICS.text_sm))
                     .when(highlighted, |row| {
-                        row.bg(rgba(theme.accent))
-                            .text_color(rgba(theme.accent_foreground))
+                        row.bg(rgba(with_alpha(theme.foreground, 0.09)))
+                            .text_color(rgba(theme.foreground))
                     })
                     .cursor_pointer()
+                    .active(|row| row.bg(rgba(with_alpha(theme.foreground, 0.14))))
+                    .on_mouse_move(cx.listener(move |palette, _, _, cx| {
+                        if palette.highlighted != item_index {
+                            palette.highlighted = item_index;
+                            cx.notify();
+                        }
+                    }))
+                    .child(icon(glyph, 16., theme.icon_muted))
                     .child(
                         div()
                             .flex()
@@ -345,11 +385,14 @@ impl CommandPalette {
 }
 
 impl Render for CommandPalette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div().into_any_element();
         }
         let theme = current(cx);
+        let viewport = window.viewport_size();
+        let layout = layout(viewport.width.into(), viewport.height.into());
+        let backdrop = with_alpha(theme.background, if is_dark(&theme) { 0.64 } else { 0.60 });
         let groups = self.groups(cx);
         let count = palette::item_count(&groups);
         let rows = palette::rows(&groups);
@@ -374,8 +417,8 @@ impl Render for CommandPalette {
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(LAYOUT.top))
-                .bg(rgba(LAYOUT.backdrop))
+                .pt(px(layout.top))
+                .bg(rgba(backdrop))
                 .occlude()
                 .on_key_down(cx.listener(move |palette, event: &KeyDownEvent, _, cx| {
                     let handled = match event.keystroke.key.as_str() {
@@ -405,23 +448,24 @@ impl Render for CommandPalette {
                     div()
                         .flex()
                         .flex_col()
-                        .w(px(LAYOUT.width))
-                        .rounded(px(METRICS.radius_xl))
+                        .w(px(layout.width))
+                        .rounded(px(METRICS.radius_2xl))
+                        .overflow_hidden()
                         .border_1()
                         .border_color(rgba(theme.border))
                         .bg(rgba(theme.popover))
                         .text_color(rgba(theme.popover_foreground))
-                        .shadow_lg()
+                        .shadow_xl()
                         .on_mouse_down_out(cx.listener(|palette, _, _, cx| palette.close(cx)))
                         .child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .flex().items_center().flex_shrink_0().h(px(52.)).px_4().gap_2()
+                                .child(icon(Icon::Search, 16., theme.icon_muted))
                                 .border_b_1()
                                 .border_color(rgba(theme.border))
                                 .when(self.messages_only, |row| row.child(div().text_size(px(METRICS.text_xs))
                                     .text_color(rgba(theme.primary)).child("Search messages")))
-                                .child(self.search.clone()),
+                                .child(div().flex_1().min_w_0().child(self.search.clone())),
                         )
                         .child(
                             div()
@@ -429,9 +473,9 @@ impl Render for CommandPalette {
                                 .track_scroll(&self.scroll)
                                 .flex()
                                 .flex_col()
-                                .max_h(px(LAYOUT.list_height))
+                                .max_h(px(layout.list_height))
                                 .overflow_y_scroll()
-                                .p_1()
+                                .p_2()
                                 .children(rows)
                                 .when(empty, |list| {
                                     list.child(
@@ -444,8 +488,13 @@ impl Render for CommandPalette {
                                             .child(empty_text),
                                     )
                                 }),
-                        ),
-                ),
+                        )
+                        .child(footer(theme, layout.width < 400., self.message_task.is_some()))
+                        .with_animation("palette-popup", Animation::new(std::time::Duration::from_millis(200)).with_easing(gpui::ease_in_out), move |popup, t| {
+                            popup.w(px(layout.width * (0.98 + 0.02*t)))
+                        }),
+                )
+                .with_animation("palette-fade", Animation::new(std::time::Duration::from_millis(200)).with_easing(gpui::ease_in_out), |overlay, t| overlay.opacity(t)),
         )
         .with_priority(2)
         .into_any_element()
@@ -454,11 +503,14 @@ impl Render for CommandPalette {
 
 #[cfg(test)]
 mod tests {
-    use super::LAYOUT;
+    use super::layout;
 
     #[test]
-    fn the_dialog_is_max_w_xl_with_an_eighteen_rem_list() {
-        assert_eq!(LAYOUT.width, 36. * 16.);
-        assert_eq!(LAYOUT.list_height, 18. * 16.);
+    fn palette_accounts_for_dialog_chrome_and_viewport_insets() {
+        let full = layout(1280.,800.);
+        assert_eq!((full.width,full.top,full.list_height),(576.,200.,324.));
+        let small = layout(360.,420.);
+        assert_eq!(small.width,328.);
+        assert!(small.top + small.list_height + 96. <= 420. - 16.);
     }
 }

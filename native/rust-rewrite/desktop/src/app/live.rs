@@ -406,6 +406,13 @@ impl LiveMain {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let compact = match id {
+            "thread-changes" => Some((Icon::FileDiff, "Changes")),
+            "thread-files" => Some((Icon::Files, "Files")),
+            "thread-terminal" => Some((Icon::Terminal, "Terminal")),
+            "thread-actions" => Some((Icon::Ellipsis, "Thread actions")),
+            _ => None,
+        };
         div()
             .id(id)
             .cursor_pointer()
@@ -413,13 +420,11 @@ impl LiveMain {
             .rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_xs))
             .text_color(rgba(if id == "thread-delete" { theme.error } else { theme.muted_foreground }))
             .hover(|style| style.bg(rgba(theme.accent)).text_color(rgba(theme.foreground)))
-            .when_some(match id {
-                "thread-changes" => Some(Icon::FileDiff),
-                "thread-files" => Some(Icon::Files),
-                "thread-terminal" => Some(Icon::Terminal),
-                _ => None,
-            }, |el, glyph| el.child(icon(glyph, 15., theme.icon_muted)))
-            .child(label.to_owned())
+            .active(|s| s.opacity(0.75))
+            .when_some(compact, |el, (glyph, hint)| el.w(px(30.)).px_0().justify_center()
+                .tooltip(move |_, cx| cx.new(|_| widgets::Hint(hint)).into())
+                .child(icon(glyph, 16., theme.icon_muted)))
+            .when(compact.is_none(), |el| el.child(label.to_owned()))
             .on_click(cx.listener(move |view, _, window, cx| on_click(view, window, cx)))
             .into_any_element()
     }
@@ -766,21 +771,28 @@ impl Render for LiveMain {
         let banner = self.banner(&status, theme);
         if !has_project && selected.is_none() && matches!(status, Status::Connected) {
             return root.child(self.palette.clone()).child(
-                div().flex().flex_col().flex_1().items_center().justify_center().gap_3()
-                    .child(div().flex().size(px(56.)).items_center().justify_center()
-                        .rounded(px(16.)).bg(rgba(theme.card)).border_1().border_color(rgba(theme.border))
-                        .child(icon(Icon::Code, 28., theme.primary)))
-                    .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD)
+                div().flex().flex_col().flex_1().items_center().justify_center().gap_1()
+                    .pt(px(LAYOUT.topbar_height))
+                    .child(div().text_size(px(30.)).line_height(px(36.)).font_weight(FontWeight::SEMIBOLD)
                         .child("What should we work on?"))
                     .child(div().text_size(px(METRICS.text_sm)).text_color(rgba(theme.muted_foreground))
-                        .child("Choose a project folder to start your first thread."))
-                    .child(div().id("welcome-project").cursor_pointer().mt_3()
-                        .hover(|s| s.opacity(0.9))
-                        .child(widgets::button(theme, "Open project", true))
+                        .child("Add a project to start your first thread."))
+                    .child(div().id("welcome-project").cursor_pointer().mt(px(24.))
+                        .flex().items_center().gap_1().h(px(32.)).px_3().rounded(px(METRICS.radius_md))
+                        .bg(rgba(theme.primary)).text_color(rgba(theme.primary_foreground))
+                        .text_size(px(METRICS.text_sm)).font_weight(FontWeight::MEDIUM)
+                        .hover(|s| s.opacity(0.9)).active(|s|s.opacity(0.78))
+                        .child(icon(Icon::Plus, 16., theme.primary_foreground)).child("Add project")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(AddProjectRequested))))
                     .children(notice.map(|text| div().text_color(rgba(theme.error)).child(text)))
             );
         }
+        let device = crate::app::client_settings::current(cx);
+        let width = match device.values()["chatWidth"].as_str() {
+            Some("wide") => Some(1152.),
+            Some("full") => None,
+            _ => Some(LAYOUT.lane_max),
+        };
         let header = match (&selected, &entry) {
             (Some(_), Some(entry)) => Some(self.header(entry, theme, cx)),
             _ => None,
@@ -805,7 +817,9 @@ impl Render for LiveMain {
                     .gap_2()
                     .p_3()
                     .when(!has_project, |bar| bar.opacity(0.5))
-                    .child(self.bar.clone()),
+                    .items_center()
+                    .child(div().w_full().when_some(width, |el,w| el.max_w(px(w))).child(self.bar.clone())),
             )
+            .when(selected.is_none() && has_project, |col| col.child(div().flex_1().min_h_0()))
     }
 }

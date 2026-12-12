@@ -557,17 +557,31 @@ impl Shell {
                             })),
                     )
                     .when(live, |row| row.child(
-                        div().id("sidebar-new-thread").size(px(32.)).flex().items_center().justify_center()
+                        div().id("project-scope").size(px(28.)).flex().items_center().justify_center()
                             .rounded(px(METRICS.radius_md)).cursor_pointer()
                             .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
-                            .child(icon(Icon::SquarePen, 17., theme.sidebar_foreground))
+                            .tooltip(|_, cx| cx.new(|_| super::widgets::Hint("Projects")).into())
+                            .child(icon(Icon::Folder, 16., theme.sidebar_icon))
+                            .when(self.sidebar_list.as_ref().is_some_and(|list| list.read(cx).scoped_project().is_some()), |b|
+                                b.relative().child(div().absolute().top_0().right_0().size(px(6.)).rounded_full().bg(rgba(theme.primary))))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                if let Some(list) = &shell.sidebar_list {
+                                    list.update(cx, |list,cx| list.toggle_projects(cx));
+                                }
+                            }))
+                    ).child(
+                        div().id("sidebar-new-thread").size(px(28.)).flex().items_center().justify_center()
+                            .rounded(px(METRICS.radius_md)).cursor_pointer()
+                            .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
+                            .tooltip(|_, cx| cx.new(|_| super::widgets::Hint("New thread")).into())
+                            .child(icon(Icon::SquarePen, 16., theme.sidebar_foreground))
                             .on_click(cx.listener(|shell, _, window, cx| {
-                                let target = shell.app.live.as_ref().and_then(|store| {
+                                let target = shell.sidebar_list.as_ref().and_then(|list| list.read(cx).scoped_project()).or_else(|| shell.app.live.as_ref().and_then(|store| {
                                     let store = store.read(cx);
                                     store.selected.as_deref().and_then(|id| store.shell.thread(id))
                                         .map(|thread| thread.project_id.clone())
                                         .or_else(|| store.shell.sidebar().first().map(|g| g.project.id.clone()))
-                                });
+                                }));
                                 if target.is_some() {
                                     shell.new_thread_in(target, cx);
                                     if let Some(main) = &shell.live_main { main.read(cx).focus_chat(window, cx); }
@@ -643,7 +657,7 @@ impl Shell {
                         div().id("open-settings").flex().items_center().h(px(36.)).px_2().gap_2()
                             .cursor_pointer().rounded(px(METRICS.radius_md)).text_size(px(METRICS.text_sm))
                             .hover(|s| s.bg(rgba(theme.sidebar_row_hover)))
-                            .child(icon(Icon::Wrench, 15., theme.sidebar_icon))
+                            .child(icon(Icon::Settings, 16., theme.sidebar_icon))
                             .child(div().flex_1().child("Settings"))
                             .child(icon(Icon::ChevronRight, 14., theme.sidebar_icon))
                             .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(SettingsPage::General, window, cx)))))
@@ -734,7 +748,7 @@ impl Render for Shell {
                 div().flex().h_full().px_1().pt_2().border_r_1().border_color(rgba(theme.sidebar_border))
                     .child(div().id("restore-sidebar").flex().items_center().justify_center().size(px(26.))
                         .cursor_pointer().rounded(px(6.)).hover(|s| s.bg(rgba(theme.accent)))
-                        .child(icon(Icon::ChevronRight, 16., theme.sidebar_icon))
+                        .child(icon(Icon::PanelLeft, 16., theme.sidebar_icon))
                         .on_click(cx.listener(|shell, _, _, cx| { shell.sidebar_hidden = false; cx.notify(); })))
             ))
             .child(
