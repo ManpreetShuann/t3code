@@ -543,7 +543,14 @@ async fn pull_fast_forwards_from_a_local_bare_origin() {
     commit_file(&other, "NEW.md", "new\n", "Add a file upstream");
     git(&other, &["push", "-q", "origin", "main"]);
 
-    let pulled = fixture.ok("vcs.pull", json!({"cwd": cwd})).await;
+    git(&repo, &["fetch", "-q", "origin"]);
+    git(&repo, &["remote", "set-head", "origin", "main"]);
+    let automatic = json!({"cwd":cwd,"expectedBranch":"main","automatic":true});
+    std::fs::write(repo.join("README.md"), "local edit\n").unwrap();
+    fixture.fail("vcs.pull", automatic.clone()).await;
+    assert!(!repo.join("NEW.md").exists());
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    let pulled = fixture.ok("vcs.pull", automatic).await;
     assert_eq!(
         pulled,
         json!({"status": "pulled", "refName": "main", "upstreamRef": "origin/main"})

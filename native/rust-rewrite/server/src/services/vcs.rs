@@ -443,6 +443,18 @@ async fn run(
         }
         "vcs.pull" => {
             let expected = fields.optional_ref_name("expectedBranch")?;
+            if fields.flag("automatic")?.unwrap_or(false) {
+                let local = status::local_status(cwd).await?;
+                let remote = status::remote_status(cwd).await?.unwrap_or(Value::Null);
+                if expected.is_none() || local["refName"].as_str() != expected.as_deref()
+                    || local["isRepo"] != true || local["isDefaultRef"] != true
+                    || local["hasWorkingTreeChanges"] != false || remote["hasUpstream"] != true
+                    || remote["aheadCount"] != 0 || remote["behindCount"].as_u64().unwrap_or(0) == 0
+                {
+                    return Err(Refused::Error(route.error(cwd_text,
+                        "Auto-pull skipped because the checkout or upstream changed.")));
+                }
+            }
             mutated(repo::pull(cwd, expected.as_deref()).await?)
         }
         "vcs.refreshStatus" => {

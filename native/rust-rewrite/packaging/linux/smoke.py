@@ -13,10 +13,10 @@ import tempfile
 import time
 
 
-def check_server(server, workspace, env):
+def check_server(server, workspace, env, state=None):
     command = [
         server, "--listen", "127.0.0.1:0",
-        "--state-dir", workspace.parent / "state", "--workspace-services", workspace,
+        "--state-dir", state or workspace.parent / "state", "--workspace-services", workspace,
     ]
     with subprocess.Popen(command, cwd=workspace, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL) as child:
@@ -98,6 +98,7 @@ def main(archive):
         assert not copy.exists()
         subprocess.run([*command, "--apply"], check=True, env=env)
         assert (copy / "statev2.sqlite").is_file()
+        check_server(installed / "bin/t3-native-server", workspace, env, copy)
         assert subprocess.run([*command, "--apply"], capture_output=True, env=env).returncode != 0
         args = subprocess.check_output([*profile, workspace, "--port", "43989"], env=env)
         expected[expected.index("--state-dir") + 1] = str(copy)

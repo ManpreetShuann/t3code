@@ -18,8 +18,13 @@ and [provider](PROVIDER-PARITY.md) ledgers for what counts as parity.
 
 The desktop can also promote a queued text prompt into a running turn on a
 capable session (`ed54b76ef9`). The server accepts same-model text only.
-Visual comparison, real provider validation, steering with attachments and
-automatic recovery after failed steering delivery remain open.
+Recovery for a completed target or explicit decline is implemented in
+`f71d8c1b82`. Ambiguous delivery, visual comparison, real provider validation
+and steering with attachments remain open.
+
+- `10de77cacc` adds the Linux bundle and isolated settled-history import.
+- `0f5cc48abf` adds workspace image and Markdown previews.
+- `249c72968d` adds project actions, workspace defaults and composer file handling.
 
 ## Claim board
 

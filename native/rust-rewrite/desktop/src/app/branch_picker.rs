@@ -196,6 +196,9 @@ impl BranchStrip {
         let cwd = self.cwd(cx);
         if cwd != self.loaded_for {
             self.reload(cwd, cx);
+            if self.auto_pull_enabled(cx) {
+                self.refresh_git(cx);
+            }
         }
     }
 

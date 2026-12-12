@@ -1,5 +1,5 @@
 //! Checkout-scoped Git actions, using the same status and progress frames as
-//! GitActionsControl. Only a button click may start a repository mutation.
+//! GitActionsControl. Auto-pull requires an enabled project and a clean default checkout behind its upstream.
 use super::*;
 use crate::{
     app::icons::{Icon, icon},
@@ -155,8 +155,35 @@ fn result_label(result: &Value) -> String {
         .to_owned()
 }
 
+fn can_auto_pull(status: &Value) -> bool {
+    status["isRepo"] == true
+        && status["hasUpstream"] == true
+        && status["isDefaultRef"] == true
+        && status["hasWorkingTreeChanges"] == false
+        && status["aheadCount"] == 0
+        && status["behindCount"].as_u64().is_some_and(|n| n > 0)
+        && status["refName"].as_str().is_some_and(|name| !name.is_empty())
+}
+
 impl BranchStrip {
-    fn refresh_git(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn auto_pull_enabled(&self, cx: &gpui::App) -> bool {
+        let store = self.store.read(cx);
+        let project = if let Some(id) = store.selected.as_deref() {
+            store.shell.thread(id).and_then(|thread| store.shell.project(&thread.project_id))
+        } else if let Some(id) = self.project.as_deref() {
+            store.shell.project(id)
+        } else {
+            store.shell.sidebar().first().map(|group| group.project)
+        };
+        project.is_some_and(|p| p.auto_pull && p.archived_at.is_none()
+            && self.loaded_for.as_deref() == Some(p.workspace_root.as_str()))
+    }
+
+    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        self.read_git_status(true, cx);
+    }
+
+    fn read_git_status(&mut self, allow_pull: bool, cx: &mut Context<Self>) {
         let (Some(cwd), Some(client)) = (self.loaded_for.clone(), self.store.read(cx).client())
         else {
             self.git.report = Some(Err("Reconnect to refresh the checkout.".into()));
@@ -185,7 +212,11 @@ impl BranchStrip {
                                 files.iter().any(|file| file["path"].as_str() == Some(path))
                             })
                         });
+                        let pull = allow_pull && can_auto_pull(&status) && strip.auto_pull_enabled(cx);
                         strip.git.status = Some(status);
+                        if pull {
+                            strip.start_git_action(Action::Pull, true, cx);
+                        }
                     }
                     Err(error) => {
                         strip.git.status = None;
@@ -199,7 +230,11 @@ impl BranchStrip {
     }
 
     fn git_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.git.busy() || self.git.loading || !self.git.open {
+        self.start_git_action(action, false, cx);
+    }
+
+    fn start_git_action(&mut self, action: Action, automatic: bool, cx: &mut Context<Self>) {
+        if self.git.busy() || self.git.loading || (!automatic && !self.git.open) {
             return;
         }
         let (Some(cwd), Some(client)) = (self.loaded_for.clone(), self.store.read(cx).client())
@@ -211,7 +246,7 @@ impl BranchStrip {
         if self.cwd(cx).as_ref() != Some(&cwd) {
             return;
         }
-        let payload = match self.git.payload(action, &cwd, cx) {
+        let mut payload = match self.git.payload(action, &cwd, cx) {
             Ok(payload) => payload,
             Err(error) => {
                 self.git.report = Some(Err(error));
@@ -220,6 +255,9 @@ impl BranchStrip {
             }
         };
         self.git.report = None;
+        if automatic {
+            payload["automatic"] = json!(true);
+        }
         self.git.progress = Some(
             if action == Action::Pull {
                 "Pulling…"
@@ -277,7 +315,7 @@ impl BranchStrip {
                     }
                 }
                 strip.git.report = Some(outcome);
-                strip.refresh_git(cx);
+                strip.read_git_status(false, cx);
                 strip.reload(Some(cwd), cx);
             });
         }).detach();
@@ -622,5 +660,18 @@ impl BranchStrip {
             );
         }
         deferred(panel).with_priority(1).into_any_element()
+    }
+}
+
+#[test]
+fn automatic_pull_needs_a_clean_default_branch_behind_its_upstream() {
+    let good = json!({"refName":"main","hasUpstream":true,"isDefaultRef":true,"isRepo":true,
+        "hasWorkingTreeChanges":false,"aheadCount":0,"behindCount":1});
+    assert!(can_auto_pull(&good));
+    for (field,value) in [("isDefaultRef",json!(false)),("hasUpstream",json!(false)),
+        ("hasWorkingTreeChanges",json!(true)),("behindCount",json!(0)),("aheadCount",json!(1)),("refName",Value::Null)] {
+        let mut blocked = good.clone();
+        blocked[field] = value;
+        assert!(!can_auto_pull(&blocked));
     }
 }

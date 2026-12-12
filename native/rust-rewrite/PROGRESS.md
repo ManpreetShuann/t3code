@@ -3,15 +3,36 @@
 Feature and visual parity are not complete. The TypeScript/Electron code and
 real T3 user state are not changed by these passes.
 
+## Linux desktop and data import
+
+The [Linux package](packaging/linux/README.md) starts the Rust server on
+loopback and pairs the GPUI client. Named profiles separate local state and
+pairing credentials. The [history importer](tools/IMPORT_STATE.md) copies
+settled records from a compatible, offline SQLite database to a fresh profile.
+Only synthetic databases have been exercised. Workspaces remain shared.
+
+The project menu confirms archive and deletion, supports new folder creation
+and saves a default checkout mode. When auto-pull is enabled, opening a project
+checkout or refreshing Git status can fast-forward a clean default branch
+behind its upstream. The check uses tracking refs already on disk.
+
+The composer supports attachment-only sends, per-draft attachments and file
+previews. Queued edits can remove existing files. The server keeps referenced
+files and supports pinning a model on the same provider. The workspace file
+viewer switches between Markdown source and rendered output. Raster previews
+are bounded to one frame, 1 MiB and 16 megapixels.
+
 ## Queue steering and review previews
 
 For a running turn with active steering support, the GPUI queue offers a
 Steer action and the configured queue shortcut. The Rust server checks the
 live binding before moving an ordinary same-model text prompt. It commits the
 run, attempt, node, message, turn item and delivery request together. The
-worker checks the captured turn again before delivery. If delivery fails after
-commit, the effect is marked failed. Automatic requeue remains open. The native
-ACP adapter does not advertise active steering.
+worker checks the captured turn again before delivery. If the captured turn already
+completed or a live adapter explicitly declined, the server can restore the
+unread prompt to its original queue slot. Stop requests, changed ownership
+and ambiguous delivery errors prevent automatic retries. The native ACP
+adapter does not advertise active steering.
 
 Review previews now include per-file changes and counts for working trees,
 branch ranges and commits. Metadata-only reads can defer patch generation.
