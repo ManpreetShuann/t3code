@@ -7,9 +7,30 @@ import * as Option from "effect/Option";
 import * as BitbucketServerApi from "./BitbucketServerApi.ts";
 import * as BitbucketServerSourceControlProvider from "./BitbucketServerSourceControlProvider.ts";
 
+const unexpectedApiCall = () => Effect.die("Unexpected BitbucketServerApi call");
+
+function makeBitbucketServerApiLayer(
+  overrides: Partial<BitbucketServerApi.BitbucketServerApi["Service"]>,
+) {
+  return Layer.succeed(BitbucketServerApi.BitbucketServerApi, {
+    probeAuth: Effect.die("Unexpected BitbucketServerApi.probeAuth call"),
+    resolveRemote: unexpectedApiCall,
+    createRepository: unexpectedApiCall,
+    request: unexpectedApiCall,
+    fetchMedia: unexpectedApiCall,
+    listPullRequests: unexpectedApiCall,
+    getPullRequest: unexpectedApiCall,
+    getRepositoryCloneUrls: unexpectedApiCall,
+    createPullRequest: unexpectedApiCall,
+    getDefaultBranch: unexpectedApiCall,
+    checkoutPullRequest: unexpectedApiCall,
+    ...overrides,
+  });
+}
+
 function makeProvider(bitbucket: Partial<BitbucketServerApi.BitbucketServerApi["Service"]>) {
   return BitbucketServerSourceControlProvider.make.pipe(
-    Effect.provide(Layer.mock(BitbucketServerApi.BitbucketServerApi)(bitbucket)),
+    Effect.provide(makeBitbucketServerApiLayer(bitbucket)),
   );
 }
 
@@ -84,9 +105,7 @@ it.effect("shows why a configured token was refused instead of the setup hint", 
     const probe = (auth: typeof refused | typeof unconfigured) =>
       BitbucketServerSourceControlProvider.makeDiscovery.pipe(
         Effect.flatMap((spec) => spec.probeAuth),
-        Effect.provide(
-          Layer.mock(BitbucketServerApi.BitbucketServerApi)({ probeAuth: Effect.succeed(auth) }),
-        ),
+        Effect.provide(makeBitbucketServerApiLayer({ probeAuth: Effect.succeed(auth) })),
       );
 
     assert.deepStrictEqual(yield* probe(refused), { ...refused, status: "unknown" });

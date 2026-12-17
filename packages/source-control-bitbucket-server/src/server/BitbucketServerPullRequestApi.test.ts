@@ -1394,18 +1394,30 @@ it.effect("refuses truncated structured responses and file contents", () =>
     Effect.provide(
       BitbucketServerPullRequestApi.layer.pipe(
         Layer.provide(
-          Layer.mock(BitbucketServerApi.BitbucketServerApi)({
-            probeAuth: Effect.never,
-            request: ({ url }) =>
-              Effect.succeed(
-                url.endsWith("/commits/abcdef1234")
-                  ? { body: JSON.stringify({ id: "abcdef1234", parents: [] }), truncated: false }
-                  : {
-                      body: url.includes("/raw/") ? "partial" : JSON.stringify(pullRequestJson()),
-                      truncated: true,
-                    },
-              ),
-          }),
+          (() => {
+            const unexpected = () => Effect.die("Unexpected BitbucketServerApi call");
+            return Layer.succeed(BitbucketServerApi.BitbucketServerApi, {
+              probeAuth: Effect.never,
+              resolveRemote: unexpected,
+              createRepository: unexpected,
+              request: ({ url }) =>
+                Effect.succeed(
+                  url.endsWith("/commits/abcdef1234")
+                    ? { body: JSON.stringify({ id: "abcdef1234", parents: [] }), truncated: false }
+                    : {
+                        body: url.includes("/raw/") ? "partial" : JSON.stringify(pullRequestJson()),
+                        truncated: true,
+                      },
+                ),
+              fetchMedia: unexpected,
+              listPullRequests: unexpected,
+              getPullRequest: unexpected,
+              getRepositoryCloneUrls: unexpected,
+              createPullRequest: unexpected,
+              getDefaultBranch: unexpected,
+              checkoutPullRequest: unexpected,
+            });
+          })(),
         ),
       ),
     ),

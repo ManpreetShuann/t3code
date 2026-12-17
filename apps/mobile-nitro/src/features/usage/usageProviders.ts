@@ -22,6 +22,8 @@ export function usageProviderKind(driver: string): UsageProviderKind | null {
 
 export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
   claude: "Claude Code",
+  copilot: "GitHub Copilot",
+  kiro: "Kiro",
   codex: "Codex",
   grok: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("grok")] ?? "Grok",
   cursor: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("cursor")] ?? "Grok Build",

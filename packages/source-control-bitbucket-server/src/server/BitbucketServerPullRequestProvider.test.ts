@@ -31,6 +31,44 @@ const pullRequest: BitbucketServerPullRequest = {
   reviewRequestLogins: ["jdoe"],
 };
 
+const unexpectedPullRequestApiCall = () =>
+  Effect.die("Unexpected BitbucketServerPullRequestApi call");
+
+function makePullRequestApiLayer(
+  overrides: Partial<BitbucketServerPullRequestApi.BitbucketServerPullRequestApi["Service"]>,
+) {
+  return Layer.succeed(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi, {
+    getViewer: unexpectedPullRequestApiCall,
+    listPullRequests: unexpectedPullRequestApiCall,
+    getPullRequest: unexpectedPullRequestApiCall,
+    getRepositoryPermission: unexpectedPullRequestApiCall,
+    getMergeCheck: unexpectedPullRequestApiCall,
+    listChecks: unexpectedPullRequestApiCall,
+    listActivities: unexpectedPullRequestApiCall,
+    listCommits: unexpectedPullRequestApiCall,
+    getPullRequestDiff: unexpectedPullRequestApiCall,
+    getBuildStates: unexpectedPullRequestApiCall,
+    getAutoMerge: unexpectedPullRequestApiCall,
+    getFileRevisions: unexpectedPullRequestApiCall,
+    getFileStats: unexpectedPullRequestApiCall,
+    getLineCounts: unexpectedPullRequestApiCall,
+    getChangedFileCount: unexpectedPullRequestApiCall,
+    getDiffFileContents: unexpectedPullRequestApiCall,
+    runAction: unexpectedPullRequestApiCall,
+    updateChangeRequest: unexpectedPullRequestApiCall,
+    comment: unexpectedPullRequestApiCall,
+    replyToComment: unexpectedPullRequestApiCall,
+    updateComment: unexpectedPullRequestApiCall,
+    setCommentResolution: unexpectedPullRequestApiCall,
+    setReaction: unexpectedPullRequestApiCall,
+    searchUsers: unexpectedPullRequestApiCall,
+    submitReview: unexpectedPullRequestApiCall,
+    listReviewerCandidates: unexpectedPullRequestApiCall,
+    setReviewerRequest: unexpectedPullRequestApiCall,
+    ...overrides,
+  });
+}
+
 describe("getChangeRequest", () => {
   it.effect("composes the detail and hides merge from a token that can only read", () => {
     const listChecks = vi.fn<
@@ -38,7 +76,7 @@ describe("getChangeRequest", () => {
     >(() =>
       Effect.succeed([{ name: "CI", status: "success" as const, description: null, url: null }]),
     );
-    const api = Layer.mock(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi)({
+    const api = makePullRequestApiLayer({
       getPullRequest: () => Effect.succeed(pullRequest),
       getMergeCheck: () => Effect.succeed({ mergeability: "conflicting" as const, blockers: [] }),
       listChecks,
@@ -80,7 +118,7 @@ describe("getChangeRequest", () => {
   });
 
   it.effect("grants merge when the permission could not be read at all", () => {
-    const api = Layer.mock(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi)({
+    const api = makePullRequestApiLayer({
       getPullRequest: () => Effect.succeed(pullRequest),
       getMergeCheck: () => Effect.succeed({ mergeability: "mergeable" as const, blockers: [] }),
       listChecks: () => Effect.succeed([]),
@@ -152,7 +190,7 @@ describe("listChangeRequests", () => {
     const getBuildStates = vi.fn<
       BitbucketServerPullRequestApi.BitbucketServerPullRequestApi["Service"]["getBuildStates"]
     >(() => Effect.succeed(new Map([["5e8770617aea7591ffda6a0fbe82149cf9a739a8", "failing"]])));
-    const api = Layer.mock(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi)({
+    const api = makePullRequestApiLayer({
       listPullRequests,
       getBuildStates,
     });
@@ -177,7 +215,7 @@ describe("listChangeRequests", () => {
   });
 
   it.effect("still lists the rows when the build read fails", () => {
-    const api = Layer.mock(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi)({
+    const api = makePullRequestApiLayer({
       listPullRequests,
       getBuildStates: () =>
         Effect.fail(
@@ -216,7 +254,7 @@ describe("getChangeRequestChecks", () => {
     >(() =>
       Effect.succeed([{ name: "CI", status: "failure" as const, description: null, url: null }]),
     );
-    const api = Layer.mock(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi)({
+    const api = makePullRequestApiLayer({
       getPullRequest: () => Effect.succeed({ ...pullRequest, state: "merged" as const }),
       listChecks,
       getMergeCheck: () =>
@@ -258,7 +296,7 @@ describe("getChangeRequestChecks", () => {
   });
 
   it.effect("has no checks to read without a head commit", () => {
-    const api = Layer.mock(BitbucketServerPullRequestApi.BitbucketServerPullRequestApi)({
+    const api = makePullRequestApiLayer({
       getPullRequest: () => Effect.succeed({ ...pullRequest, headCommit: null }),
       getMergeCheck: () => Effect.succeed({ mergeability: "mergeable" as const, blockers: [] }),
     });

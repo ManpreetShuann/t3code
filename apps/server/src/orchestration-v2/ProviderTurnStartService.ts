@@ -70,7 +70,6 @@ import {
   type PreparedBackgroundCompaction,
 } from "./BackgroundCompaction.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
-import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
@@ -477,7 +476,6 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
-    const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -747,16 +745,9 @@ export const layer: Layer.Layer<
           expectedStatus: "starting",
           events: [...events, ...(input.additionalEvents ?? [])],
         });
-        // A steering restart that cannot start still ends a run whose earlier turns counted.
         if (!written.committed) return "stopped" as const;
         if (status === "starting") return "switched" as const;
         yield* launches.finish(attempt.id, false);
-        yield* turnAnalytics.runSettled({
-          runId,
-          status,
-          completedAt: now,
-          childrenRunning: false,
-        });
         return "settled" as const;
       },
     );

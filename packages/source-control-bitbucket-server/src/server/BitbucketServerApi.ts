@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import {
   NonNegativeInt,
@@ -63,7 +64,7 @@ export const MAX_PAGES = 10;
 
 const BitbucketServerEnvConfig = Config.all({
   baseUrl: Config.String("T3CODE_BITBUCKET_SERVER_URL").pipe(Config.option),
-  token: Config.String("T3CODE_BITBUCKET_SERVER_TOKEN").pipe(Config.option),
+  token: Config.Redacted("T3CODE_BITBUCKET_SERVER_TOKEN").pipe(Config.option),
 });
 
 const BitbucketServerApiOperation = Schema.Literals([
@@ -462,7 +463,7 @@ function resolveConnection(
     () =>
       connectionFrom({
         url: Option.getOrElse(env.baseUrl, () => ""),
-        token: Option.getOrElse(env.token, () => ""),
+        token: Option.match(env.token, { onNone: () => "", onSome: Redacted.value }),
       }),
   );
 }

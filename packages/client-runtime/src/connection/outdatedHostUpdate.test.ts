@@ -140,7 +140,6 @@ describe("updateOutdatedHost", () => {
       const socketConnection = yield* resolveDirectBearerWebSocketConnection({
         wsBaseUrl: TARGET.wsBaseUrl,
         bearerToken: "paired-token",
-        connectionMethod: "direct",
       });
       const entries = yield* SubscriptionRef.make<
         ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>

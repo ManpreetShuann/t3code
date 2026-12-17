@@ -7,6 +7,8 @@ export function useProviderColors(): Record<UsageProviderKind, string> {
   const dark = useTheme().appearance === "dark";
   return {
     claude: "#d97757",
+    copilot: "#6e7bf2",
+    kiro: "#9046ff",
     codex: dark ? "#e6e6e6" : "#3c3c43",
     grok: dark ? "#a1a1aa" : "#52525b",
     cursor: "#8b8b8b",

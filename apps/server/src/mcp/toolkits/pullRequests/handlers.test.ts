@@ -787,7 +787,9 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               { repository: "t3tools/t3code", number: 12 },
               { url: "https://github.com/someone/else/pull/1" },
               { url: "https://github.com/someone/web/pull/3" },
-              { url: "https://code.example.com:8443/stash/projects/PROJ/repos/web/pull-requests/8" },
+              {
+                url: "https://code.example.com:8443/stash/projects/PROJ/repos/web/pull-requests/8",
+              },
               { host: "code.example.com:9443", repository: "PROJ/web", number: 9 },
               {
                 url: "https://code.example.com:10443/stash/projects/PROJ/repos/web/pull-requests/10",

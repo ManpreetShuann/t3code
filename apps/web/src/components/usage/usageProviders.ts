@@ -54,6 +54,7 @@ export const PROVIDER_PRESENTATION = {
     driverKind: ProviderDriverKind.make("muse"),
   },
   copilot: {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- product brand name
     label: "GitHub Copilot",
     color: "#6e7bf2",
     driverKind: ProviderDriverKind.make("acpRegistry"),

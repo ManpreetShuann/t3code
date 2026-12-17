@@ -70,7 +70,7 @@ function normalizeBitbucketServerPullRequestState(state: string | null | undefin
 }
 
 export function normalizeBitbucketServerPullRequestRecord(
-  raw: Schema.Schema.Type<typeof BitbucketServerPullRequestSchema>,
+  raw: typeof BitbucketServerPullRequestSchema.Type,
 ): NormalizedBitbucketPullRequestRecord {
   const headRepositoryNameWithOwner = raw.fromRef.repository
     ? bitbucketServerRepositoryName({
