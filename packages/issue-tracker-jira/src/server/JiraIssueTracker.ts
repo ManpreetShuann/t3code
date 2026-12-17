@@ -115,6 +115,7 @@ function toSummary(
   commentCount = 0,
 ): TrackerIssueSummary {
   const { fields } = issue;
+  const issueType = fields.issuetype?.name.trim() || undefined;
   return {
     key: issue.key,
     displayKey: issue.key,
@@ -129,6 +130,7 @@ function toSummary(
     assignees: fields.assignee == null ? [] : [toActor(fields.assignee)],
     labels: (fields.labels ?? []).map((name) => ({ name, color: null })),
     commentCount,
+    ...(issueType === undefined ? {} : { issueType }),
   };
 }
 
@@ -370,6 +372,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
             ...[involvementClause(input.involvement)].filter((clause) => clause !== null),
             ...(assignee === null ? [] : [`assignee = ${quoted(assignee)}`]),
             ...(input.labels ?? []).map((label) => `labels = ${quoted(label)}`),
+            ...(input.states?.length ? [`status in (${input.states.map(quoted).join(", ")})`] : []),
             ...(input.query === undefined
               ? []
               : [
@@ -546,7 +549,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
       listCandidates: (input) =>
         Effect.all(
           [
-            // A person search does not need the label catalogue.
+            // A person search does not need the label or status catalogues.
             input.query === undefined
               ? jira.labels
               : Effect.succeed({ names: [], truncated: false }),
@@ -554,16 +557,24 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
               projectKey(input.scope),
               input.query === undefined ? undefined : { query: input.query },
             ),
+            input.query === undefined
+              ? jira
+                  .projectStatuses(projectKey(input.scope))
+                  .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<JiraApi.JiraStatus>))
+              : Effect.succeed([] as ReadonlyArray<JiraApi.JiraStatus>),
           ],
-          { concurrency: 2 },
+          { concurrency: 3 },
         ).pipe(
-          Effect.map(([labels, people]) => ({
+          Effect.map(([labels, people, statuses]) => ({
             labels: labels.names.flatMap((name) =>
               name.trim() ? [{ name, color: null, description: null }] : [],
             ),
             assignees: people.users.map((user) => ({ ...toActor(user), id: user.accountId })),
             // Jira filters each assignable page after reading it, so no page shows the list ended.
             assigneeSearch: true,
+            ...(statuses.length > 0
+              ? { states: [...new Set(statuses.map((status) => status.name))] }
+              : {}),
             truncated: labels.truncated || people.truncated,
           })),
         ),

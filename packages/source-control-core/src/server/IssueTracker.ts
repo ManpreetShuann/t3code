@@ -128,6 +128,8 @@ export interface IssueTrackerApi {
         readonly labels?: ReadonlyArray<string> | undefined;
         /** The `login` of an assignee, as this tracker's own issues name them. */
         readonly assignee?: string | undefined;
+        /** Workflow state names an issue may be in, as this tracker names them. */
+        readonly states?: ReadonlyArray<string> | undefined;
         readonly sort: IssueListSort;
         /** A cursor this tracker handed back from an earlier page. Absent asks for the first. */
         readonly cursor?: string | undefined;

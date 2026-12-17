@@ -467,8 +467,10 @@ const make = Effect.gen(function* () {
     // Worktrees of one repository are separate projects, and every repository of an Azure
     // DevOps project shares its work items; read each scope once.
     const scopes = new Map<string, SupportedProject>();
+    const jiraOnly = (input.states?.length ?? 0) > 0;
     for (const project of supported) {
       if (host !== undefined && project.host !== host) continue;
+      if (jiraOnly && project.tracker !== "jira") continue;
       const key = listCursorKey(project);
       if (!scopes.has(key)) scopes.set(key, project);
     }
@@ -555,6 +557,7 @@ const make = Effect.gen(function* () {
                 query: input.query,
                 labels: input.labels,
                 assignee: input.assignee,
+                states: input.states,
                 sort,
                 cursor,
                 refresh: input.refresh,

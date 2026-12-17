@@ -68,6 +68,7 @@ const Issue = Schema.Struct({
   fields: Schema.Struct({
     summary: Schema.String,
     status: Status,
+    issuetype: Schema.optional(Schema.NullOr(Schema.Struct({ name: Schema.String }))),
     project: Schema.optional(IssueProject),
     reporter: Schema.optional(Schema.NullOr(User)),
     assignee: Schema.optional(Schema.NullOr(User)),
@@ -95,6 +96,7 @@ export type JiraComment = typeof Comment.Type;
 const ISSUE_FIELDS = [
   "summary",
   "status",
+  "issuetype",
   "project",
   "reporter",
   "assignee",
@@ -213,6 +215,10 @@ export class JiraApi extends Context.Service<
       ReadonlyArray<{ readonly id: string; readonly name: string; readonly subtask: boolean }>,
       IssueTrackerError
     >;
+    /** Every status the project's workflows use, once per issue type that uses it. */
+    readonly projectStatuses: (
+      project: string,
+    ) => Effect.Effect<ReadonlyArray<JiraStatus>, IssueTrackerError>;
     readonly createIssue: (
       fields: Record<string, unknown>,
     ) => Effect.Effect<{ readonly key: string }, IssueTrackerError>;
@@ -546,6 +552,12 @@ export const make = Effect.gen(function* () {
       query: { query, maxResults: 20 },
     });
 
+  const projectStatuses: JiraApi["Service"]["projectStatuses"] = (project) =>
+    send("projectStatuses", Schema.Array(Schema.Struct({ statuses: Schema.Array(Status) })), {
+      method: "GET",
+      path: `/rest/api/3/project/${encodeURIComponent(project)}/statuses`,
+    }).pipe(Effect.map((types) => types.flatMap((type) => type.statuses)));
+
   return JiraApi.of({
     origin: storedSite("origin").pipe(Effect.map((site) => site.origin)),
     myself,
@@ -555,6 +567,7 @@ export const make = Effect.gen(function* () {
     getComments,
     permissions,
     issueTypes,
+    projectStatuses,
     createIssue,
     updateIssue,
     transition,
