@@ -86,6 +86,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly authMethod?: AntigravityAuthMethod;
   /** Servers the profile's own config already loads; agy keeps a session copy as `<name>_<hash>`. */
   readonly profileMcpNames?: ReadonlyArray<string>;
+  readonly usesGateway?: boolean;
 }
 
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
@@ -169,7 +170,8 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       ...withoutProfileMcp(input),
       authMethodId: (initializeResult) =>
         antigravityAuthMethodId(input.authMethod ?? "oauth-personal", initializeResult),
-      authenticateEagerly: true,
+      authenticateEagerly: !input.usesGateway,
+      authenticateOnAuthRequired: !input.usesGateway,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
       // agy 1.5.22 advertises no mcpCapabilities but accepts the user's HTTP MCP servers.

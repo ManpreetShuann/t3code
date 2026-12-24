@@ -1,3 +1,4 @@
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { loadProviderModule } from "@t3tools/provider-core/server/lazyAdapter";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts/model";
@@ -16,6 +17,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { KIRO_AGENT_CONFIG_ID, KIRO_SUPPORTED_RUNTIME_MODES } from "./constants.ts";
+import { readKiroUsageLimits } from "./usageLimits.ts";
 import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
@@ -353,7 +355,11 @@ const probeKiroAgents = Effect.fn("KiroProvider.probeKiroAgents")(function* (
 export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(function* (
   settings: KiroSettings,
   environment: NodeJS.ProcessEnv,
-): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
+): Effect.fn.Return<
+  ServerProviderDraft,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom
+> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   if (!settings.enabled) {
     return snapshot(settings, checkedAt, {
@@ -421,7 +427,7 @@ export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(func
   // Signed out, `--list-models` starts a browser login instead, and the agent
   // probe fails to start, so both run only once `whoami` has confirmed the
   // account. Without an agent list the composer shows no agent picker.
-  const [listed, agents] =
+  const [listed, agents, usageLimits] =
     auth.status === "authenticated"
       ? yield* Effect.all(
           [
@@ -443,11 +449,12 @@ export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(func
               Effect.map(Option.getOrUndefined),
               Effect.orElseSucceed(() => undefined),
             ),
+            readKiroUsageLimits(settings, probeEnvironment),
           ],
           { concurrency: "unbounded" },
         )
-      : [undefined, undefined];
-  return snapshot(
+      : [undefined, undefined, undefined];
+  const provider = snapshot(
     settings,
     checkedAt,
     {
@@ -462,4 +469,5 @@ export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(func
     listed,
     agents,
   );
+  return usageLimits === undefined ? provider : { ...provider, usageLimits };
 });

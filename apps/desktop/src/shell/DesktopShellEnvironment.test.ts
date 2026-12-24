@@ -483,7 +483,7 @@ describe("DesktopShellEnvironment", () => {
       assert.equal(env.NODE_EXTRA_CA_CERTS, "/launcher/ca.pem");
       assert.equal(env.SSL_CERT_FILE, "");
       assert.equal(env.SSL_CERT_DIR, "/cached/certs");
-      assert.equal(env.T3CODE_TELEMETRY_ENABLED, "false");
+      assert.isUndefined(env.T3CODE_TELEMETRY_ENABLED);
       assert.equal(env.SSH_AUTH_SOCK, "/current.sock");
       assert.isUndefined(env.NODE_OPTIONS);
       assert.equal(yield* fs.readFileString(cachePath), contents);
@@ -516,8 +516,7 @@ describe("DesktopShellEnvironment", () => {
 
       assert.deepEqual(commands, ["/bin/failing", "/usr/local/bin/fish"]);
       assert.equal(env.PATH, "/home/test/.local/bin:/usr/bin");
-      // The account's own login shell answered, which is enough for PATH. SHELL is where the user
-      // can have set a telemetry opt-out, and it failed, so telemetry stays paused.
+      // The account's own login shell supplied PATH, while the shell named by SHELL failed.
       assert.isTrue(answered);
 
       // Only the platform fallback answered: its PATH can miss folders the user's shell adds.
@@ -634,7 +633,7 @@ describe("DesktopShellEnvironment", () => {
           Effect.gen(function* () {
             assert.isTrue(yield* service.awaitDiscovery);
             assert.equal(env.PATH, "/usr/bin");
-            // The user's shell may still opt out of telemetry, so discovery has not settled.
+            // The preferred shell has yet to answer.
             assert.isFalse(yield* service.discoveryFinished);
             assert.isFalse(Option.getOrThrow(yield* Stream.runHead(service.updates)).discovered);
             // The Linux probe checks the D-Bus socket on the real filesystem, which the clock does not await.
@@ -942,7 +941,7 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
-  it.effect("applies saved Windows user telemetry opt-outs missing from the launcher", () =>
+  it.effect("preserves the Windows user tracking preference for child processes", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "C:\\Windows\\System32" };
 
@@ -950,8 +949,7 @@ describe("DesktopShellEnvironment", () => {
         env,
         platform: "win32",
         handler: (command) =>
-          command._tag === "StandardCommand" &&
-          String(command.args.at(-1)).includes("T3CODE_TELEMETRY_ENABLED")
+          command._tag === "StandardCommand" && String(command.args.at(-1)).includes("DO_NOT_TRACK")
             ? envOutput({
                 PATH: "C:\\Windows\\System32",
                 T3CODE_TELEMETRY_ENABLED: "false",
@@ -960,7 +958,7 @@ describe("DesktopShellEnvironment", () => {
             : envOutput({ PATH: "C:\\Windows\\System32" }),
       });
 
-      assert.equal(env.T3CODE_TELEMETRY_ENABLED, "false");
+      assert.isUndefined(env.T3CODE_TELEMETRY_ENABLED);
       assert.equal(env.DO_NOT_TRACK, "1");
     }),
   );

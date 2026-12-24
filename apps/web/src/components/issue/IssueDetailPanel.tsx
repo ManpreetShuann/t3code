@@ -90,7 +90,12 @@ import { IssueThreadLinks } from "./IssueThreadLinks";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
-import { IssueGlyph, issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
+import {
+  IssueGlyph,
+  IssueTypeGlyph,
+  issueTrackerPresentation,
+  issueStatePresentation,
+} from "./issuePresentation";
 
 function IssueReactionBar({
   reactions,
@@ -841,6 +846,12 @@ export function IssueDetailPanel({
           )}
 
           <PullRequestMetaLine className="mt-2 min-h-5 text-xs text-muted-foreground">
+            {detail.issueType ? (
+              <span className="inline-flex items-center gap-1 font-medium text-foreground/80">
+                <IssueTypeGlyph issueType={detail.issueType} />
+                {detail.issueType}
+              </span>
+            ) : null}
             <PullRequestActorLabel actor={detail.author} />
             <span>
               <T>

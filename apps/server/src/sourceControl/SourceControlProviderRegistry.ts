@@ -294,25 +294,33 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
 
   let lastDiscovery: string | undefined;
 
+  const bitbucketKinds = [
+    SourceControlProviderKind.make("bitbucket-server"),
+    SourceControlProviderKind.make("bitbucket-data-center"),
+  ];
+
   const refineContext = (
     cwd: string,
     context: SourceControlProvider.SourceControlProviderContext | null,
-  ): Effect.Effect<SourceControlProvider.SourceControlProviderContext | null> =>
-    context === null || context.provider.kind !== "unknown"
-      ? Effect.succeed(context)
-      : Cache.get(
-          unknownRemoteCache,
-          new UnknownRemoteLookup(
-            context,
-            input
-              .discoverySpecs(claimingKind(context.remoteUrl))
-              .pipe(
-                Effect.flatMap((specs) =>
-                  refineUnknownRemoteProvider({ specs, process, cwd, context }),
-                ),
-              ),
-          ),
-        ).pipe(Effect.map(({ provider }) => (provider ? { ...context, provider } : context)));
+  ): Effect.Effect<SourceControlProvider.SourceControlProviderContext | null> => {
+    if (context === null) return Effect.succeed(null);
+    const bitbucket = bitbucketKinds.includes(context.provider.kind);
+    if (context.provider.kind !== "unknown" && !bitbucket) return Effect.succeed(context);
+    const specs = bitbucket
+      ? Effect.forEach(bitbucketKinds, (kind) => input.discoverySpecs(kind)).pipe(
+          Effect.map((specs) => specs.flat()),
+        )
+      : input.discoverySpecs(claimingKind(context.remoteUrl));
+    return Cache.get(
+      unknownRemoteCache,
+      new UnknownRemoteLookup(
+        context,
+        Effect.flatMap(specs, (specs) =>
+          refineUnknownRemoteProvider({ specs, process, cwd, context }),
+        ),
+      ),
+    ).pipe(Effect.map(({ provider }) => (provider ? { ...context, provider } : context)));
+  };
 
   const detectProviderContext = Effect.fn("SourceControlProviderRegistry.detectProviderContext")(
     function* (cwd: string) {

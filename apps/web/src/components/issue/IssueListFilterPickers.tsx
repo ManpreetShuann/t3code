@@ -6,7 +6,14 @@ import {
   type IssueInvolvement,
   type IssueListState,
 } from "@t3tools/contracts/issue";
-import { FolderGit2Icon, LayersIcon, ListFilterIcon, TagIcon, UserIcon } from "lucide-react";
+import {
+  CircleDotIcon,
+  FolderGit2Icon,
+  LayersIcon,
+  ListFilterIcon,
+  TagIcon,
+  UserIcon,
+} from "lucide-react";
 import { T, useGT, plural, part } from "gt-react";
 import { useState, type ReactNode } from "react";
 
@@ -54,6 +61,8 @@ export function IssueFiltersMenu(props: {
   scopes: ReadonlyArray<IssueCandidatesTarget>;
   labels: ReadonlyArray<string>;
   onLabels: (labels: ReadonlyArray<string>) => void;
+  states: ReadonlyArray<string>;
+  onStates: (states: ReadonlyArray<string>) => void;
   assignee: string | undefined;
   onAssignee: (assignee: string | undefined) => void;
   projects: ReadonlyArray<ProjectFaviconProject & { readonly id: ProjectId }>;
@@ -67,6 +76,7 @@ export function IssueFiltersMenu(props: {
     props.involvement !== "all",
     props.hiddenProjects.size > 0,
     props.assignee,
+    ...props.states,
     ...props.labels,
   ].filter(Boolean).length;
   // Read when the menu opens, not with every listing: one request per scope.
@@ -166,6 +176,28 @@ export function IssueFiltersMenu(props: {
             </MenuSubPopup>
           </MenuSub>
         </MenuPrimitive.FilterProvider>
+        {props.scopes.some(({ input }) => input.tracker === "jira") || props.states.length > 0 ? (
+          <MenuPrimitive.FilterProvider filter={null}>
+            <MenuSub>
+              <MenuSubTrigger>
+                <CircleDotIcon aria-hidden className="size-3.5" />
+                <span className="flex-1">
+                  <T>Status</T>
+                </span>
+                <span className="min-w-0 max-w-32 truncate text-xs text-muted-foreground">
+                  {props.states.join(", ") || gt({ context: "no status filter" })`Any`}
+                </span>
+              </MenuSubTrigger>
+              <MenuSubPopup>
+                <StateChoices
+                  scopes={scopes.filter(({ input }) => input.tracker === "jira")}
+                  value={props.states}
+                  onChange={props.onStates}
+                />
+              </MenuSubPopup>
+            </MenuSub>
+          </MenuPrimitive.FilterProvider>
+        ) : null}
       </MenuPopup>
     </Menu>
   );
@@ -312,6 +344,59 @@ function LabelChoices(props: {
             <T>More labels exist than are listed here.</T>
           </MenuItem>
         ) : null}
+      </MenuPrimitive.List>
+    </>
+  );
+}
+
+function StateChoices(props: {
+  scopes: ReadonlyArray<IssueCandidatesTarget>;
+  value: ReadonlyArray<string>;
+  onChange: (states: ReadonlyArray<string>) => void;
+}) {
+  const gt = useGT();
+  const [query, setQuery] = useState("");
+  const known = useIssueFilterCandidates(props.scopes);
+  const needle = query.trim().toLowerCase();
+  const visible = known.states.filter(
+    (name) => needle === "" || name.toLowerCase().includes(needle),
+  );
+  return (
+    <>
+      <MenuSearchInput
+        autoFocus
+        render={<MenuPrimitive.Input />}
+        busy={known.isPending}
+        value={query}
+        onChange={(event) => setQuery(event.currentTarget.value)}
+        placeholder={gt`Search statuses`}
+        aria-label={gt`Search statuses`}
+      />
+      <MenuPrimitive.List>
+        {visible.length === 0 && !known.isPending ? (
+          <MenuItem disabled>
+            {known.error === null ? (
+              <T>No statuses found</T>
+            ) : (
+              <T>The statuses could not be read</T>
+            )}
+          </MenuItem>
+        ) : null}
+        {visible.map((state) => (
+          <MenuCheckboxItem
+            key={state}
+            checked={props.value.includes(state)}
+            onCheckedChange={(next) =>
+              props.onChange(
+                next
+                  ? [...props.value, state].slice(0, 20)
+                  : props.value.filter((name) => name !== state),
+              )
+            }
+          >
+            <span className="min-w-0 flex-1 truncate">{state}</span>
+          </MenuCheckboxItem>
+        ))}
       </MenuPrimitive.List>
     </>
   );

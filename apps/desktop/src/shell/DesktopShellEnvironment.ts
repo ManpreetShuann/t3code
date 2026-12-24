@@ -100,8 +100,8 @@ export class DesktopShellEnvironment extends Context.Service<
     /** Whether the user's own login shell, not a fallback, gave the PATH a new terminal gets. */
     readonly awaitUserShellDiscovery: Effect.Effect<boolean>;
     /**
-     * Whether the user's own login shell answered, so its telemetry opt-outs are in this process,
-     * without waiting. Stays false through a cached PATH, a fallback shell, and failed retries.
+     * Whether the user's preferred login shell has answered. Stays false through a cached PATH,
+     * a fallback shell, and failed retries.
      */
     readonly discoveryFinished: Effect.Effect<boolean>;
     readonly updates: Stream.Stream<DesktopShellEnvironmentSnapshot>;
@@ -131,8 +131,6 @@ const LOGIN_SHELL_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
-  "T3CODE_TELEMETRY_ENABLED",
-  "T3CODE_TELEMETRY_TIER",
   "DO_NOT_TRACK",
   "T3CODE_FEATURE_FLAGS",
   "T3CODE_RELEASE_BASE_URL",
@@ -147,8 +145,6 @@ const WINDOWS_PROFILE_ENV_NAMES = [
   "PATH",
   "FNM_DIR",
   "FNM_MULTISHELL_PATH",
-  "T3CODE_TELEMETRY_ENABLED",
-  "T3CODE_TELEMETRY_TIER",
   "DO_NOT_TRACK",
 ] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -519,14 +515,8 @@ const installWindowsEnvironment = Effect.fn("desktop.shellEnvironment.installWin
     if (!config.env.FNM_MULTISHELL_PATH && profile.FNM_MULTISHELL_PATH) {
       config.env.FNM_MULTISHELL_PATH = profile.FNM_MULTISHELL_PATH;
     }
-    for (const name of [
-      "T3CODE_TELEMETRY_ENABLED",
-      "T3CODE_TELEMETRY_TIER",
-      "DO_NOT_TRACK",
-    ] as const) {
-      if (!config.env[name] && profile[name]) {
-        config.env[name] = profile[name];
-      }
+    if (!config.env.DO_NOT_TRACK && profile.DO_NOT_TRACK) {
+      config.env.DO_NOT_TRACK = profile.DO_NOT_TRACK;
     }
     const prepared = Boolean(noProfile.PATH && profile.PATH);
     const fromUserShell = prepared && !fromFallback;
@@ -631,8 +621,6 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       "AZURE_CONFIG_DIR",
       "GH_CONFIG_DIR",
       "GLAB_CONFIG_DIR",
-      "T3CODE_TELEMETRY_ENABLED",
-      "T3CODE_TELEMETRY_TIER",
       "DO_NOT_TRACK",
       "T3CODE_FEATURE_FLAGS",
       "T3CODE_RELEASE_BASE_URL",
@@ -698,10 +686,10 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
   },
 );
 
-/** `fromUserShell` is false when only a fallback shell answered, whose PATH and opt-outs can be incomplete. */
+/** `fromUserShell` is false when only a fallback shell answered, whose environment can be incomplete. */
 interface ShellDiscovery {
   /**
-   * The user's preferred shell answered, so its telemetry opt-outs are known. Narrower than
+   * The user's preferred shell answered. Narrower than
    * `fromUserShell`: an account shell that only supplies PATH does not count.
    */
   readonly profileKnown: boolean;
@@ -750,8 +738,6 @@ const CACHED_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
-  "T3CODE_TELEMETRY_ENABLED",
-  "T3CODE_TELEMETRY_TIER",
   "DO_NOT_TRACK",
   // The server reads its flags once at start, before discovery can finish.
   "T3CODE_FEATURE_FLAGS",

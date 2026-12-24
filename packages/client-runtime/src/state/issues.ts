@@ -718,6 +718,7 @@ export interface IssueCandidatesTarget {
 export interface MergedIssueCandidates {
   readonly labels: ReadonlyArray<IssueLabelCandidate>;
   readonly assignees: ReadonlyArray<IssueAssigneeCandidate>;
+  readonly states: ReadonlyArray<string>;
   readonly failure: Cause.Cause<unknown> | null;
   readonly isPending: boolean;
   readonly truncated: boolean;
@@ -728,6 +729,7 @@ export interface MergedIssueCandidates {
 const NO_ISSUE_CANDIDATES: MergedIssueCandidates = {
   labels: [],
   assignees: [],
+  states: [],
   failure: null,
   isPending: false,
   truncated: false,
@@ -748,6 +750,7 @@ export function createMergedIssueCandidatesAtoms<E>(
     Atom.make((get): MergedIssueCandidates => {
       const labels = new Map<string, IssueLabelCandidate>();
       const assignees = new Map<string, IssueAssigneeCandidate>();
+      const states = new Set<string>();
       let failure: Cause.Cause<unknown> | null = null;
       let isPending = false;
       let truncated = false;
@@ -764,10 +767,12 @@ export function createMergedIssueCandidatesAtoms<E>(
           if (!labels.has(label.name)) labels.set(label.name, label);
         for (const actor of value.assignees)
           if (!assignees.has(actor.login)) assignees.set(actor.login, actor);
+        for (const state of value.states ?? []) states.add(state);
       }
       return {
         labels: [...labels.values()].sort((a, b) => a.name.localeCompare(b.name)),
         assignees: [...assignees.values()].sort((a, b) => a.login.localeCompare(b.login)),
+        states: [...states].sort((a, b) => a.localeCompare(b)),
         failure,
         isPending,
         truncated,

@@ -132,6 +132,8 @@ export const IssueSummary = Schema.Struct({
   assignees: Schema.Array(IssueActor),
   labels: Schema.Array(IssueLabel),
   commentCount: NonNegativeInt,
+  /** The tracker's own type name, such as Jira's "Epic" or "Bug". */
+  issueType: Schema.optional(TrimmedNonEmptyString),
 });
 export type IssueSummary = typeof IssueSummary.Type;
 
@@ -345,6 +347,12 @@ export const IssueListInput = Schema.Struct({
   ),
   /** An assignee's `login`, as an issue of that tracker names them. */
   assignee: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(320))),
+  /** Workflow status names an issue may be in, as the tracker names them. */
+  states: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).check(
+      Schema.isMaxLength(20),
+    ),
+  ),
   /** Absent means `updated`. */
   sort: Schema.optional(IssueListSort),
 });
@@ -501,6 +509,7 @@ export const IssueCandidates = Schema.Struct({
   assignees: Schema.Array(IssueAssigneeCandidate),
   /** `assignees` is incomplete, and the tracker searches the rest by `IssueCandidatesInput.query`. */
   assigneeSearch: Schema.optional(Schema.Boolean),
+  states: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** The tracker has more than were read, so somebody missing is not necessarily ineligible. */
   truncated: Schema.Boolean,
 });

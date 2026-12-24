@@ -158,12 +158,6 @@ export function scrubModelId(model: string): string | undefined {
   return redactAll(id, [TOKEN_PREFIX, JWT, EMAIL]) === id ? id : undefined;
 }
 
-/** Error names and tags can be set by libraries and can contain arbitrary text. */
-export function scrubErrorTag(name: unknown): string {
-  if (typeof name !== "string" || !/^[A-Za-z_$][\w$.]{0,63}$/u.test(name)) return "Error";
-  return redactAll(name, [TOKEN_PREFIX, JWT]) === name ? name : "Error";
-}
-
 // A stack location: V8 writes `at fn (location)` or `at location`, and Safari and Firefox write
 // `fn@location`.
 const STACK_LOCATION = /^(?:at (?:.*\()?|[^\s@]*@)(\S+?):(\d{1,7})(?::\d+)?\)?$/u;

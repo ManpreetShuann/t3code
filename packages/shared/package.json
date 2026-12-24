@@ -118,7 +118,6 @@
     "./composerContextClipboard": "./src/composerContextClipboard.ts",
     "./terminalLabels": "./src/terminalLabels.ts",
     "./relayClient": "./src/relayClient.ts",
-    "./relayTracing": "./src/relayTracing.ts",
     "./preview": "./src/preview.ts",
     "./previewViewport": "./src/previewViewport.ts",
     "./mediaPreview": "./src/mediaPreview.ts",

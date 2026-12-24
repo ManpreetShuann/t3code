@@ -40,6 +40,8 @@ const PROVIDERS = [
   fakeSourceControlProvider("gitlab", { resolveLink: linkSubject("gitlab") }),
   fakeSourceControlProvider("forgejo"),
   fakeSourceControlProvider("bitbucket"),
+  fakeSourceControlProvider("bitbucket-server"),
+  fakeSourceControlProvider("bitbucket-data-center"),
   fakeSourceControlProvider("azure-devops"),
 ];
 
@@ -470,4 +472,62 @@ it.effect("answers discovery without waiting on a hosting API that stalls", () =
     assert.strictEqual(bitbucket?.auth.status, "unknown");
     assert.strictEqual(items.find((item) => item.kind === "gitlab")?.status, "available");
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
+);
+
+it.effect("refines a custom SSH host through configured API providers", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry({
+      remotes: [],
+      discovery: [
+        {
+          type: "api",
+          kind: kind("bitbucket-server"),
+          label: "Bitbucket Data Center",
+          installHint: "unused",
+          probeAuth: Effect.never,
+          refineUnknownRemote: ({ context }) =>
+            Effect.succeed(
+              context.remoteUrl.includes("Git.Example.Internal")
+                ? {
+                    kind: kind("bitbucket-server"),
+                    name: "Bitbucket Data Center",
+                    baseUrl: "https://git.example.internal:8443/bitbucket",
+                  }
+                : null,
+            ),
+        },
+      ],
+    });
+    const handle = yield* resolveUnknown(registry, "repo");
+    assert.strictEqual(handle.provider.kind, "bitbucket-server");
+    assert.strictEqual(
+      handle.context?.provider.baseUrl,
+      "https://git.example.internal:8443/bitbucket",
+    );
+  }),
+);
+
+it.effect("uses configured upstream Data Center when the fork driver has no matching host", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry({
+      remotes: [{ name: "origin", url: "https://code.example.com/stash/scm/PROJ/repo.git" }],
+      discovery: [
+        {
+          type: "api",
+          kind: kind("bitbucket-data-center"),
+          label: "Bitbucket Data Center",
+          installHint: "unused",
+          probeAuth: Effect.never,
+          refineUnknownRemote: () =>
+            Effect.succeed({
+              kind: kind("bitbucket-data-center"),
+              name: "Bitbucket Data Center",
+              baseUrl: "https://code.example.com/stash",
+            }),
+        },
+      ],
+    });
+    const handle = yield* registry.resolveHandle({ cwd: "repo" });
+    assert.strictEqual(handle.provider.kind, "bitbucket-data-center");
+  }),
 );

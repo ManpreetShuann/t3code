@@ -1664,6 +1664,20 @@ export function PullRequestDetailPanel({
         canEnableAutoMerge: !stackOwnsMerge && can("enable-auto-merge"),
       })
     : null;
+  const pendingRequiredChecks =
+    primaryAction === "merge" && detail
+      ? detail.checks.filter(
+          (check) =>
+            check.required === true && !["success", "skipped", "neutral"].includes(check.status),
+        )
+      : [];
+  const primaryMergeBlockedReason =
+    mergeBlockedReason ??
+    (pendingRequiredChecks.length === 0
+      ? null
+      : pendingRequiredChecks.length === 1
+        ? gt`Waiting on: ${pendingRequiredChecks[0]!.name}`
+        : gt`Waiting on ${pendingRequiredChecks.length} required checks`);
   const showsDraftToggle =
     detail !== null &&
     can(detail.isDraft ? "ready" : "draft") &&
@@ -1884,7 +1898,7 @@ export function PullRequestDetailPanel({
                 />
               ) : null}
               <PullRequestPrimaryAction
-                mergeBlockedReason={mergeBlockedReason}
+                mergeBlockedReason={primaryMergeBlockedReason}
                 pullRequestKey={pullRequestKey}
                 primaryAction={primaryAction}
                 autoMergeArmed={autoMergeArmed}

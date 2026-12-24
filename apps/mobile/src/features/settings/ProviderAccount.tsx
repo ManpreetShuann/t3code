@@ -183,7 +183,9 @@ export function ProviderAccount({
     Boolean(url) && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction);
   const usesCredentials =
     provider.driver === "antigravity" &&
-    (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform");
+    (provider.auth.type === "gemini-api-key" ||
+      provider.auth.type === "agent-platform" ||
+      provider.auth.type === "customEndpoint");
   const signInHint = chatGptSignInHint(state, requestedMethod);
   const signInFailure = state?.phase === "failed" ? state.message : null;
   const failure =

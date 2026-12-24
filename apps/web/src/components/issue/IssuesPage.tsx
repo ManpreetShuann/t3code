@@ -242,6 +242,7 @@ export function IssuesPage() {
     ...(search.host ? { host: search.host } : {}),
     ...(debouncedQuery ? { query: debouncedQuery } : {}),
     ...(search.label?.length ? { labels: search.label } : {}),
+    ...(search.workflowStatus?.length ? { states: search.workflowStatus } : {}),
     ...(search.assignee ? { assignee: search.assignee } : {}),
     ...(search.order ? { sort: search.order } : {}),
   };
@@ -852,6 +853,8 @@ export function IssuesPage() {
                   scopes={filterScopes}
                   labels={search.label ?? []}
                   onLabels={(label) => updateSearch({ label })}
+                  states={search.workflowStatus ?? []}
+                  onStates={(workflowStatus) => updateSearch({ workflowStatus })}
                   assignee={search.assignee}
                   onAssignee={(assignee) => updateSearch({ assignee })}
                   projects={filterProjects}

@@ -4,6 +4,8 @@
 
 import type { ElementContent } from "hast";
 import type { PhrasingContent } from "mdast";
+// oxlint-disable-next-line unicorn/require-module-specifiers -- Load the inlineMath type without importing the parser at runtime.
+import type {} from "remark-math";
 import { decodeString } from "micromark-util-decode-string";
 import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {

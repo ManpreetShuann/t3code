@@ -20,7 +20,6 @@ import { gitCommandDuration, rpcRequestDuration } from "../observability/Metrics
 import { RPC_METHOD_NAMES, STREAMING_RPC_METHODS } from "../observability/RpcInstrumentation.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
-import { OPERATION_NAME } from "./eventProjection.ts";
 
 const SUMMARY_INTERVAL = "6 hours";
 const SUMMARY_INTERVAL_MINUTES = 360;
@@ -28,6 +27,7 @@ const SLOWEST_OPERATIONS = 10;
 // A crash loop sends one event an hour with a count, not one event per crash.
 const CRASH_REPORT_INTERVAL_MS = 60 * 60 * 1000;
 const OTHER_OPERATION = "other";
+const OPERATION_NAME = /^[A-Za-z][A-Za-z0-9-]{0,63}(?:\.[A-Za-z][A-Za-z0-9-]{0,63}){0,5}$/;
 
 const HealthState = Schema.Struct({
   /** Present while a server runs, with whether the level was Full. A clean stop removes it. */

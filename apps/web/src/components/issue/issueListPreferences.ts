@@ -23,6 +23,7 @@ export interface IssueListPreferences {
   readonly q?: string | undefined;
   /** `label`, `assignee` and `order` for the same reason: the pull-request page has `labels` and `sort`. */
   readonly label?: ReadonlyArray<string> | undefined;
+  readonly workflowStatus?: ReadonlyArray<string> | undefined;
   readonly assignee?: string | undefined;
   readonly order?: "created" | undefined;
 }
@@ -51,6 +52,9 @@ export const IssueListPreferencesSchema = Schema.Struct({
   host: Schema.optional(BoundedPreference),
   q: Schema.optional(BoundedPreference),
   label: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(LABELS_MAX))),
+  workflowStatus: Schema.optional(
+    Schema.Array(BoundedPreference).check(Schema.isMaxLength(LABELS_MAX)),
+  ),
   assignee: Schema.optional(BoundedPreference),
   order: Schema.optional(Schema.Literal("created")),
 });
@@ -70,12 +74,17 @@ export function issueListPreferences(search: {
   readonly host?: string | undefined;
   readonly q?: string | undefined;
   readonly label?: ReadonlyArray<string> | undefined;
+  readonly workflowStatus?: ReadonlyArray<string> | undefined;
   readonly assignee?: string | undefined;
   readonly order?: "created" | undefined;
 }): IssueListPreferences {
   const host = search.host ? boundIssueFilterText(search.host) : "";
   const q = search.q ? boundIssueFilterText(search.q) : "";
   const label = search.label
+    ?.slice(0, LABELS_MAX)
+    .map(boundIssueFilterText)
+    .filter((entry) => entry.length > 0);
+  const workflowStatus = search.workflowStatus
     ?.slice(0, LABELS_MAX)
     .map(boundIssueFilterText)
     .filter((entry) => entry.length > 0);
@@ -89,6 +98,7 @@ export function issueListPreferences(search: {
     ...(host ? { host } : {}),
     ...(q ? { q } : {}),
     ...(label?.length ? { label } : {}),
+    ...(workflowStatus?.length ? { workflowStatus } : {}),
     ...(assignee ? { assignee } : {}),
     ...(search.order ? { order: search.order } : {}),
   };

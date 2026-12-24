@@ -447,11 +447,9 @@ function refineWithSpec(input: {
   readonly context: SourceControlProvider.SourceControlProviderContext;
 }): Effect.Effect<SourceControlProviderInfo | null, Cause.YieldableError> {
   const { spec, context } = input;
+  if (spec.type === "api") return spec.refineUnknownRemote?.(input) ?? Effect.succeed(null);
   if (spec.type === "managed-cli") {
     return spec.refineUnknownRemote({ cwd: input.cwd, context });
-  }
-  if (spec.type === "api") {
-    return spec.refineUnknownRemote?.({ cwd: input.cwd, context }) ?? Effect.succeed(null);
   }
   if (!isCliRemoteRefinementSpec(spec)) return Effect.succeed(null);
   const args = spec.remoteRefinementArgs?.(context) ?? spec.authArgs;
